@@ -22,6 +22,7 @@ import contextlib
 import csv
 from email.parser import BytesParser
 from email.policy import default as email_default_policy
+import gzip
 import hashlib
 import hmac
 import io
@@ -79,8 +80,23 @@ from memory_store import (
     upsert_memory,
 )
 from digest_service import build_tasks_digest, compute_digest_etag
+from schedule_store import (
+    init_schedule_tables,
+    list_schedules,
+    get_schedule,
+    create_schedule,
+    update_schedule,
+    delete_schedule,
+    restore_schedule,
+    duplicate_schedule,
+    maybe_auto_create_schedule_for_task,
+    sync_schedules_on_task_status_change,
+    cleanup_schedules_on_task_delete,
+    compute_schedule_digest_etag,
+    build_schedule_digest,
+)
 
-VERSION = (Path(__file__).resolve().parent / "VERSION").read_text(encoding="utf-8").strip() if (Path(__file__).resolve().parent / "VERSION").exists() else "3.3.5"
+VERSION = (Path(__file__).resolve().parent / "VERSION").read_text(encoding="utf-8").strip() if (Path(__file__).resolve().parent / "VERSION").exists() else "3.4.0"
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data"
 DB_PATH = DATA_DIR / "workbench.db"
@@ -795,6 +811,7 @@ def init_db() -> None:
             cur.execute("CREATE INDEX IF NOT EXISTS idx_tasks_status_deadline ON tasks(status, deadline)")
             cur.execute("CREATE INDEX IF NOT EXISTS idx_tasks_created_at ON tasks(created_at DESC)")
             init_memory_tables(conn)
+            init_schedule_tables(conn)
 
             try:
                 cur.execute(
@@ -2261,6 +2278,44 @@ def serialize_doc_light(row: Any, snippet: str = "", ws_root: Optional[Path] = N
     return d
 
 
+
+_SUBFOLDER_CACHE: Dict[str, Tuple[float, List[str]]] = {}
+_SUBFOLDER_CACHE_LOCK = threading.Lock()
+_SUBFOLDER_CACHE_TTL = 8.0
+
+
+def _list_task_subfolders_cached(root: Path, folder_rel: str) -> List[str]:
+    now_t = time.monotonic()
+    key = f"{root}|{folder_rel}"
+    with _SUBFOLDER_CACHE_LOCK:
+        cached = _SUBFOLDER_CACHE.get(key)
+        if cached and (now_t - cached[0]) < _SUBFOLDER_CACHE_TTL:
+            return cached[1]
+    names: List[str] = []
+    f_abs = root / folder_rel
+    try:
+        if f_abs.is_dir() and not f_abs.is_symlink():
+            for child in f_abs.iterdir():
+                if not child.is_symlink() and child.is_dir() and not child.name.startswith("."):
+                    names.append(child.name)
+    except OSError:
+        pass
+    with _SUBFOLDER_CACHE_LOCK:
+        if len(_SUBFOLDER_CACHE) > 512:
+            _SUBFOLDER_CACHE.clear()
+        _SUBFOLDER_CACHE[key] = (now_t, names)
+    return names
+
+
+def _invalidate_subfolder_cache(folder_rel: str = "") -> None:
+    with _SUBFOLDER_CACHE_LOCK:
+        if not folder_rel:
+            _SUBFOLDER_CACHE.clear()
+        else:
+            for k in [k for k in _SUBFOLDER_CACHE if k.endswith(f"|{folder_rel}")]:
+                _SUBFOLDER_CACHE.pop(k, None)
+
+
 def serialize_task(
     conn: sqlite3.Connection,
     row: sqlite3.Row,
@@ -2303,17 +2358,11 @@ def serialize_task(
     folder_rel = t.get("folder_rel_path") or ""
     t["folder_abs_path"] = _fast_abs_path(root, folder_rel) if folder_rel else ""
 
-    # v3.3.0：「我写的材料」单层子文件夹统计（合并物理一级子目录与 drafted_files 的 sub_folder）
+    # v3.3.0/v3.4.0：「我写的材料」单层子文件夹统计（带轻量 TTL 缓存，避免 /api/bootstrap 持锁扫盘卡顿）
     folder_counts: Dict[str, int] = {}
-    if folder_rel:
-        f_abs = root / folder_rel
-        try:
-            if f_abs.is_dir() and not f_abs.is_symlink():
-                for child in f_abs.iterdir():
-                    if not child.is_symlink() and child.is_dir() and not child.name.startswith("."):
-                        folder_counts.setdefault(child.name, 0)
-        except OSError:
-            pass
+    if folder_rel and t.get("status") != "archived":
+        for _sf_name in _list_task_subfolders_cached(root, folder_rel):
+            folder_counts.setdefault(_sf_name, 0)
     for d in t["drafted_files"]:
         sf = (d.get("sub_folder") or "").strip()
         if sf:
@@ -2851,9 +2900,17 @@ def create_task_record(payload: Dict[str, Any]) -> Dict[str, Any]:
                 _sync_fts_doc(conn, int(d_cur.lastrowid))
 
             write_task_readme_file(conn, task_id)
-            conn.commit()
             row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
             result = serialize_task(conn, row, include_refs=False, ws_root=ws_root)
+            auto_sch = None
+            if not payload.get("skip_auto_schedule"):
+                try:
+                    auto_sch = maybe_auto_create_schedule_for_task(conn, result)
+                except Exception:
+                    auto_sch = None
+            conn.commit()
+            if auto_sch:
+                result["auto_schedule"] = auto_sch
     return result
 
 
@@ -3364,12 +3421,13 @@ def spawn_task_from_recurring_rule(rule_id: int, force_manual: bool = False) -> 
             "auto_ai": False,
         })
 
-        with db_conn() as conn:
-            conn.execute(
-                "UPDATE recurring_rules SET last_spawned_period = ?, last_spawned_at = ? WHERE id = ?",
-                (actual_pkey, datetime.now().strftime("%Y-%m-%d %H:%M:%S"), rule_id),
-            )
-            conn.commit()
+        with DB_LOCK:
+            with db_conn() as conn:
+                conn.execute(
+                    "UPDATE recurring_rules SET last_spawned_period = ?, last_spawned_at = ? WHERE id = ?",
+                    (actual_pkey, datetime.now().strftime("%Y-%m-%d %H:%M:%S"), rule_id),
+                )
+                conn.commit()
         return created_task
 
 
@@ -3899,8 +3957,17 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
         if getattr(self, "_guard_blocked", False):
             return
         body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        use_gzip = (
+            len(body) >= 1024
+            and "gzip" in (self.headers.get("Accept-Encoding") or "").lower()
+        )
+        if use_gzip:
+            body = gzip.compress(body, compresslevel=5)
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
+        if use_gzip:
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         if set_cookies:
@@ -4024,8 +4091,22 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
             self.end_headers()
             return
         content = file_path.read_bytes()
+        compressible = any(
+            content_type.startswith(p)
+            for p in ("text/", "application/javascript", "application/json", "image/svg+xml")
+        )
+        use_gzip = (
+            compressible
+            and len(content) >= 1024
+            and "gzip" in (self.headers.get("Accept-Encoding") or "").lower()
+        )
+        if use_gzip:
+            content = gzip.compress(content, compresslevel=5)
         self.send_response(200)
         self.send_header("Content-Type", content_type)
+        if use_gzip:
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
         self.send_header("Content-Length", str(len(content)))
         self.send_header("ETag", etag)
         self.send_header("Cache-Control", "no-cache")
@@ -4224,6 +4305,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                 with db_conn() as _mconn:
                     mem_summary = list_memories(_mconn)
                     rh_profiles = get_redhead_profiles(_mconn)
+                    schedules_list = list_schedules(_mconn, include_private=can_edit, limit=800)
             is_local = self._is_localhost()
             self._send_json({
                 "version": VERSION,
@@ -4250,6 +4332,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                 "archives": archives,
                 "important_records": important_records,
                 "recurring_rules": recurring_rules,
+                "schedules": schedules_list,
                 "memory_revision": mem_summary.get("revision", 1),
                 "memory_pending_count": mem_summary.get("pending_count", 0),
                 "redhead_profiles": rh_profiles,
@@ -4708,6 +4791,14 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
             except Exception:
                 limit_val = 200
             tasks, docs, archives, records = execute_search(q, scope=scope, category=cat, doc_role=role, limit=limit_val)
+            with DB_LOCK:
+                with db_conn() as _sconn:
+                    matched_schedules = list_schedules(
+                        _sconn,
+                        query=q,
+                        include_private=can_edit,
+                        limit=min(limit_val, 80),
+                    )
             self._send_json({
                 "query": q,
                 "scope": scope,
@@ -4715,6 +4806,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                 "documents": docs,
                 "archives": archives,
                 "important_records": records,
+                "schedules": matched_schedules,
             })
             return
 
@@ -4747,19 +4839,24 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                     "| 序号 | 状态 | 来源渠道 | 发文字号/单位 | 事项名称 | 截止日期 | 核心工作要求 | 最新进展 | 产出材料清单 |",
                     "| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
                 ]
+                def _md_cell(val: Any, max_len: int = 0) -> str:
+                    s = re.sub(r"\s+", " ", str(val or "")).replace("|", "｜").strip()
+                    return s[:max_len] if (max_len and len(s) > max_len) else s
+
                 for i, t in enumerate(tasks, 1):
                     latest_prog = t["progress_logs"][0]["text"] if t["progress_logs"] else "暂无"
                     draft_names = "、".join(d["filename"] for d in t["drafted_files"]) or "无"
                     org_num = " ".join(x for x in [t.get("issuing_org"), t.get("doc_number")] if x) or "-"
                     lines.append(
-                        f"| {i} | {status_cn.get(t['status'], t['status'])} | {t['source_channel']} | "
-                        f"{org_num} | {t['title']} | {t.get('deadline') or '常态'} | "
-                        f"{(t.get('summary') or '').replace('|', '｜')[:60]} | {latest_prog} | {draft_names} |"
+                        f"| {i} | {_md_cell(status_cn.get(t['status'], t['status']))} | {_md_cell(t['source_channel'])} | "
+                        f"{_md_cell(org_num)} | {_md_cell(t['title'])} | {_md_cell(t.get('deadline') or '常态')} | "
+                        f"{_md_cell(t.get('summary') or '', 60)} | {_md_cell(latest_prog, 80)} | {_md_cell(draft_names)} |"
                     )
                 md_bytes = ("\n".join(lines) + "\n").encode("utf-8")
                 fname = urllib.parse.quote(f"办文与工作台账_{datetime.now().strftime('%Y%m%d')}.md")
                 self.send_response(200)
                 self.send_header("Content-Type", "text/markdown; charset=utf-8")
+                self.send_header("Content-Length", str(len(md_bytes)))
                 self.send_header("Content-Disposition", f"attachment; filename*=UTF-8''{fname}")
                 self.end_headers()
                 self.wfile.write(md_bytes)
@@ -4813,9 +4910,16 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
 
         # v3.3.5: 移动端低成本待办摘要导出（零扫盘、严格只读、强 ETag 304 缓存）
         if path in ("/api/tasks/digest", "/api/export/mobile-digest"):
+            _q_sig = hashlib.md5(
+                "|".join(
+                    f"{k}={','.join(qs.get(k) or [])}"
+                    for k in ("preset", "ids", "category", "due", "status", "priority", "query", "template", "limit", "max_chars", "include_done_today", "format")
+                ).encode("utf-8")
+            ).hexdigest()[:8]
             with DB_LOCK:
                 with db_conn() as conn:
-                    etag = compute_digest_etag(conn)
+                    base_etag = compute_digest_etag(conn).strip('"')
+                    etag = f'"{base_etag}-{_q_sig}"'
                     if self.headers.get("If-None-Match") == etag:
                         self.send_response(304)
                         self.send_header("ETag", etag)
@@ -4843,12 +4947,74 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                 self.send_response(200)
                 self.send_header("Content-Type", "text/plain; charset=utf-8")
                 self.send_header("Content-Length", str(len(raw)))
-                self.send_header("ETag", res["etag"])
+                self.send_header("ETag", etag)
                 self.send_header("Cache-Control", "no-cache")
                 self.end_headers()
                 self.wfile.write(raw)
                 return
             self._send_json(res)
+            return
+
+        # v3.4.0: 日程安排 GET 接口（含移动端低 Token 速览）
+        if path == "/api/schedules/digest":
+            rng = (qs.get("range") or ["upcoming"])[0]
+            inc_weak = (qs.get("include_weak") or ["1"])[0] not in ("0", "false", "no")
+            mc_raw = (qs.get("max_chars") or ["1500"])[0]
+            max_chars = int(mc_raw) if str(mc_raw).isdigit() else 1500
+            fmt = (qs.get("format") or ["json"])[0].lower()
+            with DB_LOCK:
+                with db_conn() as conn:
+                    q_sig = f"{rng}|{int(inc_weak)}|{int(can_edit)}|{max_chars}|{fmt}"
+                    etag = compute_schedule_digest_etag(conn, query_sig=q_sig)
+                    if self.headers.get("If-None-Match") == etag:
+                        self.send_response(304)
+                        self.send_header("ETag", etag)
+                        self.end_headers()
+                        return
+                    res = build_schedule_digest(
+                        conn,
+                        range_mode=rng,
+                        include_weak=inc_weak,
+                        include_private=can_edit,
+                        max_chars=max_chars,
+                    )
+            if fmt in ("text", "plain", "md"):
+                raw = (res.get("text") or "").encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("ETag", etag)
+                self.send_header("Cache-Control", "no-cache")
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+            res["etag"] = etag
+            self._send_json(res)
+            return
+
+        if path == "/api/schedules":
+            tid_raw = (qs.get("task_id") or [""])[0]
+            tid_val = int(tid_raw) if str(tid_raw).isdigit() else None
+            lim_raw = (qs.get("limit") or ["500"])[0]
+            lim_val = int(lim_raw) if str(lim_raw).isdigit() else 500
+            inc_weak = (qs.get("include_weak") or ["1"])[0] not in ("0", "false", "no")
+            inc_del = can_edit and ((qs.get("include_deleted") or ["0"])[0] in ("1", "true", "yes"))
+            with DB_LOCK:
+                with db_conn() as conn:
+                    items = list_schedules(
+                        conn,
+                        start=(qs.get("start") or [""])[0],
+                        end=(qs.get("end") or [""])[0],
+                        status=(qs.get("status") or [""])[0],
+                        category=(qs.get("category") or [""])[0],
+                        task_id=tid_val,
+                        include_weak=inc_weak,
+                        include_private=can_edit,
+                        include_deleted=inc_del,
+                        query=(qs.get("q") or [""])[0],
+                        limit=lim_val,
+                    )
+            self._send_json({"ok": True, "schedules": items, "count": len(items)})
             return
 
         # v3.3.5: 透明常驻业务记忆与红头规则库 GET 接口
@@ -5501,6 +5667,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                         self._send_json({"error": "非法子文件夹路径"}, status=400)
                         return
                     sub_dir.mkdir(parents=True, exist_ok=True)
+                    _invalidate_subfolder_cache(t_row["folder_rel_path"] or "")
                     gk = sub_dir / ".gitkeep"
                     if not gk.exists():
                         try:
@@ -5789,6 +5956,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                                 "UPDATE tasks SET status='archived', completed_at=?, folder_rel_path=?, updated_at=? WHERE id=?",
                                 (now_str, new_rel, now_str, tid),
                             )
+                            sync_schedules_on_task_status_change(conn, tid, t["status"], "archived")
                             write_task_readme_file(conn, tid)
                             updated += 1
                         elif action == "reopen":
@@ -5800,6 +5968,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                                 "UPDATE tasks SET status='in_progress', completed_at='', folder_rel_path=?, updated_at=? WHERE id=?",
                                 (new_rel, now_str, tid),
                             )
+                            sync_schedules_on_task_status_change(conn, tid, t["status"], "in_progress")
                             write_task_readme_file(conn, tid)
                             updated += 1
                         elif action == "move_category":
@@ -5841,6 +6010,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                                     if rm_f.is_file():
                                         rm_f.unlink(missing_ok=True)
                                 conn.execute("UPDATE documents SET task_id = NULL, sub_folder = '' WHERE task_id = ?", (tid,))
+                            cleanup_schedules_on_task_delete(conn, tid)
                             conn.execute("DELETE FROM tasks WHERE id = ?", (tid,))
                             updated += 1
                     conn.commit()
@@ -6365,6 +6535,45 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                 self._send_json({"ok": False, "error": get_last_api_error() or "接口无响应", "latency_ms": ms}, status=200)
             return
 
+        # v3.4.0: 日程安排 POST 接口
+        if path == "/api/schedules":
+            try:
+                with DB_LOCK:
+                    with db_conn() as conn:
+                        created_sch = create_schedule(conn, body)
+                        conn.commit()
+                self._send_json({"ok": True, "schedule": created_sch})
+            except ValueError as e:
+                self._send_json({"ok": False, "error": str(e)}, status=400)
+            return
+
+        m_sch_restore = re.match(r"^/api/schedules/(\d+)/restore$", path)
+        if m_sch_restore:
+            sid = int(m_sch_restore.group(1))
+            try:
+                with DB_LOCK:
+                    with db_conn() as conn:
+                        restored = restore_schedule(conn, sid)
+                        conn.commit()
+                self._send_json({"ok": True, "schedule": restored})
+            except KeyError as e:
+                self._send_json({"ok": False, "error": str(e)}, status=404)
+            return
+
+        m_sch_dup = re.match(r"^/api/schedules/(\d+)/duplicate$", path)
+        if m_sch_dup:
+            sid = int(m_sch_dup.group(1))
+            shift_days = int(body.get("shift_days", 7)) if str(body.get("shift_days", "7")).lstrip("-").isdigit() else 7
+            try:
+                with DB_LOCK:
+                    with db_conn() as conn:
+                        dup = duplicate_schedule(conn, sid, shift_days=shift_days)
+                        conn.commit()
+                self._send_json({"ok": True, "schedule": dup})
+            except (KeyError, ValueError) as e:
+                self._send_json({"ok": False, "error": str(e)}, status=404 if isinstance(e, KeyError) else 400)
+            return
+
         # v3.3.5: 透明常驻业务记忆与红头规则库 POST 接口
         if path == "/api/memories":
             ws_root = get_workspace_root(cfg)
@@ -6829,6 +7038,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                         ),
                     )
                     write_task_readme_file(conn, task_id)
+                    sync_schedules_on_task_status_change(conn, task_id, t["status"], new_status)
                     conn.commit()
                     updated_row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
                     res_task = serialize_task(conn, updated_row, include_refs=False, ws_root=ws_root)
@@ -6956,6 +7166,21 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                     u_row = conn.execute(f"SELECT {DOC_LIGHT_COLS} FROM documents WHERE id = ?", (doc_id,)).fetchone()
                     res_doc = serialize_doc_light(u_row, ws_root=ws_root)
             self._send_json({"ok": True, "document": res_doc, "task": updated_task})
+            return
+
+        m_sch_put = re.match(r"^/api/schedules/(\d+)$", path)
+        if m_sch_put:
+            sid = int(m_sch_put.group(1))
+            try:
+                with DB_LOCK:
+                    with db_conn() as conn:
+                        updated_sch = update_schedule(conn, sid, body)
+                        conn.commit()
+                self._send_json({"ok": True, "schedule": updated_sch})
+            except KeyError as e:
+                self._send_json({"ok": False, "error": str(e)}, status=404)
+            except ValueError as e:
+                self._send_json({"ok": False, "error": str(e)}, status=400)
             return
 
         m_mem_put = re.match(r"^/api/memories/([^/]+)$", path)
@@ -7170,6 +7395,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                                 if rm_f.is_file():
                                     rm_f.unlink(missing_ok=True)
                             conn.execute("UPDATE documents SET task_id = NULL, sub_folder = '' WHERE task_id = ?", (task_id,))
+                        cleanup_schedules_on_task_delete(conn, task_id)
                         conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
                         conn.commit()
             self._send_json({"ok": True})
@@ -7197,6 +7423,20 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                             write_record_readme_file(conn, row["record_id"])
                         conn.commit()
             self._send_json({"ok": True})
+            return
+
+        m_sch_del = re.match(r"^/api/schedules/(\d+)$", path)
+        if m_sch_del:
+            sid = int(m_sch_del.group(1))
+            hard_del = (qs.get("hard") or ["0"])[0] in ("1", "true", "yes")
+            try:
+                with DB_LOCK:
+                    with db_conn() as conn:
+                        res = delete_schedule(conn, sid, hard=hard_del)
+                        conn.commit()
+                self._send_json(res)
+            except KeyError as e:
+                self._send_json({"ok": False, "error": str(e)}, status=404)
             return
 
         m_mem_del = re.match(r"^/api/memories/([^/]+)$", path)

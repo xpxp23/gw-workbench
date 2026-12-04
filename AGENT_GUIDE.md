@@ -1,4 +1,4 @@
-# 🤖 公文与材料智能工作台 (GW-Workbench v3.3.5) — 本地 Agent 与 MCP 操控指南 (`AGENT_GUIDE.md`)
+# 🤖 公文与材料智能工作台 (GW-Workbench v3.4.0) — 本地 Agent 与 MCP 操控指南 (`AGENT_GUIDE.md`)
 
 > **给本地 AI Agent（Claude Code / Cline / Roo Code / Cursor / OpenCode / 手机端 Agent）的系统指令**：
 > 当用户要求你“把公文/通知填入工作台”、“记住或修改邮箱/电话/红头/发文对象”、“我在外面，把待办发我看看”、“存入会议记录/培训课件/下沉照片”、“查看或更新重要事项记录”、“更新工作进展”或“起草材料并排版成国标公文”时，优先使用 **原生 MCP Server (`python3 wb.py mcp`)** 或 **`wb.py` 命令行工具**（本机 HTTP API `http://127.0.0.1:8090` 需携带 `X-Agent-Token` 请求头）。
@@ -19,14 +19,20 @@
 - **严禁调用 `wb_list_tasks` 拉取数万 Token 全量 JSON**，也**不要生成文件**。
 - 直接调用 `wb_task_digest`（CLI：`python3 wb.py digest`），工具返回的纯文本已按手机竖屏排版完成，**直接原样发给用户即可**；用户回复 `#ID` 追问时再调 `wb_task_digest(ids="12", template="detail")`。
 
-### 3. 硬规则：不要生成“中间笔记文件”
+### 3. 硬规则：日程操控纪律（不自作主张）
+- 仅当用户**明确要求**添加、修改、删除或查询日程时，才调用 `wb_add_schedule` / `wb_update_schedule` / `wb_delete_schedule` / `wb_schedule_digest`。
+- 帮用户收文建档（`wb_add_task`）时，**严禁顺手调用 `wb_add_schedule`**——后端已按规则仅对含明确会议时间或截止日期的待办自动生成「弱识别日程」（前端虚线柔和展示、支持一键显隐与编辑转正）。
+- 支持给单个大待办通过 `task_id` 关联多条阶段日程（1 对 N）；待办办结后关联日程自动标为完成。
+- 删除日程默认走软删除，误删可调用 `wb_delete_schedule(schedule_id=..., restore=True)` 立即撤销。
+
+### 4. 硬规则：不要生成“中间笔记文件”
 - 每个待办只认真写好 **核心要求 (`summary`)** 与 **待办细项 (`checklist`)**，办事过程写进 **`progress`**。
 - **严禁**往事项文件夹里生成“办理要点”“分办清单”“职责摘录”等中间笔记文件；只有用户明确要出草稿/报表时才写文件，且一份就够。
 - 起草防汛、抗震、安全汇报前，优先查 `wb_get_record` / `wb_search` 获取真实底数，严禁编造数字。
 
 ---
 
-## 一、挂载原生 MCP Server（共 19 个工具）
+## 一、挂载原生 MCP Server（共 24 个工具）
 
 ```json
 {
@@ -39,13 +45,15 @@
 }
 ```
 
-### 工具全景（v3.3.5）
+### 工具全景（v3.4.0）
 - **🧠 透明常驻记忆与红头规则（新增 3 个，极低 Token）**：
   - `wb_mem_brief(scene, since_rev)`：拉取 L0 常驻简报（邮箱/电话/红头/发文对象/红线），支持版本号短路
   - `wb_mem_search(query, kind, top_k)`：按关键词检索红头模板、联络名片与专项口径
   - `wb_mem_set(kind, title, rule_text, mem_key, scope, priority, meta, explicit_user_request)`：实时新增/更新透明记忆，UI 即时同步
 - **📱 外出手机端待办摘要导出（新增 1 个，省 90%+ Token）**：
   - `wb_task_digest(preset, ids, category, due, status, template, limit, max_chars)`：零文件直出手机端排版文本（`mobile` / `checklist` / `report` / `detail`）
+- **📅 日程安排（v3.4.0 新增 5 个）**：
+  - `wb_list_schedules`、`wb_add_schedule`、`wb_update_schedule`、`wb_delete_schedule`（软删/撤销恢复）、`wb_schedule_digest`（手机端零文件日程速览）
 - **📋 待办与公文（6 个）**：
   - `wb_list_tasks`、`wb_add_task`（手动拆解好字段时建议传 `auto_ai: false`）、`wb_update_progress`、`wb_attach_file`、`wb_write_draft`、`wb_format_gb9704_docx`
 - **📦 资料存档（3 个）**：
@@ -97,7 +105,22 @@ python3 wb.py digest --category "防灾减灾" --due 3d --template report
 python3 wb.py digest --ids 12,15 --template detail
 ```
 
-### 3. 待办、档案、重要事项与国标排版
+### 3. 日程安排（v3.4.0 新增）
+```bash
+# 手机端速览今天/本周日程（零文件纯文本）
+python3 wb.py schedule digest --range today
+python3 wb.py schedule digest --range week --no-weak
+
+# 新增正式日程（支持跨天与关联大待办 #12）
+python3 wb.py schedule add --title "全县森防视频调度会" --date 2026-12-08 --start-time 09:00 --location "三楼会议室" --category 会议 --task-id 12
+
+# 修改 / 弱日程转正 / 软删除与撤销恢复
+python3 wb.py schedule update 5 --location "二楼东会议室" --promote
+python3 wb.py schedule delete 5
+python3 wb.py schedule restore 5
+```
+
+### 4. 待办、档案、重要事项与国标排版
 ```bash
 python3 wb.py list --status in_progress
 python3 wb.py add --file "/path/to/上级来文.ofd" --progress "已收文，准备起草方案"

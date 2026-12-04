@@ -76,6 +76,14 @@ from memory_store import (
     upsert_memory,
 )
 from digest_service import build_tasks_digest
+from schedule_store import (
+    list_schedules,
+    create_schedule,
+    update_schedule,
+    delete_schedule,
+    restore_schedule,
+    build_schedule_digest,
+)
 
 VERSION = SERVER_VERSION
 
@@ -1004,7 +1012,7 @@ def _do_search(query: str, scope: str = "full", ai: bool = False, category: str 
 
 
 # ==================== 原生 MCP Server (stdio JSON-RPC 2.0, 15 Tools) ====================
-# ==================== v3.3.5: 透明常驻记忆库 & 移动端待办摘要导出 ====================
+# ==================== v3.4.0: 透明常驻记忆库 & 移动端待办摘要导出 ====================
 
 def _do_digest(
     preset: str = "all",
@@ -1142,6 +1150,142 @@ def _do_mem_delete(id_or_key: str) -> Dict[str, Any]:
                 conn.commit()
     return res
 
+
+
+# ==================== v3.4.0: 日程安排双模式操作 (HTTP / 本地 SQLite) ====================
+
+def _do_schedule_list(
+    start: str = "",
+    end: str = "",
+    status: str = "",
+    category: str = "",
+    task_id: Optional[int] = None,
+    include_weak: bool = True,
+    query: str = "",
+    limit: int = 100,
+) -> Dict[str, Any]:
+    params: Dict[str, str] = {
+        "include_weak": "1" if include_weak else "0",
+        "limit": str(limit),
+    }
+    if start:
+        params["start"] = start
+    if end:
+        params["end"] = end
+    if status:
+        params["status"] = status
+    if category:
+        params["category"] = category
+    if task_id is not None:
+        params["task_id"] = str(task_id)
+    if query:
+        params["q"] = query
+    qs = urllib.parse.urlencode(params)
+    res = api_call("GET", f"/api/schedules?{qs}")
+    if res is None:
+        init_db()
+        with DB_LOCK:
+            with db_conn() as conn:
+                items = list_schedules(
+                    conn,
+                    start=start,
+                    end=end,
+                    status=status,
+                    category=category,
+                    task_id=task_id,
+                    include_weak=include_weak,
+                    include_private=True,
+                    query=query,
+                    limit=limit,
+                )
+        res = {"ok": True, "schedules": items, "count": len(items)}
+    return res
+
+
+def _do_schedule_add(payload: Dict[str, Any]) -> Dict[str, Any]:
+    body = dict(payload)
+    body.setdefault("source", "agent")
+    res = api_call("POST", "/api/schedules", body)
+    if res is None:
+        init_db()
+        try:
+            with DB_LOCK:
+                with db_conn() as conn:
+                    sch = create_schedule(conn, body)
+                    conn.commit()
+            res = {"ok": True, "schedule": sch}
+        except ValueError as e:
+            res = {"ok": False, "error": str(e)}
+    return res
+
+
+def _do_schedule_update(schedule_id: int, payload: Dict[str, Any]) -> Dict[str, Any]:
+    body = dict(payload)
+    body.setdefault("source", "agent")
+    res = api_call("PUT", f"/api/schedules/{int(schedule_id)}", body)
+    if res is None:
+        init_db()
+        try:
+            with DB_LOCK:
+                with db_conn() as conn:
+                    sch = update_schedule(conn, int(schedule_id), body)
+                    conn.commit()
+            res = {"ok": True, "schedule": sch}
+        except (KeyError, ValueError) as e:
+            res = {"ok": False, "error": str(e)}
+    return res
+
+
+def _do_schedule_delete(schedule_id: int, restore: bool = False) -> Dict[str, Any]:
+    if restore:
+        res = api_call("POST", f"/api/schedules/{int(schedule_id)}/restore", {})
+        if res is None:
+            init_db()
+            try:
+                with DB_LOCK:
+                    with db_conn() as conn:
+                        sch = restore_schedule(conn, int(schedule_id))
+                        conn.commit()
+                res = {"ok": True, "schedule": sch}
+            except KeyError as e:
+                res = {"ok": False, "error": str(e)}
+        return res
+    res = api_call("DELETE", f"/api/schedules/{int(schedule_id)}")
+    if res is None:
+        init_db()
+        try:
+            with DB_LOCK:
+                with db_conn() as conn:
+                    res = delete_schedule(conn, int(schedule_id), hard=False)
+                    conn.commit()
+        except KeyError as e:
+            res = {"ok": False, "error": str(e)}
+    return res
+
+
+def _do_schedule_digest(
+    range_mode: str = "upcoming",
+    include_weak: bool = True,
+    max_chars: int = 1500,
+) -> Dict[str, Any]:
+    qs = urllib.parse.urlencode({
+        "range": range_mode,
+        "include_weak": "1" if include_weak else "0",
+        "max_chars": str(max_chars),
+    })
+    res = api_call("GET", f"/api/schedules/digest?{qs}")
+    if res is None:
+        init_db()
+        with DB_LOCK:
+            with db_conn() as conn:
+                res = build_schedule_digest(
+                    conn,
+                    range_mode=range_mode,
+                    include_weak=include_weak,
+                    include_private=True,
+                    max_chars=max_chars,
+                )
+    return res
 
 MCP_TOOLS_SPEC = [
     {
@@ -1448,6 +1592,94 @@ MCP_TOOLS_SPEC = [
                 "status": {"type": "string", "enum": ["active", "in_progress", "pending", "archived", "all"], "description": "默认 active（全部未归档）"},
                 "template": {"type": "string", "enum": ["mobile", "checklist", "report", "detail"], "description": "模板：mobile(手机速览,默认) | checklist(极简清单) | report(领导汇报) | detail(单条详情)"},
                 "limit": {"type": "integer", "description": "最多返回条数，默认 15"},
+                "max_chars": {"type": "integer", "description": "总字数上限，默认 1500"},
+            },
+        },
+    },
+    {
+        "name": "wb_list_schedules",
+        "description": "查询工作台【📅 日程安排】列表。支持按日期范围、状态、分类、关联待办 ID (task_id)、关键词筛选，并可控制是否包含收文弱识别自动日程。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "start": {"type": "string", "description": "起始日期 YYYY-MM-DD"},
+                "end": {"type": "string", "description": "结束日期 YYYY-MM-DD"},
+                "status": {"type": "string", "enum": ["pending", "done", "cancelled", "all"], "description": "日程状态，默认全部"},
+                "category": {"type": "string", "enum": ["会议", "督导", "汇报", "值班", "节点", "其他"], "description": "日程分类"},
+                "task_id": {"type": "integer", "description": "按关联待办事项 ID 筛选（支持查看单个大待办名下的多条日程）"},
+                "include_weak": {"type": "boolean", "description": "是否包含收文弱识别自动日程，默认 true"},
+                "query": {"type": "string", "description": "按标题/地点/参与人/备注模糊检索"},
+                "limit": {"type": "integer", "description": "最多返回条数，默认 100"},
+            },
+        },
+    },
+    {
+        "name": "wb_add_schedule",
+        "description": "【仅当用户明确要求添加日程时调用】向工作台新增一条正式日程事项（支持单日、全天、跨天日程，及可选关联到指定待办 task_id，一个大待办可挂多条日程）。严禁在仅收文建档时顺手调用此工具。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "title": {"type": "string", "description": "日程标题（必填）"},
+                "start_date": {"type": "string", "description": "开始日期 YYYY-MM-DD（必填）"},
+                "end_date": {"type": "string", "description": "结束日期 YYYY-MM-DD（可选，跨天日程时填写）"},
+                "start_time": {"type": "string", "description": "开始时间 HH:MM（可选）"},
+                "end_time": {"type": "string", "description": "结束时间 HH:MM（可选）"},
+                "all_day": {"type": "boolean", "description": "是否全天日程"},
+                "location": {"type": "string", "description": "地点或会议室（可选）"},
+                "participants": {"type": "string", "description": "参与人或召集单位（可选）"},
+                "category": {"type": "string", "enum": ["会议", "督导", "汇报", "值班", "节点", "其他"], "description": "分类，默认 会议"},
+                "notes": {"type": "string", "description": "备注/携带材料（可选）"},
+                "task_id": {"type": "integer", "description": "可选关联待办事项 ID"},
+                "is_private": {"type": "boolean", "description": "是否仅主理人可见（局域网只读隐藏），默认 false"},
+            },
+            "required": ["title", "start_date"],
+        },
+    },
+    {
+        "name": "wb_update_schedule",
+        "description": "修改指定日程的标题、时间、地点、状态（pending/done/cancelled）、备注或关联待办。修改收文自动生成的弱识别日程时将自动转正为正式日程。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "schedule_id": {"type": "integer", "description": "日程 ID（必填）"},
+                "title": {"type": "string"},
+                "start_date": {"type": "string", "description": "YYYY-MM-DD"},
+                "end_date": {"type": "string", "description": "YYYY-MM-DD，清空传空串"},
+                "start_time": {"type": "string", "description": "HH:MM"},
+                "end_time": {"type": "string", "description": "HH:MM"},
+                "all_day": {"type": "boolean"},
+                "location": {"type": "string"},
+                "participants": {"type": "string"},
+                "category": {"type": "string", "enum": ["会议", "督导", "汇报", "值班", "节点", "其他"]},
+                "notes": {"type": "string"},
+                "status": {"type": "string", "enum": ["pending", "done", "cancelled"]},
+                "task_id": {"type": "integer", "description": "关联待办 ID，解绑传 0"},
+                "is_private": {"type": "boolean"},
+                "promote": {"type": "boolean", "description": "设为 true 可将弱识别日程转正为正式日程"},
+            },
+            "required": ["schedule_id"],
+        },
+    },
+    {
+        "name": "wb_delete_schedule",
+        "description": "删除（默认软删除，支持撤销防误删）或恢复指定日程事项。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "schedule_id": {"type": "integer", "description": "日程 ID（必填）"},
+                "restore": {"type": "boolean", "description": "设为 true 时撤销软删除、恢复该日程"},
+            },
+            "required": ["schedule_id"],
+        },
+    },
+    {
+        "name": "wb_schedule_digest",
+        "description": "【手机端极低成本日程速览】按今日/明日/本周/近期输出排版好的纯文本日程摘要（零文件、省 Token），直接原样发给用户即可。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "range": {"type": "string", "enum": ["today", "tomorrow", "week", "upcoming", "all"], "description": "时间范围，默认 upcoming（近14天）"},
+                "include_weak": {"type": "boolean", "description": "是否包含待办自动弱日程，默认 true"},
                 "max_chars": {"type": "integer", "description": "总字数上限，默认 1500"},
             },
         },
@@ -1877,6 +2109,73 @@ def handle_mcp_request(req: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                         )
                         if res.get("ok") and res.get("text"):
                             res["_plain_text"] = res["text"]
+                elif t_name == "wb_list_schedules":
+                    tid_v, err1 = _parse_int_param(t_args, "task_id", required=False)
+                    lim_v, err2 = _parse_int_param(t_args, "limit", required=False)
+                    if err1 or err2:
+                        res = {"ok": False, "error": err1 or err2}
+                    else:
+                        res = _do_schedule_list(
+                            start=str(t_args.get("start") or ""),
+                            end=str(t_args.get("end") or ""),
+                            status=str(t_args.get("status") or ""),
+                            category=str(t_args.get("category") or ""),
+                            task_id=tid_v,
+                            include_weak=bool(t_args.get("include_weak", True)),
+                            query=str(t_args.get("query") or ""),
+                            limit=lim_v or 100,
+                        )
+                elif t_name == "wb_add_schedule":
+                    tid_v, err1 = _parse_int_param(t_args, "task_id", required=False)
+                    if err1:
+                        res = {"ok": False, "error": err1}
+                    else:
+                        payload = {
+                            "title": t_args.get("title", ""),
+                            "start_date": t_args.get("start_date", ""),
+                            "end_date": t_args.get("end_date", ""),
+                            "start_time": t_args.get("start_time", ""),
+                            "end_time": t_args.get("end_time", ""),
+                            "location": t_args.get("location", ""),
+                            "participants": t_args.get("participants", ""),
+                            "category": t_args.get("category", "会议"),
+                            "notes": t_args.get("notes", ""),
+                            "task_id": tid_v,
+                            "is_private": bool(t_args.get("is_private", False)),
+                            "source": "agent",
+                        }
+                        if "all_day" in t_args:
+                            payload["all_day"] = bool(t_args["all_day"])
+                        res = _do_schedule_add(payload)
+                elif t_name == "wb_update_schedule":
+                    sid_v, err1 = _parse_int_param(t_args, "schedule_id", required=True)
+                    tid_v, err2 = _parse_int_param(t_args, "task_id", required=False)
+                    if err1 or err2:
+                        res = {"ok": False, "error": err1 or err2}
+                    else:
+                        upd = {k: v for k, v in t_args.items() if k != "schedule_id"}
+                        if "task_id" in t_args:
+                            upd["task_id"] = tid_v or 0
+                        upd["source"] = "agent"
+                        res = _do_schedule_update(sid_v, upd)
+                elif t_name == "wb_delete_schedule":
+                    sid_v, err1 = _parse_int_param(t_args, "schedule_id", required=True)
+                    if err1:
+                        res = {"ok": False, "error": err1}
+                    else:
+                        res = _do_schedule_delete(sid_v, restore=bool(t_args.get("restore", False)))
+                elif t_name == "wb_schedule_digest":
+                    mc_v, err1 = _parse_int_param(t_args, "max_chars", required=False)
+                    if err1:
+                        res = {"ok": False, "error": err1}
+                    else:
+                        res = _do_schedule_digest(
+                            range_mode=str(t_args.get("range") or "upcoming"),
+                            include_weak=bool(t_args.get("include_weak", True)),
+                            max_chars=mc_v or 1500,
+                        )
+                        if res.get("ok") and res.get("text"):
+                            res["_plain_text"] = res["text"]
                 else:
                     res = {"ok": False, "error": f"未知的 MCP 工具: {t_name}"}
 
@@ -2249,7 +2548,7 @@ def main() -> None:
     p_sync = sub.add_parser("sync", help="立即执行本地物理文件夹与数据库双向同步")
     p_sync.set_defaults(func=cmd_sync)
 
-    # v3.3.5: 移动端低成本待办摘要导出
+    # v3.4.0: 移动端低成本待办摘要导出
     def cmd_digest(args):
         res = _do_digest(
             preset=args.preset,
@@ -2287,7 +2586,7 @@ def main() -> None:
     p_dig.add_argument("--format", choices=["plain", "json"], default="plain", help="默认直接输出纯文本")
     p_dig.set_defaults(func=cmd_digest)
 
-    # v3.3.5: 透明常驻业务记忆与红头规则库 CLI
+    # v3.4.0: 透明常驻业务记忆与红头规则库 CLI
     def cmd_mem(args):
         act = args.mem_action
         if act == "brief":
@@ -2380,6 +2679,133 @@ def main() -> None:
     p_md = mem_sub.add_parser("del", help="删除记忆条目")
     p_md.add_argument("target", help="ID 或 mem_key")
     p_mem.set_defaults(func=cmd_mem)
+
+
+    # v3.4.0: 日程安排 CLI
+    def cmd_schedule(args):
+        act = args.sch_action
+        if act == "list":
+            res = _do_schedule_list(
+                start=args.start or "",
+                end=args.end or "",
+                status=args.status or "",
+                category=args.category or "",
+                task_id=args.task_id,
+                include_weak=not args.no_weak,
+                query=args.query or "",
+                limit=args.limit,
+            )
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        elif act == "add":
+            payload = {
+                "title": args.title,
+                "start_date": args.date,
+                "end_date": args.end_date or "",
+                "start_time": args.start_time or "",
+                "end_time": args.end_time or "",
+                "location": args.location or "",
+                "participants": args.participants or "",
+                "category": args.category or "会议",
+                "notes": args.notes or "",
+                "task_id": args.task_id,
+                "is_private": bool(args.private),
+                "source": "agent",
+            }
+            if args.all_day:
+                payload["all_day"] = True
+            print(json.dumps(_do_schedule_add(payload), ensure_ascii=False, indent=2))
+        elif act == "update":
+            upd: Dict[str, Any] = {"source": "agent"}
+            if args.title is not None:
+                upd["title"] = args.title
+            if args.date is not None:
+                upd["start_date"] = args.date
+            if args.end_date is not None:
+                upd["end_date"] = args.end_date
+            if args.start_time is not None:
+                upd["start_time"] = args.start_time
+            if args.end_time is not None:
+                upd["end_time"] = args.end_time
+            if args.location is not None:
+                upd["location"] = args.location
+            if args.participants is not None:
+                upd["participants"] = args.participants
+            if args.category is not None:
+                upd["category"] = args.category
+            if args.notes is not None:
+                upd["notes"] = args.notes
+            if args.status is not None:
+                upd["status"] = args.status
+            if args.task_id is not None:
+                upd["task_id"] = args.task_id
+            if args.promote:
+                upd["promote"] = True
+            print(json.dumps(_do_schedule_update(args.id, upd), ensure_ascii=False, indent=2))
+        elif act == "delete":
+            print(json.dumps(_do_schedule_delete(args.id, restore=False), ensure_ascii=False, indent=2))
+        elif act == "restore":
+            print(json.dumps(_do_schedule_delete(args.id, restore=True), ensure_ascii=False, indent=2))
+        elif act == "digest":
+            res = _do_schedule_digest(
+                range_mode=args.range,
+                include_weak=not args.no_weak,
+                max_chars=args.max_chars,
+            )
+            if res.get("ok"):
+                print(res.get("text", ""))
+            else:
+                print(json.dumps(res, ensure_ascii=False, indent=2))
+
+    p_sch = sub.add_parser("schedule", help="管理工作台【📅 日程安排】")
+    sch_sub = p_sch.add_subparsers(dest="sch_action", required=True)
+    p_sl = sch_sub.add_parser("list", help="列出日程")
+    p_sl.add_argument("--start", default="")
+    p_sl.add_argument("--end", default="")
+    p_sl.add_argument("--status", default="")
+    p_sl.add_argument("--category", default="")
+    p_sl.add_argument("--task-id", type=int, default=None)
+    p_sl.add_argument("--no-weak", action="store_true", help="隐藏收文自动弱日程")
+    p_sl.add_argument("--query", default="")
+    p_sl.add_argument("--limit", type=int, default=100)
+
+    p_sa = sch_sub.add_parser("add", help="新增日程")
+    p_sa.add_argument("--title", required=True)
+    p_sa.add_argument("--date", required=True, help="开始日期 YYYY-MM-DD")
+    p_sa.add_argument("--end-date", default="", help="结束日期 YYYY-MM-DD（跨天）")
+    p_sa.add_argument("--start-time", default="", help="HH:MM")
+    p_sa.add_argument("--end-time", default="", help="HH:MM")
+    p_sa.add_argument("--all-day", action="store_true")
+    p_sa.add_argument("--location", default="")
+    p_sa.add_argument("--participants", default="")
+    p_sa.add_argument("--category", default="会议", choices=["会议", "督导", "汇报", "值班", "节点", "其他"])
+    p_sa.add_argument("--notes", default="")
+    p_sa.add_argument("--task-id", type=int, default=None)
+    p_sa.add_argument("--private", action="store_true")
+
+    p_su = sch_sub.add_parser("update", help="修改日程")
+    p_su.add_argument("id", type=int)
+    p_su.add_argument("--title", default=None)
+    p_su.add_argument("--date", default=None)
+    p_su.add_argument("--end-date", default=None)
+    p_su.add_argument("--start-time", default=None)
+    p_su.add_argument("--end-time", default=None)
+    p_su.add_argument("--location", default=None)
+    p_su.add_argument("--participants", default=None)
+    p_su.add_argument("--category", default=None, choices=["会议", "督导", "汇报", "值班", "节点", "其他"])
+    p_su.add_argument("--notes", default=None)
+    p_su.add_argument("--status", default=None, choices=["pending", "done", "cancelled"])
+    p_su.add_argument("--task-id", type=int, default=None)
+    p_su.add_argument("--promote", action="store_true")
+
+    p_sdel = sch_sub.add_parser("delete", help="软删除日程")
+    p_sdel.add_argument("id", type=int)
+    p_sres = sch_sub.add_parser("restore", help="恢复已软删除的日程")
+    p_sres.add_argument("id", type=int)
+    p_sdig = sch_sub.add_parser("digest", help="手机端纯文本日程速览")
+    p_sdig.add_argument("--range", default="upcoming", choices=["today", "tomorrow", "week", "upcoming", "all"])
+    p_sdig.add_argument("--no-weak", action="store_true")
+    p_sdig.add_argument("--max-chars", type=int, default=1500)
+    p_sch.set_defaults(func=cmd_schedule)
 
     p_mcp = sub.add_parser("mcp", help="启动原生 Model Context Protocol (MCP) stdio Server")
     p_mcp.set_defaults(func=lambda _args: run_mcp_stdio_server())

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>公文与材料智能工作台 (GW-Workbench v3.3.5)</title>
+  <title>公文与材料智能工作台 (GW-Workbench v3.4.0)</title>
   <style>
     :root {
       --bg: #f1f5f9;
@@ -2081,6 +2081,450 @@
       .prog-ops { opacity:1 !important; pointer-events:auto !important; }
       .mem-grid { grid-template-columns:1fr; }
     }
+
+    /* ==================== v3.4.0 日程安排模块样式（高可读性 + 暗黑模式全适配） ==================== */
+    body.browse-minimal #wbTodayScheduleBar { display: none !important; }
+    .wb-sch-bar {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-left: 3.5px solid var(--primary);
+      border-radius: var(--radius);
+      padding: 8px 14px;
+      margin-bottom: 10px;
+      box-shadow: var(--shadow);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .wb-sch-bar-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .wb-sch-bar-title {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--text);
+    }
+    .wb-sch-bar-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px 10px;
+      align-items: center;
+    }
+    .wb-sch-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 10px;
+      border-radius: 99px;
+      font-size: 12.5px;
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      color: var(--text);
+      cursor: pointer;
+      transition: all 0.15s;
+      max-width: 340px;
+    }
+    .wb-sch-pill:hover { border-color: var(--primary); background: var(--primary-soft); }
+    .wb-sch-pill.is-weak { border-style: dashed; opacity: 0.82; color: var(--text-secondary); }
+    .wb-sch-pill-time { font-weight: 700; color: var(--primary); font-size: 11.5px; white-space: nowrap; }
+    .wb-sch-pill-txt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+    .sch-toolbar {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 12px 16px;
+      margin-bottom: 14px;
+      box-shadow: var(--shadow);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+    .sch-toolbar-left, .sch-toolbar-right {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .sch-seg {
+      display: inline-flex;
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 2px;
+      gap: 2px;
+    }
+    .sch-seg button {
+      border: none;
+      background: transparent;
+      color: var(--text-secondary);
+      font-size: 12.5px;
+      font-weight: 600;
+      padding: 5px 12px;
+      border-radius: 6px;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .sch-seg button.active {
+      background: var(--primary);
+      color: #fff;
+      box-shadow: 0 1px 3px rgba(29, 78, 216, 0.28);
+    }
+    .sch-weak-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12.5px;
+      color: var(--text-secondary);
+      padding: 4px 10px;
+      border: 1px dashed var(--border-strong);
+      border-radius: 8px;
+      background: var(--surface-alt);
+      cursor: pointer;
+      user-select: none;
+    }
+    .sch-weak-toggle input { cursor: pointer; accent-color: var(--primary); }
+
+    .sch-agenda {
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+    .sch-day-group {
+      display: grid;
+      grid-template-columns: 126px minmax(0, 1fr);
+      gap: 14px;
+      align-items: start;
+    }
+    @media (max-width: 780px) {
+      .sch-day-group { grid-template-columns: 1fr; gap: 8px; }
+    }
+    .sch-day-rail {
+      position: sticky;
+      top: 66px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      text-align: center;
+      box-shadow: var(--shadow);
+    }
+    .sch-day-rail.is-today {
+      border-color: var(--primary);
+      background: var(--primary-soft);
+    }
+    .sch-day-rail.is-overdue {
+      border-color: var(--danger);
+      background: var(--danger-soft);
+    }
+    .sch-day-rel {
+      font-size: 11.5px;
+      font-weight: 700;
+      color: var(--primary);
+      letter-spacing: 0.5px;
+      margin-bottom: 2px;
+    }
+    .sch-day-rail.is-overdue .sch-day-rel { color: var(--danger); }
+    .sch-day-date {
+      font-size: 17px;
+      font-weight: 800;
+      color: var(--text);
+      line-height: 1.25;
+    }
+    .sch-day-week {
+      font-size: 12px;
+      color: var(--text-muted);
+      margin-top: 2px;
+    }
+    .sch-day-items {
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+
+    .sch-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--primary);
+      border-radius: 10px;
+      padding: 12px 15px;
+      box-shadow: var(--shadow);
+      display: flex;
+      align-items: flex-start;
+      gap: 12px;
+      transition: transform 0.12s, box-shadow 0.15s, border-color 0.15s;
+    }
+    .sch-card:hover {
+      box-shadow: var(--shadow-hover);
+      border-color: var(--border-strong);
+    }
+    .sch-card.cat-会议 { border-left-color: #2563eb; }
+    .sch-card.cat-督导 { border-left-color: #0d9488; }
+    .sch-card.cat-汇报 { border-left-color: #7c3aed; }
+    .sch-card.cat-值班 { border-left-color: #d97706; }
+    .sch-card.cat-节点 { border-left-color: #dc2626; }
+    .sch-card.cat-其他 { border-left-color: #64748b; }
+
+    .sch-card.is-weak {
+      border-left-style: dashed;
+      border-left-width: 3px;
+      border-style: dashed;
+      background: var(--surface-alt);
+      opacity: 0.86;
+      box-shadow: none;
+    }
+    .sch-card.is-weak:hover { opacity: 1; box-shadow: var(--shadow); }
+    .sch-card.is-done {
+      opacity: 0.62;
+      background: var(--surface-alt);
+    }
+    .sch-card.is-done .sch-card-title {
+      text-decoration: line-through;
+      color: var(--text-muted);
+    }
+
+    .sch-check-btn {
+      width: 22px;
+      height: 22px;
+      border-radius: 50%;
+      border: 2px solid var(--border-strong);
+      background: transparent;
+      color: #fff;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      flex-shrink: 0;
+      margin-top: 2px;
+      font-size: 12px;
+      font-weight: 800;
+      transition: all 0.15s;
+    }
+    .sch-check-btn:hover { border-color: var(--success); }
+    .sch-check-btn.done {
+      background: var(--success);
+      border-color: var(--success);
+    }
+    .sch-card-body { flex: 1; min-width: 0; }
+    .sch-card-top {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 7px;
+      margin-bottom: 4px;
+    }
+    .sch-time-badge {
+      font-size: 12px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 6px;
+      background: var(--primary-soft);
+      color: var(--primary);
+      white-space: nowrap;
+    }
+    .sch-card-title {
+      font-size: 15.5px;
+      font-weight: 700;
+      color: var(--text);
+      line-height: 1.4;
+      word-break: break-word;
+    }
+    .sch-card.is-weak .sch-card-title {
+      font-weight: 600;
+      font-size: 14.5px;
+      color: var(--text-secondary);
+    }
+    .sch-meta-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px 14px;
+      font-size: 12.5px;
+      color: var(--text-secondary);
+      margin-top: 4px;
+      align-items: center;
+    }
+    .sch-notes {
+      margin-top: 6px;
+      font-size: 12.5px;
+      color: var(--text-muted);
+      background: var(--surface-alt);
+      padding: 6px 10px;
+      border-radius: 6px;
+      border-left: 2px solid var(--border-strong);
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .sch-card.is-weak .sch-notes { background: var(--surface); }
+    .sch-task-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 11.5px;
+      padding: 1px 8px;
+      border-radius: 99px;
+      background: var(--primary-soft);
+      color: var(--primary);
+      cursor: pointer;
+      font-weight: 600;
+      border: 1px solid rgba(59, 130, 246, 0.25);
+    }
+    .sch-task-link:hover { filter: brightness(0.95); }
+    .sch-weak-tag {
+      font-size: 11px;
+      padding: 1px 7px;
+      border-radius: 99px;
+      border: 1px dashed var(--border-strong);
+      color: var(--text-muted);
+      background: transparent;
+    }
+    .sch-priv-tag {
+      font-size: 11px;
+      padding: 1px 7px;
+      border-radius: 99px;
+      background: var(--warning-soft);
+      color: var(--warning);
+      font-weight: 600;
+    }
+    .sch-card-ops {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+      flex-wrap: wrap;
+    }
+
+    .sch-cal-wrap {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px;
+      box-shadow: var(--shadow);
+    }
+    .sch-cal-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 12px;
+      gap: 10px;
+    }
+    .sch-cal-month-title {
+      font-size: 17px;
+      font-weight: 800;
+      color: var(--text);
+    }
+    .sch-cal-grid {
+      display: grid;
+      grid-template-columns: repeat(7, minmax(0, 1fr));
+      gap: 6px;
+    }
+    .sch-cal-dow {
+      text-align: center;
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--text-muted);
+      padding: 6px 0;
+    }
+    .sch-cal-cell {
+      min-height: 108px;
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      transition: border-color 0.15s;
+    }
+    .sch-cal-cell:hover { border-color: var(--primary); }
+    .sch-cal-cell.is-other-month { opacity: 0.45; }
+    .sch-cal-cell.is-today {
+      border: 1.5px solid var(--primary);
+      background: var(--primary-soft);
+    }
+    .sch-cal-cell-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 2px;
+    }
+    .sch-cal-daynum {
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--text);
+    }
+    .sch-cal-add {
+      opacity: 0;
+      border: none;
+      background: var(--primary);
+      color: #fff;
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      font-size: 12px;
+      line-height: 18px;
+      text-align: center;
+      cursor: pointer;
+      transition: opacity 0.15s;
+    }
+    .sch-cal-cell:hover .sch-cal-add { opacity: 1; }
+    .sch-cal-chip {
+      font-size: 11.5px;
+      padding: 2px 6px;
+      border-radius: 5px;
+      background: var(--surface);
+      border-left: 3px solid var(--primary);
+      color: var(--text);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      cursor: pointer;
+      box-shadow: 0 1px 2px rgba(0,0,0,0.04);
+    }
+    .sch-cal-chip:hover { filter: brightness(0.96); }
+    .sch-cal-chip.is-weak {
+      border-left-style: dashed;
+      opacity: 0.78;
+      color: var(--text-secondary);
+    }
+    .sch-cal-chip.is-done { text-decoration: line-through; opacity: 0.55; }
+    .sch-cal-chip.cat-督导 { border-left-color: #0d9488; }
+    .sch-cal-chip.cat-汇报 { border-left-color: #7c3aed; }
+    .sch-cal-chip.cat-值班 { border-left-color: #d97706; }
+    .sch-cal-chip.cat-节点 { border-left-color: #dc2626; }
+    .sch-cal-chip.cat-其他 { border-left-color: #64748b; }
+
+    .task-sch-strip {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      margin: 6px 0 2px;
+      font-size: 12px;
+    }
+    .task-sch-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 8px;
+      border-radius: 6px;
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      color: var(--text-secondary);
+      cursor: pointer;
+    }
+    .task-sch-chip.is-weak { border-style: dashed; opacity: 0.85; }
+    .task-sch-chip.is-done { text-decoration: line-through; opacity: 0.6; }
+    .task-sch-chip:hover { border-color: var(--primary); color: var(--primary); }
+
   </style>
 </head>
 <body>
@@ -2088,7 +2532,8 @@
     <symbol id="ico-gov" viewBox="0 0 24 24"><path d="M3 21h18M4 18h16M6 18v-7M10 18v-7M14 18v-7M18 18v-7M12 3l9 5H3l9-5z"/></symbol>
     <symbol id="ico-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></symbol>
     <symbol id="ico-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/></symbol>
-    <symbol id="ico-clipboard" viewBox="0 0 24 24"><rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V2h6v2M9 11h6M9 15h4"/></symbol>
+    <symbol id="ico-calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18M8 14h.01M12 14h.01M16 14h.01M8 18h.01M12 18h.01"/></symbol>
+      <symbol id="ico-clipboard" viewBox="0 0 24 24"><rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V2h6v2M9 11h6M9 15h4"/></symbol>
     <symbol id="ico-box" viewBox="0 0 24 24"><path d="M21 8l-9-5-9 5v8l9 5 9-5V8z"/><path d="M3 8l9 5 9-5M12 13v9"/></symbol>
     <symbol id="ico-pin" viewBox="0 0 24 24"><path d="M12 17v5M9 3h6l-1 6 3 3v2H7v-2l3-3-1-6z"/></symbol>
     <symbol id="ico-library" viewBox="0 0 24 24"><path d="M4 19V5a2 2 0 0 1 2-2h4v18H6a2 2 0 0 1-2-2zM10 3h8a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-8"/></symbol>
@@ -2163,7 +2608,7 @@
           <svg class="ico ico-lg" style="color:#60a5fa;"><use href="#ico-gov"/></svg>
           <div class="sb-brand-titles">
             <span class="sb-text">公文智能工作台</span>
-            <span class="sb-ver" id="verBadge">v3.3.5</span>
+            <span class="sb-ver" id="verBadge">v3.4.0</span>
           </div>
         </div>
         <button class="sb-collapse-btn" onclick="toggleSidebar()" title="收起/展开侧边栏">
@@ -2171,10 +2616,14 @@
         </button>
       </div>
 
-      <nav class="sb-nav" title="支持快捷键 Alt+1 ~ Alt+6 极速切换栏目">
+      <nav class="sb-nav" title="支持快捷键 Alt+1 ~ Alt+8 极速切换栏目">
         <button class="sb-nav-btn active" id="tabBtnWorkbench" onclick="switchMainTab('workbench')">
           <span class="sb-nav-btn-main"><svg class="ico"><use href="#ico-clipboard"/></svg><span class="sb-text">工作台待办</span></span>
           <span class="sb-badge" id="navCntActive">0</span>
+        </button>
+        <button class="sb-nav-btn" id="tabBtnSchedule" onclick="switchMainTab('schedule')">
+          <span class="sb-nav-btn-main"><svg class="ico"><use href="#ico-calendar"/></svg><span class="sb-text">日程安排</span></span>
+          <span class="sb-badge" id="navCntScheduleToday" style="display:none;">0</span>
         </button>
         <button class="sb-nav-btn" id="tabBtnArchives" onclick="switchMainTab('archives')">
           <span class="sb-nav-btn-main"><svg class="ico"><use href="#ico-box"/></svg><span class="sb-text">资料存档</span></span>
@@ -2269,6 +2718,8 @@
 
     <!-- ==================== TAB 1: 工作台待办 ==================== -->
     <section id="tabWorkbench">
+      <!-- v3.4.0: 完整视图顶部极简可折叠「今日/近期日程条」（极简浏览模式下自动隐藏） -->
+      <div class="wb-sch-bar" id="wbTodayScheduleBar" style="display:none;"></div>
       <!-- 紧凑智能投喂台（聚焦或拖入文件自动展开，释放首屏高度） -->
       <div class="omnibox" id="omniboxPanel"
            ondragover="event.preventDefault(); this.classList.add('dragover', 'expanded');"
@@ -2353,6 +2804,45 @@
       </div>
 
       <div id="tasksContainer"></div>
+    </section>
+
+    <!-- ==================== TAB 1.5 (v3.4.0 新增): 日程安排 ==================== -->
+    <section id="tabSchedule" style="display:none;">
+      <div class="sch-toolbar">
+        <div class="sch-toolbar-left">
+          <div class="sch-seg" role="tablist" aria-label="日程视图切换">
+            <button id="schViewAgendaBtn" class="active" onclick="setScheduleViewMode('agenda')">时间轴议程</button>
+            <button id="schViewMonthBtn" onclick="setScheduleViewMode('month')">月历网格</button>
+          </div>
+          <div class="sch-seg" id="schRangeGroup">
+            <button id="schRangeUpcoming" class="active" onclick="setScheduleRange('upcoming')">近期</button>
+            <button id="schRangeToday" onclick="setScheduleRange('today')">今天</button>
+            <button id="schRangeWeek" onclick="setScheduleRange('week')">本周</button>
+            <button id="schRangeAll" onclick="setScheduleRange('all')">全部</button>
+            <button id="schRangeDone" onclick="setScheduleRange('done')">已完成</button>
+          </div>
+          <select id="schCatFilter" class="form-control" style="width:auto;padding:5px 10px;font-size:12.5px;" onchange="renderScheduleModule()">
+            <option value="">全部类型</option>
+            <option value="会议">会议</option>
+            <option value="督导">督导</option>
+            <option value="汇报">汇报</option>
+            <option value="值班">值班</option>
+            <option value="节点">节点</option>
+            <option value="其他">其他</option>
+          </select>
+          <label class="sch-weak-toggle" title="控制是否显示收文建档时自动弱识别生成的日程">
+            <input type="checkbox" id="schShowWeakToggle" checked onchange="toggleShowWeakSchedules(this.checked)" />
+            <span>显示待办自动日程</span>
+          </label>
+        </div>
+        <div class="sch-toolbar-right">
+          <button class="btn btn-sm" onclick="copyScheduleDigestText()" title="复制适合手机/微信阅读的纯文本日程速览">复制速览文本</button>
+          <button class="btn btn-primary btn-sm" id="btnNewSchedule" onclick="openScheduleModal(null)" style="display:none;">+ 新建日程</button>
+        </div>
+      </div>
+      <div id="schSummaryLine" style="font-size:12.5px;color:var(--text-muted);margin:0 2px 10px;"></div>
+      <div id="schAgendaContainer" class="sch-agenda"></div>
+      <div id="schCalendarContainer" class="sch-cal-wrap" style="display:none;"></div>
     </section>
 
     <!-- ==================== TAB 2 (新增): 资料存档 (按标题/次存入会议记录、培训课件、下沉照片等) ==================== -->
@@ -3044,6 +3534,99 @@
   </div>
 
   <!-- 弹窗：新增 / 编辑周期性工作派生规则 -->
+  <!-- v3.4.0 弹窗：新建 / 编辑日程事项 -->
+  <div class="modal-backdrop" id="scheduleModalBackdrop">
+    <div class="modal-box" style="max-width:580px;">
+      <div class="modal-head">
+        <span id="scheduleModalTitle">新建日程事项</span>
+        <button class="btn btn-sm" onclick="tryCloseModalByBackdrop('scheduleModalBackdrop')">✕</button>
+      </div>
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;">
+        <input type="hidden" id="schEditId" value="" />
+        <div id="schWeakPromoteHint" style="display:none;font-size:12px;color:var(--primary);background:var(--primary-soft);padding:7px 10px;border-radius:7px;">
+          提示：当前为收文弱识别自动日程，保存修改后将自动转正为正式日程。
+        </div>
+        <div>
+          <label class="form-label">日程标题 *</label>
+          <input type="text" id="schInputTitle" class="form-control" placeholder="例如：全县森防视频调度会 / 下沉督导检查" />
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+          <div>
+            <label class="form-label">开始日期 *</label>
+            <input type="date" id="schInputStartDate" class="form-control" />
+          </div>
+          <div>
+            <label class="form-label">结束日期（跨天选填）</label>
+            <input type="date" id="schInputEndDate" class="form-control" />
+          </div>
+        </div>
+        <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;">
+          <label style="display:inline-flex;align-items:center;gap:6px;font-size:13px;cursor:pointer;">
+            <input type="checkbox" id="schInputAllDay" onchange="toggleScheduleTimeInputs()" /> 全天日程
+          </label>
+          <div id="schTimeInputWrap" style="display:inline-flex;align-items:center;gap:6px;flex:1;">
+            <input type="time" id="schInputStartTime" class="form-control" style="width:125px;" />
+            <span style="color:var(--text-muted);">至</span>
+            <input type="time" id="schInputEndTime" class="form-control" style="width:125px;" />
+          </div>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+          <div>
+            <label class="form-label">类型</label>
+            <select id="schInputCategory" class="form-control">
+              <option value="会议">会议</option>
+              <option value="督导">督导</option>
+              <option value="汇报">汇报</option>
+              <option value="值班">值班</option>
+              <option value="节点">节点</option>
+              <option value="其他">其他</option>
+            </select>
+          </div>
+          <div>
+            <label class="form-label">状态</label>
+            <select id="schInputStatus" class="form-control">
+              <option value="pending">待进行</option>
+              <option value="done">已完成</option>
+              <option value="cancelled">已取消</option>
+            </select>
+          </div>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+          <div>
+            <label class="form-label">地点 / 会议室（选填）</label>
+            <input type="text" id="schInputLocation" class="form-control" placeholder="例如：市政府三楼东会议室" />
+          </div>
+          <div>
+            <label class="form-label">参与人 / 召集单位（选填）</label>
+            <input type="text" id="schInputParticipants" class="form-control" placeholder="例如：市应急局、各镇街" />
+          </div>
+        </div>
+        <div>
+          <label class="form-label">关联待办事项（选填，支持一个大待办关联多条日程）</label>
+          <select id="schInputTaskId" class="form-control">
+            <option value="">不关联待办</option>
+          </select>
+        </div>
+        <div>
+          <label class="form-label">备注 / 准备材料（选填）</label>
+          <textarea id="schInputNotes" class="form-control" rows="3" placeholder="携带材料、汇报要点、注意事项等..."></textarea>
+        </div>
+        <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:var(--text-secondary);cursor:pointer;">
+          <input type="checkbox" id="schInputPrivate" /> 仅主理人可见（局域网只读浏览模式隐藏此日程）
+        </label>
+      </div>
+      <div class="modal-foot" style="justify-content:space-between;">
+        <div>
+          <button class="btn btn-sm" id="schModalDelBtn" style="display:none;color:var(--danger);" onclick="deleteScheduleFromModal()">删除日程</button>
+        </div>
+        <div style="display:flex;gap:8px;">
+          <button class="btn btn-sm" onclick="tryCloseModalByBackdrop('scheduleModalBackdrop')">取消</button>
+          <button class="btn btn-primary btn-sm" id="schModalSaveBtn" onclick="saveScheduleModal()">保存日程</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div class="modal-backdrop" id="recurringModalBackdrop">
     <div class="modal">
       <div class="modal-header">
@@ -3389,7 +3972,8 @@
         <div class="shortcut-row"><span>切换极简 / 完整视图</span><span class="kbd-key">M</span></div>
         <div class="shortcut-row"><span>重命名抽屉当前文件</span><span class="kbd-key">F2</span></div>
         <div class="shortcut-row"><span>保存正在编辑的草稿</span><span class="kbd-key">Ctrl+S</span></div>
-        <div class="shortcut-row"><span>切换 6 大栏目</span><span class="kbd-key">Alt+1 ~ 6</span></div>
+        <div class="shortcut-row"><span>切换 8 大栏目</span><span class="kbd-key">Alt+1 ~ 8</span></div>
+          <div class="shortcut-row"><span>快速新建日程（编辑模式）</span><span class="kbd-key">C</span></div>
         <div class="shortcut-row"><span>分层关闭菜单/弹窗/抽屉</span><span class="kbd-key">Esc</span></div>
         <div class="shortcut-row"><span>打开本快捷键速查</span><span class="kbd-key">?</span></div>
       </div>
@@ -3400,7 +3984,7 @@
 
   <script>
     let STATE = {
-      version: '3.3.5',
+      version: '3.4.0',
       can_view: true,
       can_edit: false,
       is_localhost: false,
@@ -3417,6 +4001,13 @@
       archives: [],
       important_records: [],
       recurring_rules: [],
+      schedules: [],
+      schViewMode: (function () { try { return localStorage.getItem('gw_sch_view') === 'month' ? 'month' : 'agenda'; } catch (e) { return 'agenda'; } })(),
+      schRange: 'upcoming',
+      schShowWeak: (function () { try { return localStorage.getItem('gw_sch_show_weak') !== '0'; } catch (e) { return true; } })(),
+      schCalYear: new Date().getFullYear(),
+      schCalMonth: new Date().getMonth(),
+      wbSchBarCollapsed: (function () { try { return localStorage.getItem('gw_wb_sch_collapsed') === '1'; } catch (e) { return false; } })(),
       activeMainTab: 'workbench',
       taskStatusFilter: 'active',
       taskViewMode: 'card',
@@ -3536,7 +4127,7 @@
     // 有未保存改动的弹窗：关闭前先问一句
     const _MODAL_DIRTY_WATCH = {
       taskModalBackdrop: 1, docEditModalBackdrop: 1,
-      recordModalBackdrop: 1, archiveModalBackdrop: 1, recurringModalBackdrop: 1
+      recordModalBackdrop: 1, archiveModalBackdrop: 1, recurringModalBackdrop: 1, scheduleModalBackdrop: 1
     };
     const _modalSnapshots = {};
 
@@ -3606,7 +4197,7 @@
       const order = [
         'customDialogBackdrop', 'shortcutModalBackdrop', 'imageLightboxBackdrop', 'taskModalBackdrop',
         'archiveModalBackdrop', 'recordModalBackdrop', 'docEditModalBackdrop',
-        'recurringModalBackdrop', 'settingsModalBackdrop',
+        'scheduleModalBackdrop', 'recurringModalBackdrop', 'settingsModalBackdrop',
         'libUploadModalBackdrop', 'scanDirModalBackdrop'
       ];
       for (const id of order) {
@@ -3991,10 +4582,25 @@
     async function apiFetch(url, options = {}) {
       const isFormData = (typeof FormData !== 'undefined' && options.body instanceof FormData);
       const headers = isFormData ? { ...(options.headers || {}) } : { 'Content-Type': 'application/json', ...(options.headers || {}) };
-      const resp = await fetch(url, {
-        ...options,
-        headers
-      });
+      const isLongOp = /\/api\/(ai\/|sync|docs\/scan-local-dir|export\/)/.test(url);
+      const timeoutMs = options.timeoutMs || (isLongOp ? 120000 : 30000);
+      const ctrl = (typeof AbortController !== 'undefined' && !options.signal) ? new AbortController() : null;
+      const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+      let resp;
+      try {
+        resp = await fetch(url, {
+          ...options,
+          headers,
+          signal: options.signal || (ctrl ? ctrl.signal : undefined)
+        });
+      } catch (fetchErr) {
+        if (fetchErr && fetchErr.name === 'AbortError') {
+          throw new Error('请求超时，请检查本地服务或网络状态后重试');
+        }
+        throw fetchErr;
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
       if (resp.status === 401) {
         document.getElementById('loginModalBackdrop').style.display = 'flex';
         throw new Error('需要密码登录');
@@ -4051,12 +4657,14 @@
       return null;
     }
 
-    const DIRTY_TABS = { workbench: true, archives: true, records: true, library: true, recurring: true, memories: true };
+    const DIRTY_TABS = { workbench: true, schedule: true, archives: true, records: true, library: true, recurring: true, memories: true };
+    let _bootstrapSeq = 0;
     let _LAST_BOOTSTRAP_AT = 0;
 
     function renderActiveTabOnly() {
       const tab = STATE.activeMainTab || 'workbench';
-      if (tab === 'workbench' && DIRTY_TABS.workbench) { renderTasks(); DIRTY_TABS.workbench = false; }
+      if (tab === 'workbench' && DIRTY_TABS.workbench) { renderTasks(); renderWorkbenchScheduleBar(); DIRTY_TABS.workbench = false; }
+      else if (tab === 'schedule' && DIRTY_TABS.schedule) { renderScheduleModule(); DIRTY_TABS.schedule = false; }
       else if (tab === 'archives' && DIRTY_TABS.archives) { renderArchives(); DIRTY_TABS.archives = false; }
       else if (tab === 'records' && DIRTY_TABS.records) { renderRecordsModule(); DIRTY_TABS.records = false; }
       else if (tab === 'library' && DIRTY_TABS.library) { renderLibrary(); DIRTY_TABS.library = false; }
@@ -4065,8 +4673,10 @@
     }
 
     async function loadBootstrap() {
+      const seq = ++_bootstrapSeq;
       try {
         const data = await apiFetch('/api/bootstrap');
+        if (seq !== _bootstrapSeq) return;
         STATE = { ...STATE, ...data };
         _LAST_BOOTSTRAP_AT = Date.now();
         document.getElementById('loginModalBackdrop').style.display = 'none';
@@ -4075,6 +4685,8 @@
         renderKpiStrip();
         renderLanBanner();
         updateMemoriesNavBadge();
+        updateScheduleNavBadge();
+        renderWorkbenchScheduleBar();
         Object.keys(DIRTY_TABS).forEach(k => { DIRTY_TABS[k] = true; });
         renderActiveTabOnly();
       } catch (err) {
@@ -4121,7 +4733,15 @@
         const ordered = sortTaskList((STATE.tasks || []).filter(doesTaskMatchCurrentFilter));
         const targetIdx = ordered.findIndex(x => x.id === updatedTask.id);
         const domIdx = Array.prototype.indexOf.call(cardEl.parentNode.children, cardEl);
-        samePosition = (targetIdx !== -1 && targetIdx === domIdx);
+        if (targetIdx !== -1) {
+          if (cardEl.parentNode.classList && cardEl.parentNode.classList.contains('min-col')) {
+            const colParent = cardEl.parentNode.parentNode;
+            const colIdx = colParent ? Array.prototype.indexOf.call(colParent.children, cardEl.parentNode) : -1;
+            samePosition = (colIdx === (targetIdx % 2) && domIdx === Math.floor(targetIdx / 2));
+          } else {
+            samePosition = (targetIdx === domIdx);
+          }
+        }
       }
       if (cardEl && stillMatches && samePosition && STATE.browseMode === 'minimal') {
         const temp = document.createElement('div');
@@ -4134,6 +4754,7 @@
       } else {
         renderTasks();
       }
+      if (typeof refreshSchedulesSilently === 'function') refreshSchedulesSilently();
     }
 
     function doesTaskMatchCurrentFilter(t) {
@@ -4250,6 +4871,7 @@
       STATE.activeMainTab = tab;
       const tabMap = {
         workbench: 'Workbench',
+        schedule: 'Schedule',
         archives: 'Archives',
         records: 'Records',
         library: 'Library',
@@ -4271,11 +4893,10 @@
         await apiFetch('/api/auth/lock-edit', { method: 'POST', body: '{}' });
         STATE.can_edit = false;
         renderHeaderAndAuth();
-        renderTasks();
-        renderArchives();
-        renderRecordsModule();
-        renderLibrary();
-        renderRecurring();
+        updateScheduleNavBadge();
+        renderWorkbenchScheduleBar();
+        Object.keys(DIRTY_TABS).forEach(k => { DIRTY_TABS[k] = true; });
+        renderActiveTabOnly();
         showToast('已切回防误触【浏览下载模式】');
         return;
       }
@@ -5273,6 +5894,7 @@
                   <option value="archived" ${t.status === 'archived' ? 'selected' : ''}>办结归档</option>
                 </select>
                 <button class="btn btn-xs" onclick="toggleTaskPin(${t.id}, ${!t.is_pinned})" title="置顶到顶部速查栏">${t.is_pinned ? '已置顶' : '置顶'}</button>
+                <button class="btn btn-xs" onclick="openScheduleModalForTask(${t.id})" title="为该待办手动添加关联日程（支持一个待办挂多条日程）">+日程</button>
                 <button class="btn btn-xs" onclick="openEditTaskModal(${t.id})">编辑</button>
               ` : ''}
               <button class="btn btn-xs" onclick="toggleTaskCollapse(${t.id}, true)" title="收起卡片详情">▲ 收起</button>
@@ -5287,6 +5909,7 @@
             <strong>核心要求：</strong><span ${STATE.can_edit ? `ondblclick="startInlineEditTaskField(this, ${t.id}, 'summary')" title="双击就地修改核心要求" style="cursor:text;"` : ''}>${escapeHtml(t.summary || '暂无摘要')}</span>
             ${t.raw_notice_text ? `<span style="margin-left:10px;color:var(--primary);cursor:pointer;font-weight:600;" onclick="previewTaskRawNotice(${t.id})">[查看通知原文]</span>` : ''}
           </div>
+          ${buildTaskLinkedSchedulesHtml(t.id)}
 
           <div class="task-body-grid">
             <div class="sub-box">
@@ -7024,7 +7647,7 @@
           <td>
             <div style="display:flex;align-items:center;gap:6px;">
               ${d.is_starred ? '<span title="常用参考范文">⭐</span>' : ''}
-              ${d.is_pinned ? '<span title="局域网置顶共享"></span>' : ''}
+              ${d.is_pinned ? `<span title="局域网置顶共享" style="color:var(--primary);display:inline-flex;">${ico('pin', 'ico-xs')}</span>` : ''}
               <span class="file-name-link" style="max-width:340px;font-weight:600;" onclick="openDocPreview(${d.id})">
                 ${escapeHtml(d.filename)}
               </span>
@@ -7474,8 +8097,9 @@
         res.documents || [],
         res.archives || [],
         res.important_records || [],
-        `四维检索（${STATE.searchScope === 'title' ? '仅标题/文号' : '标题 + 全文内容 FTS5'}）`,
-        STATE.searchKeywords
+        `五维检索（${STATE.searchScope === 'title' ? '仅标题/文号' : '标题 + 全文内容 FTS5'}）`,
+        STATE.searchKeywords,
+        res.schedules || []
       );
     }
 
@@ -7513,10 +8137,23 @@
       );
     }
 
-    function renderSearchResultsList(tasks, docs, archives, records, titleLabel, kws = []) {
+    function renderSearchResultsList(tasks, docs, archives, records, titleLabel, kws = [], schedules = []) {
       const box = document.getElementById('searchMatchedContent');
       _searchKbdIdx = -1;
-      let html = `<div style="font-weight:700;margin-bottom:8px;color:var(--text-secondary);">${escapeHtml(titleLabel)}：命中 ${records.length} 条重要事项，${archives.length} 个资料存档包，${tasks.length} 项工作待办，${docs.length} 份文件 <span style="font-weight:400;font-size:11.5px;color:var(--text-muted);">（支持 ↑/↓ + Enter 极速直达）</span></div>`;
+      const schCountText = schedules && schedules.length ? `，${schedules.length} 条日程` : '';
+      let html = `<div style="font-weight:700;margin-bottom:8px;color:var(--text-secondary);">${escapeHtml(titleLabel)}：命中 ${records.length} 条重要事项，${archives.length} 个资料存档包，${tasks.length} 项工作待办，${docs.length} 份文件${schCountText} <span style="font-weight:400;font-size:11.5px;color:var(--text-muted);">（支持 ↑/↓ + Enter 极速直达）</span></div>`;
+      if (schedules && schedules.length > 0) {
+        html += `<div style="margin-bottom:10px;display:flex;flex-direction:column;gap:6px;">` + schedules.map(s => `
+          <div class="search-res-item" style="background:var(--surface-alt);border:1px ${s.is_auto_weak ? 'dashed' : 'solid'} var(--border-strong);padding:8px 12px;border-radius:7px;display:flex;justify-content:space-between;align-items:center;gap:10px;">
+            <div>
+              <span class="badge badge-normal">📅 日程 · ${escapeHtml(s.category || '会议')}</span>
+              <strong style="margin-left:6px;">${highlightKeywordsHtml(s.title, kws)}</strong>
+              <span style="font-size:12px;color:var(--text-muted);margin-left:8px;">${escapeHtml(s.start_date)}${s.end_date ? ' ~ ' + escapeHtml(s.end_date) : ''} ${s.all_day ? '全天' : escapeHtml(s.start_time || '')} ${s.location ? '· ' + escapeHtml(s.location) : ''}</span>
+            </div>
+            <button class="btn btn-xs btn-primary" onclick="locateScheduleItem(${s.id})">直达日程</button>
+          </div>
+        `).join('') + `</div>`;
+      }
 
       if (records.length > 0) {
         html += `<div style="margin-bottom:10px;display:flex;flex-direction:column;gap:6px;">` + records.map(r => `
@@ -8794,6 +9431,11 @@
           toggleOmniboxPanel(true);
           return;
         }
+        if (ev.key.toLowerCase() === 'c' && STATE.can_edit) {
+          ev.preventDefault();
+          openScheduleModal(null);
+          return;
+        }
         if (ev.key.toLowerCase() === 'm' && STATE.activeMainTab === 'workbench') {
           ev.preventDefault();
           setBrowseMode(STATE.browseMode === 'minimal' ? 'full' : 'minimal');
@@ -8811,9 +9453,9 @@
       }
 
       if (ev.altKey && !ev.ctrlKey && !ev.metaKey && !inInput && !_hasModalOpen) {
-        const tabOrder = ['workbench', 'archives', 'records', 'library', 'recurring', 'summary', 'memories'];
+        const tabOrder = ['workbench', 'schedule', 'archives', 'records', 'library', 'recurring', 'summary', 'memories'];
         const num = parseInt(ev.key);
-        if (num >= 1 && num <= 7) {
+        if (num >= 1 && num <= 8) {
           ev.preventDefault();
           switchMainTab(tabOrder[num - 1]);
           return;
@@ -9217,6 +9859,588 @@
       applyBrowseModeChrome();
       loadBootstrap();
     });
+
+    // ==================== v3.4.0 日程安排模块（时间轴 + 月历 + 弱识别显隐 + 1对N待办联动） ====================
+    let _schRefreshSeq = 0;
+    async function refreshSchedulesSilently() {
+      const seq = ++_schRefreshSeq;
+      try {
+        const res = await apiFetch('/api/schedules?limit=800');
+        if (seq !== _schRefreshSeq || !res || !Array.isArray(res.schedules)) return;
+        STATE.schedules = res.schedules;
+        updateScheduleNavBadge();
+        renderWorkbenchScheduleBar();
+        if (STATE.activeMainTab === 'schedule') renderScheduleModule();
+        else DIRTY_TABS.schedule = true;
+      } catch (_) {}
+    }
+
+    function _todayIso() {
+      const d = new Date();
+      const pad = n => String(n).padStart(2, '0');
+      return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+    }
+
+    function _shiftIsoDate(iso, days) {
+      const p = String(iso || _todayIso()).split('-').map(Number);
+      const dt = new Date(p[0], (p[1] || 1) - 1, p[2] || 1);
+      dt.setDate(dt.getDate() + days);
+      const pad = n => String(n).padStart(2, '0');
+      return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}`;
+    }
+
+    function _formatDayMeta(iso) {
+      const p = String(iso || '').split('-').map(Number);
+      if (p.length < 3) return { rel: '', label: iso, week: '', isToday: false, isOverdue: false };
+      const dt = new Date(p[0], p[1] - 1, p[2]);
+      const wks = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+      const todayIso = _todayIso();
+      const tomIso = _shiftIsoDate(todayIso, 1);
+      const yestIso = _shiftIsoDate(todayIso, -1);
+      let rel = '';
+      if (iso === todayIso) rel = '今天';
+      else if (iso === tomIso) rel = '明天';
+      else if (iso === yestIso) rel = '昨天';
+      else if (iso < todayIso) rel = '已逾期';
+      return {
+        rel,
+        label: `${p[1]}月${p[2]}日`,
+        week: `${p[0]} · ${wks[dt.getDay()]}`,
+        isToday: iso === todayIso,
+        isOverdue: iso < todayIso
+      };
+    }
+
+    function _formatScheduleTimeLabel(s) {
+      if (s.all_day || (!s.start_time && !s.end_time)) return '全天';
+      if (s.start_time && s.end_time) return `${s.start_time}–${s.end_time}`;
+      return s.start_time || '全天';
+    }
+
+    function _scheduleCoversDate(s, iso) {
+      const sd = s.start_date || '';
+      const ed = s.end_date || sd;
+      return sd && iso >= sd && iso <= ed;
+    }
+
+    function updateScheduleNavBadge() {
+      const badge = document.getElementById('navCntScheduleToday');
+      if (!badge) return;
+      const todayIso = _todayIso();
+      const list = (STATE.schedules || []).filter(s => {
+        if (s.is_deleted || s.status !== 'pending') return false;
+        if (!STATE.schShowWeak && s.is_auto_weak) return false;
+        return _scheduleCoversDate(s, todayIso);
+      });
+      badge.textContent = list.length;
+      badge.style.display = list.length > 0 ? 'inline-flex' : 'none';
+    }
+
+    function buildTaskLinkedSchedulesHtml(taskId) {
+      const linked = (STATE.schedules || []).filter(s => !s.is_deleted && Number(s.task_id) === Number(taskId));
+      if (!linked.length) return '';
+      return `
+        <div class="task-sch-strip">
+          <span style="color:var(--text-muted);font-weight:600;">📅 关联日程 (${linked.length})：</span>
+          ${linked.map(s => `
+            <span class="task-sch-chip ${s.is_auto_weak ? 'is-weak' : ''} ${s.status === 'done' ? 'is-done' : ''}"
+                  onclick="locateScheduleItem(${s.id})"
+                  title="${s.is_auto_weak ? '待办弱识别自动日程（点击查看/编辑转正）' : '正式日程（点击查看/编辑）'}">
+              <span>${escapeHtml(s.start_date.slice(5))}${s.all_day ? '' : ' ' + escapeHtml(s.start_time || '')}</span>
+              <strong>${escapeHtml(s.title)}</strong>
+              ${s.is_auto_weak ? '<span style="font-size:10.5px;opacity:0.75;">(自动)</span>' : ''}
+            </span>
+          `).join('')}
+        </div>
+      `;
+    }
+
+    function renderWorkbenchScheduleBar() {
+      const bar = document.getElementById('wbTodayScheduleBar');
+      if (!bar) return;
+      const todayIso = _todayIso();
+      const endIso = _shiftIsoDate(todayIso, 3);
+      const upcoming = (STATE.schedules || []).filter(s => {
+        if (s.is_deleted || s.status !== 'pending') return false;
+        if (!STATE.schShowWeak && s.is_auto_weak) return false;
+        const ed = s.end_date || s.start_date;
+        return ed >= todayIso && s.start_date <= endIso;
+      });
+      if (!upcoming.length) {
+        bar.style.display = 'none';
+        return;
+      }
+      bar.style.display = 'flex';
+      const collapsed = !!STATE.wbSchBarCollapsed;
+      bar.innerHTML = `
+        <div class="wb-sch-bar-head">
+          <div class="wb-sch-bar-title">
+            ${ico('calendar', 'ico-sm')}
+            <span>近3日日程提醒（${upcoming.length} 项）</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px;">
+            ${STATE.can_edit ? `<button class="btn btn-xs" onclick="openScheduleModal(null)">+ 记日程</button>` : ''}
+            <button class="btn btn-xs" onclick="switchMainTab('schedule')">全部日程 →</button>
+            <button class="btn btn-xs" onclick="toggleWbScheduleBar()">${collapsed ? '展开 ▾' : '收起 ▴'}</button>
+          </div>
+        </div>
+        ${collapsed ? '' : `
+          <div class="wb-sch-bar-list">
+            ${upcoming.slice(0, 6).map(s => {
+              const dTag = s.start_date === todayIso ? '今天' : (s.start_date === _shiftIsoDate(todayIso, 1) ? '明天' : s.start_date.slice(5));
+              return `
+                <span class="wb-sch-pill ${s.is_auto_weak ? 'is-weak' : ''}" onclick="locateScheduleItem(${s.id})" title="${escapeHtml(s.title)}${s.location ? ' @ ' + escapeHtml(s.location) : ''}">
+                  <span class="wb-sch-pill-time">${escapeHtml(dTag)} ${escapeHtml(_formatScheduleTimeLabel(s))}</span>
+                  <span class="wb-sch-pill-txt">${escapeHtml(s.title)}</span>
+                </span>
+              `;
+            }).join('')}
+            ${upcoming.length > 6 ? `<span style="font-size:12px;color:var(--text-muted);cursor:pointer;" onclick="switchMainTab('schedule')">+${upcoming.length - 6} 项…</span>` : ''}
+          </div>
+        `}
+      `;
+    }
+
+    function toggleWbScheduleBar() {
+      STATE.wbSchBarCollapsed = !STATE.wbSchBarCollapsed;
+      try { localStorage.setItem('gw_wb_sch_collapsed', STATE.wbSchBarCollapsed ? '1' : '0'); } catch (e) {}
+      renderWorkbenchScheduleBar();
+    }
+
+    function setScheduleViewMode(mode) {
+      STATE.schViewMode = (mode === 'month') ? 'month' : 'agenda';
+      try { localStorage.setItem('gw_sch_view', STATE.schViewMode); } catch (e) {}
+      renderScheduleModule();
+    }
+
+    function setScheduleRange(rng) {
+      STATE.schRange = rng || 'upcoming';
+      renderScheduleModule();
+    }
+
+    function toggleShowWeakSchedules(checked) {
+      STATE.schShowWeak = !!checked;
+      try { localStorage.setItem('gw_sch_show_weak', STATE.schShowWeak ? '1' : '0'); } catch (e) {}
+      updateScheduleNavBadge();
+      renderWorkbenchScheduleBar();
+      renderScheduleModule();
+    }
+
+    function _getFilteredSchedules() {
+      const all = (STATE.schedules || []).filter(s => !s.is_deleted);
+      const cat = (document.getElementById('schCatFilter')?.value || '').trim();
+      const todayIso = _todayIso();
+      const weekEnd = _shiftIsoDate(todayIso, 6);
+      const upcomingEnd = _shiftIsoDate(todayIso, 21);
+
+      return all.filter(s => {
+        if (!STATE.schShowWeak && s.is_auto_weak) return false;
+        if (cat && s.category !== cat) return false;
+        if (STATE.schViewMode === 'month') return true;
+        const ed = s.end_date || s.start_date;
+        if (STATE.schRange === 'done') return s.status === 'done' || s.status === 'cancelled';
+        if (STATE.schRange === 'today') return s.status === 'pending' && _scheduleCoversDate(s, todayIso);
+        if (STATE.schRange === 'week') return s.status === 'pending' && ed >= todayIso && s.start_date <= weekEnd;
+        if (STATE.schRange === 'upcoming') {
+          if (s.status !== 'pending') return false;
+          return s.start_date <= upcomingEnd;
+        }
+        return true;
+      });
+    }
+
+    function renderScheduleModule() {
+      const btnNew = document.getElementById('btnNewSchedule');
+      if (btnNew) btnNew.style.display = STATE.can_edit ? 'inline-flex' : 'none';
+      const weakChk = document.getElementById('schShowWeakToggle');
+      if (weakChk) weakChk.checked = !!STATE.schShowWeak;
+
+      document.getElementById('schViewAgendaBtn')?.classList.toggle('active', STATE.schViewMode === 'agenda');
+      document.getElementById('schViewMonthBtn')?.classList.toggle('active', STATE.schViewMode === 'month');
+      const rngGroup = document.getElementById('schRangeGroup');
+      if (rngGroup) rngGroup.style.display = STATE.schViewMode === 'agenda' ? 'inline-flex' : 'none';
+      ['Upcoming', 'Today', 'Week', 'All', 'Done'].forEach(k => {
+        const el = document.getElementById('schRange' + k);
+        if (el) el.classList.toggle('active', STATE.schRange === k.toLowerCase());
+      });
+
+      const list = _getFilteredSchedules();
+      const weakCnt = (STATE.schedules || []).filter(s => !s.is_deleted && s.is_auto_weak && s.status === 'pending').length;
+      const sumEl = document.getElementById('schSummaryLine');
+      if (sumEl) {
+        const weakHint = weakCnt > 0
+          ? (STATE.schShowWeak ? `（含 ${weakCnt} 条待办自动弱日程，虚线展示）` : `（已隐藏 ${weakCnt} 条待办自动弱日程）`)
+          : '';
+        sumEl.textContent = STATE.schViewMode === 'agenda'
+          ? `当前视图共 ${list.length} 条日程 ${weakHint}`
+          : `月历视图 · 共 ${list.length} 条日程 ${weakHint} · 悬停日期格可快速新增`;
+      }
+
+      const agendaEl = document.getElementById('schAgendaContainer');
+      const calEl = document.getElementById('schCalendarContainer');
+      if (STATE.schViewMode === 'month') {
+        if (agendaEl) agendaEl.style.display = 'none';
+        if (calEl) { calEl.style.display = 'block'; renderScheduleCalendar(calEl, list); }
+      } else {
+        if (calEl) calEl.style.display = 'none';
+        if (agendaEl) { agendaEl.style.display = 'flex'; renderScheduleAgenda(agendaEl, list); }
+      }
+    }
+
+    function renderScheduleAgenda(container, list) {
+      if (!list.length) {
+        container.innerHTML = `
+          <div style="background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:42px 20px;text-align:center;color:var(--text-muted);">
+            <div style="font-size:15px;font-weight:700;color:var(--text-secondary);margin-bottom:6px;">当前筛选下暂无日程事项</div>
+            <div style="font-size:12.5px;">可点击右上角「+ 新建日程」（快捷键 C）手动录入，或直接让本地 Agent 帮你添加/修改日程。</div>
+          </div>
+        `;
+        return;
+      }
+      const groups = new Map();
+      list.forEach(s => {
+        const key = s.start_date || '未定日期';
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(s);
+      });
+      const sortedDays = Array.from(groups.keys()).sort();
+      container.innerHTML = sortedDays.map(dayIso => {
+        const meta = _formatDayMeta(dayIso);
+        const items = groups.get(dayIso);
+        const railCls = meta.isToday ? 'is-today' : (meta.isOverdue && items.some(x => x.status === 'pending') ? 'is-overdue' : '');
+        return `
+          <div class="sch-day-group">
+            <div class="sch-day-rail ${railCls}">
+              ${meta.rel ? `<div class="sch-day-rel">${escapeHtml(meta.rel)}</div>` : ''}
+              <div class="sch-day-date">${escapeHtml(meta.label)}</div>
+              <div class="sch-day-week">${escapeHtml(meta.week)}</div>
+            </div>
+            <div class="sch-day-items">
+              ${items.map(s => _buildScheduleCardHtml(s)).join('')}
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function _buildScheduleCardHtml(s) {
+      const isDone = s.status === 'done';
+      const isCancelled = s.status === 'cancelled';
+      const timeStr = _formatScheduleTimeLabel(s);
+      const spanBadge = s.end_date ? `<span class="badge badge-teal">跨天至 ${escapeHtml(s.end_date.slice(5))} · ${s.span_days || 2}天</span>` : '';
+      const weakTag = s.is_auto_weak ? `<span class="sch-weak-tag" title="收文建档时自动弱识别生成，编辑后自动转正">待办自动</span>` : '';
+      const privTag = s.is_private ? `<span class="sch-priv-tag">仅主理人</span>` : '';
+      const taskChip = s.task_id ? `<span class="sch-task-link" onclick="locateTaskCard(${s.task_id})" title="点击跳转到关联待办事项">关联待办 #${s.task_id}${s.task_title ? ' · ' + escapeHtml(s.task_title.slice(0, 18)) : ''}</span>` : '';
+      return `
+        <div class="sch-card cat-${escapeHtml(s.category || '其他')} ${s.is_auto_weak ? 'is-weak' : ''} ${(isDone || isCancelled) ? 'is-done' : ''}" id="sch_card_${s.id}">
+          ${STATE.can_edit ? `
+            <button class="sch-check-btn ${isDone ? 'done' : ''}" onclick="toggleScheduleDone(${s.id}, ${!isDone})" title="${isDone ? '标为待进行' : '标为已完成'}">
+              ${isDone ? '✓' : ''}
+            </button>
+          ` : ''}
+          <div class="sch-card-body">
+            <div class="sch-card-top">
+              <span class="sch-time-badge">${escapeHtml(timeStr)}</span>
+              <span class="badge badge-routine">${escapeHtml(s.category || '会议')}</span>
+              <span class="sch-card-title">${escapeHtml(s.title)}</span>
+              ${spanBadge}
+              ${weakTag}
+              ${privTag}
+              ${isCancelled ? '<span class="badge badge-archived">已取消</span>' : ''}
+            </div>
+            <div class="sch-meta-row">
+              ${s.location ? `<span>📍 ${escapeHtml(s.location)}</span>` : ''}
+              ${s.participants ? `<span>👥 ${escapeHtml(s.participants)}</span>` : ''}
+              ${taskChip}
+            </div>
+            ${s.notes ? `<div class="sch-notes">${escapeHtml(s.notes)}</div>` : ''}
+          </div>
+          ${STATE.can_edit ? `
+            <div class="sch-card-ops">
+              ${s.is_auto_weak ? `<button class="btn btn-xs" onclick="promoteWeakSchedule(${s.id})" title="固定为正式日程，不受隐藏开关影响">转正式</button>` : ''}
+              <button class="btn btn-xs" onclick="duplicateScheduleNextWeek(${s.id})" title="复制并顺延 7 天到下周">顺延下周</button>
+              <button class="btn btn-xs" onclick="openScheduleModal(${s.id})">编辑</button>
+              <button class="btn btn-xs" style="color:var(--danger);" onclick="deleteScheduleById(${s.id})">删除</button>
+            </div>
+          ` : ''}
+        </div>
+      `;
+    }
+
+    function renderScheduleCalendar(container, list) {
+      const y = STATE.schCalYear;
+      const m = STATE.schCalMonth;
+      const firstDay = new Date(y, m, 1);
+      const startOffset = (firstDay.getDay() + 6) % 7;
+      const gridStart = new Date(y, m, 1 - startOffset);
+      const todayIso = _todayIso();
+      const pad = n => String(n).padStart(2, '0');
+      const dows = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+
+      let cellsHtml = dows.map(d => `<div class="sch-cal-dow">${d}</div>`).join('');
+      for (let i = 0; i < 42; i++) {
+        const dt = new Date(gridStart.getFullYear(), gridStart.getMonth(), gridStart.getDate() + i);
+        const iso = `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}`;
+        const isOther = dt.getMonth() !== m;
+        const isToday = iso === todayIso;
+        const dayItems = list.filter(s => _scheduleCoversDate(s, iso));
+        cellsHtml += `
+          <div class="sch-cal-cell ${isOther ? 'is-other-month' : ''} ${isToday ? 'is-today' : ''}">
+            <div class="sch-cal-cell-top">
+              <span class="sch-cal-daynum">${dt.getDate()}</span>
+              ${STATE.can_edit ? `<button class="sch-cal-add" onclick="openScheduleModal(null, '${iso}')" title="在 ${iso} 新建日程">+</button>` : ''}
+            </div>
+            ${dayItems.slice(0, 4).map(s => `
+              <div class="sch-cal-chip cat-${escapeHtml(s.category || '其他')} ${s.is_auto_weak ? 'is-weak' : ''} ${s.status === 'done' ? 'is-done' : ''}"
+                   onclick="openScheduleModal(${s.id})"
+                   title="${escapeHtml(_formatScheduleTimeLabel(s))} ${escapeHtml(s.title)}${s.location ? ' @ ' + escapeHtml(s.location) : ''}">
+                ${s.all_day ? '' : escapeHtml(s.start_time || '') + ' '}${escapeHtml(s.title)}
+              </div>
+            `).join('')}
+            ${dayItems.length > 4 ? `<div style="font-size:11px;color:var(--text-muted);text-align:center;">+${dayItems.length - 4} 项</div>` : ''}
+          </div>
+        `;
+      }
+
+      container.innerHTML = `
+        <div class="sch-cal-head">
+          <div class="sch-cal-month-title">${y} 年 ${m + 1} 月</div>
+          <div style="display:flex;gap:6px;">
+            <button class="btn btn-xs" onclick="stepScheduleMonth(-1)">‹ 上月</button>
+            <button class="btn btn-xs" onclick="stepScheduleMonth(0)">回到本月</button>
+            <button class="btn btn-xs" onclick="stepScheduleMonth(1)">下月 ›</button>
+          </div>
+        </div>
+        <div class="sch-cal-grid">${cellsHtml}</div>
+      `;
+    }
+
+    function stepScheduleMonth(delta) {
+      if (delta === 0) {
+        const now = new Date();
+        STATE.schCalYear = now.getFullYear();
+        STATE.schCalMonth = now.getMonth();
+      } else {
+        const dt = new Date(STATE.schCalYear, STATE.schCalMonth + delta, 1);
+        STATE.schCalYear = dt.getFullYear();
+        STATE.schCalMonth = dt.getMonth();
+      }
+      renderScheduleModule();
+    }
+
+    function _populateScheduleTaskSelect(selectedTaskId = '') {
+      const sel = document.getElementById('schInputTaskId');
+      if (!sel) return;
+      const tasks = (STATE.tasks || []).slice().sort((a, b) => (a.status === 'archived' ? 1 : 0) - (b.status === 'archived' ? 1 : 0) || b.id - a.id);
+      sel.innerHTML = '<option value="">不关联待办</option>' + tasks.map(t => {
+        const tag = t.status === 'archived' ? '[已办结] ' : '';
+        return `<option value="${t.id}" ${String(t.id) === String(selectedTaskId) ? 'selected' : ''}>#${t.id} ${tag}${escapeHtml(t.title.slice(0, 42))}</option>`;
+      }).join('');
+    }
+
+    function toggleScheduleTimeInputs() {
+      const allDay = document.getElementById('schInputAllDay')?.checked;
+      const wrap = document.getElementById('schTimeInputWrap');
+      if (wrap) wrap.style.display = allDay ? 'none' : 'inline-flex';
+    }
+
+    function openScheduleModal(scheduleId = null, presetDate = '', presetTaskId = '') {
+      const existing = scheduleId ? (STATE.schedules || []).find(x => x.id === scheduleId) : null;
+      if (!STATE.can_edit && !existing) {
+        showToast('请先切换到主理人编辑模式');
+        return;
+      }
+      document.getElementById('scheduleModalTitle').textContent = existing ? `编辑日程 #${existing.id}` : '新建日程事项';
+      document.getElementById('schEditId').value = existing ? String(existing.id) : '';
+      document.getElementById('schInputTitle').value = existing ? (existing.title || '') : '';
+      document.getElementById('schInputStartDate').value = existing ? (existing.start_date || _todayIso()) : (presetDate || _todayIso());
+      document.getElementById('schInputEndDate').value = existing ? (existing.end_date || '') : '';
+      document.getElementById('schInputAllDay').checked = existing ? !!existing.all_day : false;
+      document.getElementById('schInputStartTime').value = existing ? (existing.start_time || '') : '09:00';
+      document.getElementById('schInputEndTime').value = existing ? (existing.end_time || '') : '';
+      document.getElementById('schInputCategory').value = existing ? (existing.category || '会议') : '会议';
+      document.getElementById('schInputStatus').value = existing ? (existing.status || 'pending') : 'pending';
+      document.getElementById('schInputLocation').value = existing ? (existing.location || '') : '';
+      document.getElementById('schInputParticipants').value = existing ? (existing.participants || '') : '';
+      document.getElementById('schInputNotes').value = existing ? (existing.notes || '') : '';
+      document.getElementById('schInputPrivate').checked = existing ? !!existing.is_private : false;
+      _populateScheduleTaskSelect(existing ? (existing.task_id || '') : (presetTaskId || ''));
+      toggleScheduleTimeInputs();
+
+      const weakHint = document.getElementById('schWeakPromoteHint');
+      if (weakHint) weakHint.style.display = (existing && existing.is_auto_weak) ? 'block' : 'none';
+      const delBtn = document.getElementById('schModalDelBtn');
+      if (delBtn) delBtn.style.display = (existing && STATE.can_edit) ? 'inline-flex' : 'none';
+      const saveBtn = document.getElementById('schModalSaveBtn');
+      if (saveBtn) saveBtn.style.display = STATE.can_edit ? 'inline-flex' : 'none';
+
+      document.getElementById('scheduleModalBackdrop').style.display = 'flex';
+      markModalClean('scheduleModalBackdrop');
+      setTimeout(() => { document.getElementById('schInputTitle')?.focus(); }, 40);
+    }
+
+    function openScheduleModalForTask(taskId) {
+      const t = (STATE.tasks || []).find(x => x.id === taskId);
+      openScheduleModal(null, (t && t.deadline) ? t.deadline : _todayIso(), String(taskId));
+      if (t) {
+        document.getElementById('schInputTitle').value = t.title || '';
+        if (t.issuing_org) document.getElementById('schInputParticipants').value = t.issuing_org;
+        markModalClean('scheduleModalBackdrop');
+      }
+    }
+
+    function _upsertScheduleInState(sch) {
+      if (!sch || !sch.id) return;
+      STATE.schedules = STATE.schedules || [];
+      const idx = STATE.schedules.findIndex(x => x.id === sch.id);
+      if (idx !== -1) STATE.schedules[idx] = sch;
+      else STATE.schedules.push(sch);
+      STATE.schedules.sort((a, b) =>
+        (a.start_date || '').localeCompare(b.start_date || '') ||
+        (b.all_day ? 1 : 0) - (a.all_day ? 1 : 0) ||
+        (a.start_time || '99:99').localeCompare(b.start_time || '99:99') ||
+        a.id - b.id
+      );
+      updateScheduleNavBadge();
+      renderWorkbenchScheduleBar();
+      DIRTY_TABS.workbench = true;
+      if (STATE.activeMainTab === 'schedule') renderScheduleModule();
+      else if (STATE.activeMainTab === 'workbench') { renderTasks(); DIRTY_TABS.workbench = false; }
+    }
+
+    async function saveScheduleModal() {
+      if (!STATE.can_edit) return;
+      const idVal = document.getElementById('schEditId').value.trim();
+      const title = document.getElementById('schInputTitle').value.trim();
+      const start_date = document.getElementById('schInputStartDate').value.trim();
+      if (!title) { showToast('请填写日程标题'); return; }
+      if (!start_date) { showToast('请选择开始日期'); return; }
+      const all_day = document.getElementById('schInputAllDay').checked;
+      const taskIdRaw = document.getElementById('schInputTaskId').value;
+      const payload = {
+        title,
+        start_date,
+        end_date: document.getElementById('schInputEndDate').value.trim(),
+        all_day,
+        start_time: all_day ? '' : document.getElementById('schInputStartTime').value.trim(),
+        end_time: all_day ? '' : document.getElementById('schInputEndTime').value.trim(),
+        category: document.getElementById('schInputCategory').value,
+        status: document.getElementById('schInputStatus').value,
+        location: document.getElementById('schInputLocation').value.trim(),
+        participants: document.getElementById('schInputParticipants').value.trim(),
+        notes: document.getElementById('schInputNotes').value.trim(),
+        task_id: taskIdRaw ? Number(taskIdRaw) : 0,
+        is_private: document.getElementById('schInputPrivate').checked,
+        source: 'manual'
+      };
+      const btn = document.getElementById('schModalSaveBtn');
+      if (btn) btn.disabled = true;
+      try {
+        const res = idVal
+          ? await apiFetch(`/api/schedules/${idVal}`, { method: 'PUT', body: JSON.stringify(payload) })
+          : await apiFetch('/api/schedules', { method: 'POST', body: JSON.stringify(payload) });
+        if (res && res.schedule) _upsertScheduleInState(res.schedule);
+        hideBackdrop('scheduleModalBackdrop');
+        showToast(idVal ? '日程已更新' : '日程已添加');
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    async function toggleScheduleDone(sid, markDone) {
+      const res = await apiFetch(`/api/schedules/${sid}`, {
+        method: 'PUT',
+        body: JSON.stringify({ status: markDone ? 'done' : 'pending' })
+      });
+      if (res && res.schedule) _upsertScheduleInState(res.schedule);
+      showToast(markDone ? '日程已标为完成' : '已恢复为待进行');
+    }
+
+    async function promoteWeakSchedule(sid) {
+      const res = await apiFetch(`/api/schedules/${sid}`, {
+        method: 'PUT',
+        body: JSON.stringify({ promote: true, source: 'manual' })
+      });
+      if (res && res.schedule) _upsertScheduleInState(res.schedule);
+      showToast('已转为正式日程');
+    }
+
+    async function duplicateScheduleNextWeek(sid) {
+      const res = await apiFetch(`/api/schedules/${sid}/duplicate`, {
+        method: 'POST',
+        body: JSON.stringify({ shift_days: 7 })
+      });
+      if (res && res.schedule) _upsertScheduleInState(res.schedule);
+      showToast(`已复制到下周（${res?.schedule?.start_date || ''}）`);
+    }
+
+    async function deleteScheduleById(sid) {
+      await apiFetch(`/api/schedules/${sid}`, { method: 'DELETE' });
+      STATE.schedules = (STATE.schedules || []).filter(x => x.id !== sid);
+      updateScheduleNavBadge();
+      renderWorkbenchScheduleBar();
+      DIRTY_TABS.workbench = true;
+      if (STATE.activeMainTab === 'schedule') renderScheduleModule();
+      else if (STATE.activeMainTab === 'workbench') { renderTasks(); DIRTY_TABS.workbench = false; }
+      if (typeof showUndoToast === 'function') {
+        showUndoToast('日程已删除', async () => {
+          const r = await apiFetch(`/api/schedules/${sid}/restore`, { method: 'POST', body: '{}' });
+          if (r && r.schedule) _upsertScheduleInState(r.schedule);
+          showToast('已撤销删除，日程已恢复');
+        });
+      } else {
+        showToast('日程已删除');
+      }
+    }
+
+    async function deleteScheduleFromModal() {
+      const sid = Number(document.getElementById('schEditId').value);
+      if (!sid) return;
+      hideBackdrop('scheduleModalBackdrop');
+      await deleteScheduleById(sid);
+    }
+
+    function locateScheduleItem(sid) {
+      clearSearch();
+      const s = (STATE.schedules || []).find(x => x.id === sid);
+      if (s && s.is_auto_weak && !STATE.schShowWeak) {
+        STATE.schShowWeak = true;
+        try { localStorage.setItem('gw_sch_show_weak', '1'); } catch (e) {}
+      }
+      STATE.schViewMode = 'agenda';
+      STATE.schRange = (s && (s.status === 'done' || s.status === 'cancelled')) ? 'done' : 'all';
+      switchMainTab('schedule');
+      renderScheduleModule();
+      setTimeout(() => {
+        const el = document.getElementById(`sch_card_${sid}`);
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          el.classList.remove('pulse-locate');
+          void el.offsetWidth;
+          el.classList.add('pulse-locate');
+        }
+      }, 60);
+    }
+
+    async function copyScheduleDigestText() {
+      const rng = ['today', 'week', 'upcoming', 'all'].includes(STATE.schRange) ? STATE.schRange : 'upcoming';
+      const res = await apiFetch(`/api/schedules/digest?range=${rng}&include_weak=${STATE.schShowWeak ? 1 : 0}`);
+      const txt = (res && res.text) || '';
+      if (!txt) { showToast('暂无可复制的日程内容'); return; }
+      try {
+        await navigator.clipboard.writeText(txt);
+        showToast('已复制纯文本日程速览，可直接粘贴到微信/手机');
+      } catch (e) {
+        const ta = document.createElement('textarea');
+        ta.value = txt;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+        showToast('已复制纯文本日程速览');
+      }
+    }
+
   </script>
 </body>
 </html>
