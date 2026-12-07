@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>公文与材料智能工作台 (GW-Workbench v3.4.0)</title>
+  <title>公文与材料智能工作台 (GW-Workbench v3.4.1)</title>
   <style>
     :root {
       --bg: #f1f5f9;
@@ -2525,6 +2525,276 @@
     .task-sch-chip.is-done { text-decoration: line-through; opacity: 0.6; }
     .task-sch-chip:hover { border-color: var(--primary); color: var(--primary); }
 
+
+    /* ==================== v3.4.1 视觉优雅化、命令面板、事项抽屉与拖拽落点增强 ==================== */
+    body.dark-mode mark.hl {
+      background: rgba(250, 204, 21, 0.24);
+      color: #fde68a;
+    }
+
+    /* 统一弹窗 footer / form-label（修复新建日程弹窗及表单一致性） */
+    .modal-footer {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 8px;
+      margin-top: 16px;
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
+    }
+    .form-label {
+      display: block;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--text-secondary);
+      margin-bottom: 5px;
+    }
+
+    /* 批量操作栏暗色按钮统一 Token */
+    .task-batch-bar .batch-btn-muted {
+      background: rgba(148, 163, 184, 0.18);
+      color: #f8fafc;
+      border-color: rgba(148, 163, 184, 0.35);
+    }
+    .task-batch-bar .batch-btn-muted:hover { background: rgba(148, 163, 184, 0.3); }
+    .task-batch-bar .batch-btn-danger {
+      background: rgba(220, 38, 38, 0.85);
+      color: #fff;
+      border-color: rgba(248, 113, 113, 0.5);
+    }
+    .task-batch-bar .batch-select {
+      width: auto;
+      padding: 2px 7px;
+      font-size: 12px;
+      background: rgba(15, 23, 42, 0.72);
+      color: #f8fafc;
+      border-color: rgba(148, 163, 184, 0.38);
+    }
+
+    /* 全局搜索升级为居中悬浮命令面板（脱离页面滚动位置） */
+    .search-palette-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.38);
+      backdrop-filter: blur(2px);
+      z-index: 255;
+      display: none;
+    }
+    .search-results-box {
+      position: fixed !important;
+      top: 62px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: min(880px, 94vw);
+      max-height: calc(100vh - 88px);
+      overflow-y: auto;
+      z-index: 260;
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 14px;
+      padding: 14px 16px 16px;
+      margin-bottom: 0;
+      box-shadow: 0 22px 50px rgba(15, 23, 42, 0.28);
+      display: none;
+    }
+    .search-palette-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding-bottom: 10px;
+      margin-bottom: 10px;
+      border-bottom: 1px solid var(--border);
+    }
+    .search-palette-tabs {
+      display: flex;
+      gap: 5px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+    .search-tab-pill {
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+      color: var(--text-secondary);
+      border-radius: 99px;
+      padding: 2px 10px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.14s;
+    }
+    .search-tab-pill:hover { border-color: var(--primary); color: var(--primary); }
+    .search-tab-pill.active { background: var(--primary); color: #fff; border-color: var(--primary); }
+    .search-res-item {
+      cursor: pointer;
+      transition: border-color 0.14s, background 0.14s, transform 0.12s;
+    }
+    .search-res-item:hover {
+      border-color: var(--primary) !important;
+      background: var(--surface-hover) !important;
+    }
+    .search-res-item.is-kbd-active {
+      outline: 2px solid var(--primary);
+      outline-offset: -1px;
+      background: var(--surface-hover) !important;
+    }
+
+    /* 完整卡片去重边框嵌套，提升呼吸感 */
+    .task-card {
+      border-radius: 12px;
+      padding: 14px 16px;
+    }
+    .task-card .sub-box {
+      border: none;
+      background: var(--surface-alt);
+      border-radius: 10px;
+      padding: 10px 12px;
+    }
+    .task-card .file-col {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 9px;
+    }
+
+    /* 极简双栏恢复真双独立竖列（零行内留白） */
+    .min-grid-cols {
+      display: flex;
+      gap: 14px;
+      align-items: flex-start;
+    }
+    .min-grid-cols > .min-col {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    @media (max-width: 1180px) {
+      .min-grid-cols { flex-direction: column; }
+    }
+
+    /* 极简清单行：悬停显隐快捷操作，平时把宽度让给标题 */
+    .min-list-head .min-quick-ops {
+      opacity: 0.45;
+      transition: opacity 0.15s;
+    }
+    .min-list-item:hover .min-quick-ops,
+    .min-list-item:focus-within .min-quick-ops,
+    .min-list-item:not(.is-folded) .min-quick-ops {
+      opacity: 1;
+    }
+
+    /* 文件夹整块拖拽落点 + 极简文件区拖拽高亮（零闪烁） */
+    .mat-folder-block,
+    .min-folder-wrap,
+    .min-file-block {
+      position: relative;
+      transition: border-color 0.14s, background 0.14s, box-shadow 0.14s;
+    }
+    .mat-folder-block.drag-over,
+    .min-folder-wrap.drag-over,
+    .min-file-block.drag-over {
+      background: var(--primary-soft) !important;
+      border-color: var(--primary) !important;
+      outline: 2px dashed var(--primary);
+      outline-offset: -1px;
+      box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+    }
+    .mat-folder-block.drag-over::after,
+    .min-folder-wrap.drag-over::after,
+    .min-file-block.drag-over::after {
+      content: attr(data-drop-label);
+      position: absolute;
+      top: 4px;
+      right: 8px;
+      background: var(--primary);
+      color: #fff;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 99px;
+      pointer-events: none;
+      z-index: 5;
+      box-shadow: 0 2px 6px rgba(15, 23, 42, 0.2);
+    }
+    .min-list-item.is-drag-hover-expand,
+    .min-card.is-drag-hover-expand {
+      border-color: var(--primary) !important;
+      box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.22);
+    }
+
+    /* 右侧事项办理抽屉（Task Detail Drawer） */
+    .td-section {
+      background: var(--surface-alt);
+      border-radius: 10px;
+      padding: 12px 14px;
+      margin-bottom: 12px;
+    }
+    .td-section-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--text);
+      margin-bottom: 8px;
+    }
+    .td-meta-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+      margin-bottom: 10px;
+    }
+    .td-dual-files {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+    @media (max-width: 820px) {
+      .td-dual-files { grid-template-columns: 1fr; }
+    }
+    .td-drop-empty {
+      border: 1.5px dashed var(--border-strong);
+      border-radius: 7px;
+      padding: 12px 8px;
+      text-align: center;
+      font-size: 12px;
+      color: var(--text-muted);
+      background: var(--surface);
+    }
+
+    /* 上传进度浮动条 */
+    .upload-progress-bar {
+      position: fixed;
+      bottom: 64px;
+      right: 24px;
+      z-index: 520;
+      background: var(--surface);
+      border: 1px solid var(--primary);
+      border-radius: 10px;
+      padding: 10px 14px;
+      min-width: 260px;
+      box-shadow: var(--shadow-hover);
+      display: none;
+    }
+    .upload-progress-track {
+      height: 6px;
+      border-radius: 99px;
+      background: var(--border);
+      overflow: hidden;
+      margin-top: 6px;
+    }
+    .upload-progress-fill {
+      height: 100%;
+      width: 0%;
+      background: var(--primary);
+      transition: width 0.12s linear;
+    }
+
   </style>
 </head>
 <body>
@@ -2584,21 +2854,21 @@
   <div id="taskBatchBar" class="task-batch-bar">
     <span>已选 <strong id="taskBatchCount">0</strong> 项待办</span>
     <button class="btn btn-xs btn-success" onclick="batchTasksAction('archive')">办结归档</button>
-    <button class="btn btn-xs" style="background:#334155;color:#fff;border-color:#475569;" onclick="batchTasksAction('reopen')">恢复进行中</button>
-    <button class="btn btn-xs" style="background:#334155;color:#fff;border-color:#475569;" onclick="batchTasksAction('pin')">置顶</button>
-    <button class="btn btn-xs" style="background:#334155;color:#fff;border-color:#475569;" onclick="batchTasksAction('unpin')">取消置顶</button>
-    <select id="taskBatchPrioSelect" class="form-control" style="width:auto;padding:2px 6px;font-size:12px;background:#1e293b;color:#fff;border-color:#475569;" onchange="if(this.value){batchTasksSetPriority(this.value);this.value='';}">
+    <button class="btn btn-xs batch-btn-muted" onclick="batchTasksAction('reopen')">恢复进行中</button>
+    <button class="btn btn-xs batch-btn-muted" onclick="batchTasksAction('pin')">置顶</button>
+    <button class="btn btn-xs batch-btn-muted" onclick="batchTasksAction('unpin')">取消置顶</button>
+    <select id="taskBatchPrioSelect" class="form-control batch-select" onchange="if(this.value){batchTasksSetPriority(this.value);this.value='';}">
       <option value="">设优先级...</option>
       <option value="紧急">设为紧急</option>
       <option value="重要">设为重要</option>
       <option value="普通">设为普通</option>
     </select>
-    <select id="taskBatchCatSelect" class="form-control" style="width:auto;padding:2px 6px;font-size:12px;background:#1e293b;color:#fff;border-color:#475569;">
+    <select id="taskBatchCatSelect" class="form-control batch-select">
       <option value="">批量移至分类...</option>
     </select>
     <button class="btn btn-xs btn-primary" onclick="batchTasksMoveCategory()">移动</button>
-    <button class="btn btn-xs" style="background:#991b1b;color:#fff;border-color:#b91c1c;" onclick="batchTasksDelete()">批量删除</button>
-    <button class="btn btn-xs" style="background:transparent;color:#cbd5e1;border-color:#475569;" onclick="clearTaskSelection()">取消</button>
+    <button class="btn btn-xs batch-btn-danger" onclick="batchTasksDelete()">批量删除</button>
+    <button class="btn btn-xs batch-btn-muted" style="background:transparent;" onclick="clearTaskSelection()">取消</button>
   </div>
 
   <div class="app-shell">
@@ -2608,7 +2878,7 @@
           <svg class="ico ico-lg" style="color:#60a5fa;"><use href="#ico-gov"/></svg>
           <div class="sb-brand-titles">
             <span class="sb-text">公文智能工作台</span>
-            <span class="sb-ver" id="verBadge">v3.4.0</span>
+            <span class="sb-ver" id="verBadge">v3.4.1</span>
           </div>
         </div>
         <button class="sb-collapse-btn" onclick="toggleSidebar()" title="收起/展开侧边栏">
@@ -2668,8 +2938,11 @@
           <div class="topbar-search-box">
             <svg class="ico ico-search-pos"><use href="#ico-search"/></svg>
             <input type="text" id="globalSearchInput" class="search-input"
-              placeholder="四维全库秒搜 (Ctrl+K)：搜待办、会议记录、汛情底数、公文正文..."
+              placeholder="五维全库秒搜 (Ctrl+K)：搜待办、日程、会议记录、底数、公文正文..."
+              oncompositionstart="window._searchComposing=true;"
+              oncompositionend="window._searchComposing=false;handleSearchDebounce();"
               oninput="handleSearchDebounce()"
+              onfocus="if(this.value.trim() && document.getElementById('searchMatchedContent').innerHTML.trim()){openSearchPalette();}"
               onkeydown="if(event.key==='Enter' && !event.isComposing) runUserSearch()" />
           </div>
           <div class="scope-group">
@@ -2710,11 +2983,19 @@
       <main class="container">
         <div class="lan-pinned-list" id="lanPinnedList"></div>
 
-    <!-- 搜索结果浮层面板 -->
+    <!-- 搜索结果悬浮命令面板（position:fixed 脱离滚动位置） -->
+    <div class="search-palette-backdrop" id="searchPaletteBackdrop" onclick="closeSearchPaletteOnly()"></div>
     <section class="search-results-box" id="searchResultsBox">
       <div id="aiSearchAnswerWrap"></div>
       <div id="searchMatchedContent"></div>
     </section>
+    <div class="upload-progress-bar" id="uploadProgressBar">
+      <div style="display:flex;justify-content:space-between;align-items:center;font-size:12.5px;font-weight:600;">
+        <span id="uploadProgressLabel">正在上传文件...</span>
+        <span id="uploadProgressPct" style="color:var(--primary);">0%</span>
+      </div>
+      <div class="upload-progress-track"><div class="upload-progress-fill" id="uploadProgressFill"></div></div>
+    </div>
 
     <!-- ==================== TAB 1: 工作台待办 ==================== -->
     <section id="tabWorkbench">
@@ -3143,6 +3424,9 @@
         <div id="drawerSubMeta" style="font-size:11.5px;color:var(--text-muted);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"></div>
       </div>
       <div style="display:flex;gap:5px;flex-shrink:0;align-items:center;">
+        <button class="btn btn-xs" id="btnBackToTaskDrawer" style="display:none;" onclick="returnToTaskDetailDrawer()" title="返回刚才正在办理的事项抽屉">
+          ← 返回事项
+        </button>
         <button class="btn btn-xs" id="btnToggleSplit" onclick="toggleSplitDraftingStudio()" title="开启左看参考旧稿/重要事项底数/会议纪要、右写新材料的双栏对照撰稿模式">
           双栏对照
         </button>
@@ -3192,6 +3476,8 @@
 
       <!-- 资料存档单包详情（v3.0.1）：归档包有自己的排版，不与文档双栏改稿混用 -->
       <div id="archDetailBody" style="display:none;flex:1;overflow-y:auto;padding-right:2px;"></div>
+      <!-- v3.4.1 事项办理详情抽屉（极简模式下无需全局切视图，单条直接办理） -->
+      <div id="taskDetailBody" style="display:none;flex:1;overflow-y:auto;padding:12px 14px;"></div>
       <div class="drawer-split-container" id="drawerSplitContainer">
         <!-- 左栏：对照参考区（支持来文要求 / 重要事项底数 / 资料存档纪要 / ⭐常用范文） -->
         <div class="split-left-pane" id="drawerSplitLeftPane">
@@ -3536,10 +3822,10 @@
   <!-- 弹窗：新增 / 编辑周期性工作派生规则 -->
   <!-- v3.4.0 弹窗：新建 / 编辑日程事项 -->
   <div class="modal-backdrop" id="scheduleModalBackdrop">
-    <div class="modal-box" style="max-width:580px;">
-      <div class="modal-head">
+    <div class="modal" style="max-width:600px;">
+      <div class="modal-header">
         <span id="scheduleModalTitle">新建日程事项</span>
-        <button class="btn btn-sm" onclick="tryCloseModalByBackdrop('scheduleModalBackdrop')">✕</button>
+        <button class="btn btn-sm" onclick="tryCloseModalByBackdrop('scheduleModalBackdrop')" aria-label="关闭">✕</button>
       </div>
       <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;">
         <input type="hidden" id="schEditId" value="" />
@@ -3615,7 +3901,7 @@
           <input type="checkbox" id="schInputPrivate" /> 仅主理人可见（局域网只读浏览模式隐藏此日程）
         </label>
       </div>
-      <div class="modal-foot" style="justify-content:space-between;">
+      <div class="modal-footer" style="justify-content:space-between;">
         <div>
           <button class="btn btn-sm" id="schModalDelBtn" style="display:none;color:var(--danger);" onclick="deleteScheduleFromModal()">删除日程</button>
         </div>
@@ -4619,15 +4905,65 @@
       return data;
     }
 
+    function _showUploadProgress(label, pct) {
+      const bar = document.getElementById('uploadProgressBar');
+      const lbl = document.getElementById('uploadProgressLabel');
+      const pctEl = document.getElementById('uploadProgressPct');
+      const fill = document.getElementById('uploadProgressFill');
+      if (!bar) return;
+      bar.style.display = 'block';
+      if (lbl) lbl.textContent = label || '正在上传...';
+      const p = Math.max(0, Math.min(100, Math.round(pct || 0)));
+      if (pctEl) pctEl.textContent = p >= 100 ? '解析入库中...' : `${p}%`;
+      if (fill) fill.style.width = `${p}%`;
+    }
+    function _hideUploadProgress() {
+      const bar = document.getElementById('uploadProgressBar');
+      if (bar) bar.style.display = 'none';
+    }
+
     async function uploadFilesFormData(url, fileList, extraFields = {}) {
+      const arr = Array.from(fileList || []);
       const fd = new FormData();
       Object.entries(extraFields || {}).forEach(([k, v]) => {
         if (v !== undefined && v !== null) fd.append(k, String(v));
       });
-      for (const f of Array.from(fileList || [])) {
+      for (const f of arr) {
         fd.append('files', f, f.name);
       }
-      return await apiFetch(url, { method: 'POST', body: fd });
+      if (typeof XMLHttpRequest === 'undefined') {
+        return await apiFetch(url, { method: 'POST', body: fd });
+      }
+      return await new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', url, true);
+        xhr.timeout = 120000;
+        const label = arr.length === 1 ? `上传：${arr[0].name.slice(0, 22)}` : `正在上传 ${arr.length} 个文件`;
+        _showUploadProgress(label, 5);
+        xhr.upload.onprogress = (ev) => {
+          if (ev.lengthComputable && ev.total > 0) {
+            _showUploadProgress(label, (ev.loaded / ev.total) * 100);
+          }
+        };
+        xhr.onload = () => {
+          _hideUploadProgress();
+          if (xhr.status === 401) {
+            document.getElementById('loginModalBackdrop').style.display = 'flex';
+            reject(new Error('需要密码登录'));
+            return;
+          }
+          let data = {};
+          try { data = JSON.parse(xhr.responseText || '{}'); } catch (_) {}
+          if (xhr.status >= 200 && xhr.status < 300) {
+            resolve(data);
+          } else {
+            reject(new Error(data.error || `上传失败 (HTTP ${xhr.status})`));
+          }
+        };
+        xhr.onerror = () => { _hideUploadProgress(); reject(new Error('网络异常，上传中断')); };
+        xhr.ontimeout = () => { _hideUploadProgress(); reject(new Error('上传超时，请重试')); };
+        xhr.send(fd);
+      });
     }
 
     async function refreshSingleTask(taskId) {
@@ -4679,6 +5015,7 @@
         if (seq !== _bootstrapSeq) return;
         STATE = { ...STATE, ...data };
         _LAST_BOOTSTRAP_AT = Date.now();
+        apiFetch('/api/state-hash').then(r => { if (r && r.hash) window._LAST_STATE_HASH = r.hash; }).catch(() => {});
         document.getElementById('loginModalBackdrop').style.display = 'none';
         renderHeaderAndAuth();
         renderCategorySelectors();
@@ -4729,18 +5066,29 @@
       const cardEl = document.getElementById(`task_card_${updatedTask.id}`);
       const stillMatches = doesTaskMatchCurrentFilter(updatedTask);
       let samePosition = false;
-      if (cardEl && cardEl.parentNode) {
+      if (cardEl && cardEl.parentNode && stillMatches) {
         const ordered = sortTaskList((STATE.tasks || []).filter(doesTaskMatchCurrentFilter));
-        const targetIdx = ordered.findIndex(x => x.id === updatedTask.id);
-        const domIdx = Array.prototype.indexOf.call(cardEl.parentNode.children, cardEl);
-        if (targetIdx !== -1) {
-          if (cardEl.parentNode.classList && cardEl.parentNode.classList.contains('min-col')) {
-            const colParent = cardEl.parentNode.parentNode;
-            const colIdx = colParent ? Array.prototype.indexOf.call(colParent.children, cardEl.parentNode) : -1;
-            samePosition = (colIdx === (targetIdx % 2) && domIdx === Math.floor(targetIdx / 2));
-          } else {
-            samePosition = (targetIdx === domIdx);
+        if (STATE.browseMode === 'minimal') {
+          const curMonth = localYearMonthStr();
+          const groupKey = updatedTask.is_pinned ? 'pinned' : (taskReceivedDate(updatedTask).startsWith(curMonth) ? 'month' : 'earlier');
+          const groupItems = ordered.filter(x => (x.is_pinned ? 'pinned' : (taskReceivedDate(x).startsWith(curMonth) ? 'month' : 'earlier')) === groupKey);
+          const groupIdx = groupItems.findIndex(x => x.id === updatedTask.id);
+          const domIdx = Array.prototype.indexOf.call(cardEl.parentNode.children, cardEl);
+          const wrapEl = cardEl.closest('[data-min-group]');
+          const domGroupKey = wrapEl ? wrapEl.dataset.minGroup : '';
+          if (groupIdx !== -1 && domGroupKey === groupKey) {
+            if (cardEl.parentNode.classList && cardEl.parentNode.classList.contains('min-col')) {
+              const colParent = cardEl.parentNode.parentNode;
+              const colIdx = colParent ? Array.prototype.indexOf.call(colParent.children, cardEl.parentNode) : -1;
+              samePosition = (colIdx === (groupIdx % 2) && domIdx === Math.floor(groupIdx / 2));
+            } else {
+              samePosition = (groupIdx === domIdx);
+            }
           }
+        } else {
+          const targetIdx = ordered.findIndex(x => x.id === updatedTask.id);
+          const domIdx = Array.prototype.indexOf.call(cardEl.parentNode.children, cardEl);
+          samePosition = (targetIdx !== -1 && targetIdx === domIdx);
         }
       }
       if (cardEl && stillMatches && samePosition && STATE.browseMode === 'minimal') {
@@ -4753,6 +5101,9 @@
         if (temp.firstElementChild) cardEl.replaceWith(temp.firstElementChild);
       } else {
         renderTasks();
+      }
+      if (STATE.drawerMode === 'task' && STATE.taskDetailId === updatedTask.id) {
+        renderTaskDetailDrawer(updatedTask);
       }
       if (typeof refreshSchedulesSilently === 'function') refreshSchedulesSilently();
     }
@@ -4785,14 +5136,14 @@
     }
 
     function renderHeaderAndAuth() {
-      document.getElementById('verBadge').textContent = `v${STATE.version || '3.3.5'}`;
+      document.getElementById('verBadge').textContent = `v${STATE.version || '3.4.1'}`;
       const lanEl = document.getElementById('lanUrlBadge');
       if (lanEl) lanEl.innerHTML = `${ico('globe')}<span class="sb-foot-label">${escapeHtml(STATE.lan_url || '')}</span>`;
       const dirEl = document.getElementById('localDirBadge');
       if (dirEl) dirEl.innerHTML = `${ico('folder')}<span class="sb-foot-label">${STATE.is_localhost ? '打开本地资料库' : '复制资料库路径'}</span>`;
       document.getElementById('archCountBadge').textContent = (STATE.archives || []).length;
       document.getElementById('recKbCountBadge').textContent = (STATE.important_records || []).length;
-      document.getElementById('libCountBadge').textContent = (STATE.documents || []).length;
+      document.getElementById('libCountBadge').textContent = (typeof STATE.documents_total === 'number' ? STATE.documents_total : (STATE.documents || []).length);
       document.getElementById('recCountBadge').textContent = (STATE.recurring_rules || []).length;
 
       const modeBadge = document.getElementById('modeBadge');
@@ -4919,11 +5270,14 @@
         });
         STATE.can_edit = true;
         renderHeaderAndAuth();
-        renderTasks();
-        renderArchives();
-        renderRecordsModule();
-        renderLibrary();
-        renderRecurring();
+        updateScheduleNavBadge();
+        renderWorkbenchScheduleBar();
+        Object.keys(DIRTY_TABS).forEach(k => { DIRTY_TABS[k] = true; });
+        renderActiveTabOnly();
+        if (STATE.drawerMode === 'task' && STATE.taskDetailId) {
+          const dt = (STATE.tasks || []).find(x => x.id === STATE.taskDetailId);
+          if (dt) renderTaskDetailDrawer(dt);
+        }
         showToast('已开启主理人编辑模式');
       } catch (err) {
         showToast('' + err.message);
@@ -5066,16 +5420,44 @@
     }
 
     // ==================== v3.3.0 极简浏览模式（清单 / 整齐双栏 + 快筛 + 分组 + 0闪烁） ====================
+    function _findTopVisibleTaskId() {
+      const cards = Array.from(document.querySelectorAll('#tasksContainer [id^="task_card_"]'));
+      let bestId = null, bestDist = Infinity;
+      for (const el of cards) {
+        const rect = el.getBoundingClientRect();
+        if (rect.bottom < 70) continue;
+        const dist = Math.abs(rect.top - 110);
+        if (dist < bestDist) {
+          bestDist = dist;
+          const m = el.id.match(/^task_card_(\d+)$/);
+          if (m) bestId = parseInt(m[1], 10);
+        }
+      }
+      return bestId;
+    }
+
     function setBrowseMode(mode) {
+      const anchorTaskId = _findTopVisibleTaskId();
       STATE.browseMode = (mode === 'full') ? 'full' : 'minimal';
       try { localStorage.setItem('gw_browse_mode', STATE.browseMode); } catch (e) {}
       if (typeof clearTaskSelection === 'function') clearTaskSelection();
       applyBrowseModeChrome();
       DIRTY_TABS.workbench = true;
       renderTasks();
+      if (anchorTaskId) {
+        setTimeout(() => {
+          const el = document.getElementById(`task_card_${anchorTaskId}`);
+          if (el) {
+            el.scrollIntoView({ behavior: 'auto', block: 'center' });
+            el.classList.remove('pulse-locate');
+            void el.offsetWidth;
+            el.classList.add('pulse-locate');
+          }
+        }, 40);
+      }
       showToast(STATE.browseMode === 'minimal'
-        ? '已切到【极简浏览】：速查清单与文件直达'
-        : '已切到【完整视图】：可管理要求、细项、进展与文件夹');
+        ? '已切到【极简浏览】：点击【详情】可单条侧滑办理'
+        : '已切到【完整视图】：已为您自动锚定当前事项');
     }
 
     function applyBrowseModeChrome() {
@@ -5375,11 +5757,86 @@
       ev.dataTransfer.effectAllowed = 'move';
     }
 
+    function onDropZoneOver(ev, el) {
+      if (!STATE.can_edit) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (el) el.classList.add('drag-over');
+    }
+
+    function onDropZoneLeave(ev, el) {
+      if (!el) return;
+      if (ev.relatedTarget && el.contains(ev.relatedTarget)) return;
+      el.classList.remove('drag-over');
+    }
+
+    window._MIN_SPRING_TIMER = null;
+    function onMinFoldedDragOver(ev, taskId, el) {
+      if (!STATE.can_edit) return;
+      const hasFiles = ev.dataTransfer && (
+        Array.from(ev.dataTransfer.types || []).includes('Files') ||
+        Array.from(ev.dataTransfer.types || []).includes('text/gw-doc-id')
+      );
+      if (!hasFiles) return;
+      ev.preventDefault();
+      if (el && el.classList.contains('is-folded')) {
+        el.classList.add('is-drag-hover-expand');
+        if (!window._MIN_SPRING_TIMER || window._MIN_SPRING_TASK !== taskId) {
+          clearTimeout(window._MIN_SPRING_TIMER);
+          window._MIN_SPRING_TASK = taskId;
+          window._MIN_SPRING_TIMER = setTimeout(() => {
+            if (el.classList.contains('is-folded')) {
+              toggleMinFold(taskId, el);
+            }
+            el.classList.remove('is-drag-hover-expand');
+            window._MIN_SPRING_TIMER = null;
+          }, 350);
+        }
+      }
+    }
+    function onMinFoldedDragLeave(ev, taskId, el) {
+      if (el && ev.relatedTarget && el.contains(ev.relatedTarget)) return;
+      if (el) el.classList.remove('is-drag-hover-expand');
+      if (window._MIN_SPRING_TASK === taskId) {
+        clearTimeout(window._MIN_SPRING_TIMER);
+        window._MIN_SPRING_TIMER = null;
+      }
+    }
+
+    async function _readEntryFiles(entry) {
+      if (entry.isFile) {
+        return await new Promise(res => entry.file(f => res([f]), () => res([])));
+      }
+      if (entry.isDirectory) {
+        const reader = entry.createReader();
+        const all = [];
+        const readBatch = () => new Promise(res => reader.readEntries(res, () => res([])));
+        let batch = await readBatch();
+        while (batch && batch.length > 0) {
+          for (const child of batch) {
+            if (child.isFile) {
+              const files = await _readEntryFiles(child);
+              all.push(...files);
+            }
+          }
+          batch = await readBatch();
+        }
+        return all;
+      }
+      return [];
+    }
+
     async function handleFileColDrop(ev, taskId, targetRole, subFolder = '') {
       ev.preventDefault();
       ev.stopPropagation();
       if (ev.currentTarget) ev.currentTarget.classList.remove('drag-over');
-      if (!STATE.can_edit) return;
+      document.querySelectorAll('.drag-over, .is-drag-hover-expand').forEach(x => x.classList.remove('drag-over', 'is-drag-hover-expand'));
+      clearTimeout(window._MIN_SPRING_TIMER);
+      window._MIN_SPRING_TIMER = null;
+      if (!STATE.can_edit) {
+        showToast('当前为浏览模式，请先切换至编辑模式再拖拽文件');
+        return;
+      }
       const docIdStr = ev.dataTransfer.getData('text/gw-doc-id');
       if (docIdStr) {
         const docId = parseInt(docIdStr);
@@ -5393,6 +5850,28 @@
           }
         }
         return;
+      }
+      // 支持拖入整个本地文件夹（自动以文件夹名创建子目录并批量入库）
+      const items = ev.dataTransfer && ev.dataTransfer.items ? Array.from(ev.dataTransfer.items) : [];
+      const dirEntries = items.map(it => (it.webkitGetAsEntry ? it.webkitGetAsEntry() : null)).filter(e => e && e.isDirectory);
+      if (dirEntries.length > 0 && targetRole === 'draft' && !subFolder) {
+        let totalUploaded = 0;
+        for (const dirEnt of dirEntries) {
+          const dirFiles = await _readEntryFiles(dirEnt);
+          if (dirFiles.length > 0) {
+            await uploadTaskFiles(taskId, 'draft', dirFiles, dirEnt.name);
+            totalUploaded += dirFiles.length;
+          }
+        }
+        const looseFiles = items
+          .filter(it => !(it.webkitGetAsEntry && it.webkitGetAsEntry()?.isDirectory))
+          .map(it => it.getAsFile && it.getAsFile())
+          .filter(Boolean);
+        if (looseFiles.length > 0) {
+          await uploadTaskFiles(taskId, 'draft', looseFiles, '');
+          totalUploaded += looseFiles.length;
+        }
+        if (totalUploaded > 0) return;
       }
       if (ev.dataTransfer.files && ev.dataTransfer.files.length > 0) {
         await uploadTaskFiles(taskId, targetRole, ev.dataTransfer.files, subFolder);
@@ -5416,14 +5895,17 @@
       return `<span class="mf-kind ${hit[1]}">${hit[0]}</span>`;
     }
 
-    function buildMinimalSingleFileRow(f, taskId) {
+    function buildMinimalSingleFileRow(f, taskId, role = 'draft') {
       const dt = String(f.updated_at || f.created_at || '').slice(5, 10);
       const sz = formatFileSizeShort(f.file_size);
       const meta = [dt, sz].filter(Boolean).join(' · ');
       return `
-        <div class="mf-row" onclick="openDocPreview(${f.id})"
+        <div class="mf-row"
+             draggable="${STATE.can_edit ? 'true' : 'false'}"
+             ondragstart="onTaskFileDragStart(event, ${f.id}, ${taskId}, '${role}')"
+             onclick="openDocPreview(${f.id})"
              oncontextmenu="openDocContextMenu(event, ${f.id}, ${taskId})"
-             title="点击在线预览全文 · 右键更多操作">
+             title="点击在线预览全文 · 拖拽可跨栏/入文件夹 · 右键更多操作">
           ${fileKindTag(f.filename)}
           <span class="mf-name">${escapeHtml(f.filename)}</span>
           ${meta ? `<span class="mf-meta">${escapeHtml(meta)}</span>` : ''}
@@ -5465,7 +5947,11 @@
           // 极简模式下子文件夹默认折叠为紧凑单行条，点击就地展开
           const open = isMatFolderOpen(taskId, fn, false);
           html += `
-            <div class="min-folder-wrap ${open ? 'is-open' : ''}">
+            <div class="min-folder-wrap ${open ? 'is-open' : ''}"
+                 data-drop-label="松手存入【${escapeHtml(fn)}】"
+                 ondragover="onDropZoneOver(event, this)"
+                 ondragleave="onDropZoneLeave(event, this)"
+                 ondrop="handleFileColDrop(event, ${taskId}, 'draft', '${escapeJsAttr(fn)}')">
               <div class="min-folder-pill" onclick="event.stopPropagation();toggleMatFolder(${taskId}, '${escapeJsAttr(fn)}', this.parentElement)">
                 <span class="mat-folder-chevron">${ico('chev-r')}</span>
                 ${ico('folder')}
@@ -5473,7 +5959,7 @@
                 <span class="mat-folder-cnt">${fDocs.length}</span>
               </div>
               <div class="min-folder-body">
-                ${fDocs.length ? fDocs.map(f => buildMinimalSingleFileRow(f, taskId)).join('') : '<div class="min-empty-inline">空文件夹</div>'}
+                ${fDocs.length ? fDocs.map(f => buildMinimalSingleFileRow(f, taskId, 'draft')).join('') : '<div class="min-empty-inline">空文件夹（直接拖文件到此处入库）</div>'}
               </div>
             </div>
           `;
@@ -5481,11 +5967,12 @@
         return html || `<div class="min-empty-inline">${emptyText}</div>`;
       }
 
+      const roleTag = isDraftCol ? 'draft' : 'incoming';
       const shown = list.slice(0, maxShow);
       const extra = list.slice(maxShow);
-      let html = shown.map(f => buildMinimalSingleFileRow(f, taskId)).join('');
+      let html = shown.map(f => buildMinimalSingleFileRow(f, taskId, roleTag)).join('');
       if (extra.length > 0) {
-        html += `<div class="min-extra-files">${extra.map(f => buildMinimalSingleFileRow(f, taskId)).join('')}</div>
+        html += `<div class="min-extra-files">${extra.map(f => buildMinimalSingleFileRow(f, taskId, roleTag)).join('')}</div>
           <button class="min-more-btn" onclick="event.stopPropagation();const ex=this.previousElementSibling;const op=ex.classList.toggle('is-expanded');this.textContent=op?'收起多余文件':'展开其余 ${extra.length} 份';">展开其余 ${extra.length} 份</button>`;
       }
       return html;
@@ -5499,7 +5986,9 @@
       const folded = isMinFolded(t.id);
       const recDt = taskReceivedDate(t).slice(5);
       return `
-        <article class="min-list-item lv-${dl.level} ${folded ? 'is-folded' : ''}" id="task_card_${t.id}">
+        <article class="min-list-item lv-${dl.level} ${folded ? 'is-folded' : ''}" id="task_card_${t.id}"
+                 ondragover="onMinFoldedDragOver(event, ${t.id}, this)"
+                 ondragleave="onMinFoldedDragLeave(event, ${t.id}, this)">
           <div class="min-list-head" onclick="toggleMinFold(${t.id}, this.parentElement)">
             <span class="min-list-chevron">${ico('chev-r')}</span>
             <span class="badge ${badgeClass}">${escapeHtml(dl.label)}</span>
@@ -5512,19 +6001,26 @@
             </span>
             <span class="min-fold-sum">来文 ${inc.length} · 材料 ${draft.length}</span>
             <span class="min-quick-ops" onclick="event.stopPropagation()">
+              <button class="btn btn-xs btn-primary" onclick="openTaskDetailDrawer(${t.id})" title="右侧滑出完整办理抽屉（不丢当前列表位置）">详情办理</button>
               <button class="btn btn-xs" onclick="copyHumanTaskSummary(${t.id})" title="一键复制精简待办摘要（可直接发微信/汇报）">摘要</button>
               ${STATE.can_edit ? `<button class="btn btn-xs" onclick="quickAddProgressPrompt(${t.id})" title="不切视图，直接记一条最新进展">+进展</button>` : ''}
               <a class="btn btn-xs" href="/api/tasks/${t.id}/zip" title="一键打包下载本事项全部文件">ZIP</a>
             </span>
           </div>
           <div class="min-list-body">
-            <div class="min-file-block">
+            <div class="min-file-block" data-drop-label="松手存入【来文原件】"
+                 ondragover="onDropZoneOver(event, this)"
+                 ondragleave="onDropZoneLeave(event, this)"
+                 ondrop="handleFileColDrop(event, ${t.id}, 'incoming', '')">
               <div class="min-file-block-title blk-incoming">${ico('file')} 来文通知原件 <span class="min-count">${inc.length}</span></div>
-              ${buildMinimalFileRows(inc, '无来文原件', t.id, 6, false, t)}
+              ${buildMinimalFileRows(inc, STATE.can_edit ? '无来文原件（可拖文件到此处）' : '无来文原件', t.id, 6, false, t)}
             </div>
-            <div class="min-file-block">
+            <div class="min-file-block" data-drop-label="松手存入【我写的材料】"
+                 ondragover="onDropZoneOver(event, this)"
+                 ondragleave="onDropZoneLeave(event, this)"
+                 ondrop="handleFileColDrop(event, ${t.id}, 'draft', '')">
               <div class="min-file-block-title blk-draft">${ico('edit')} 我写的材料 <span class="min-count">${draft.length}</span></div>
-              ${buildMinimalFileRows(draft, '暂未放入材料', t.id, 6, true, t)}
+              ${buildMinimalFileRows(draft, STATE.can_edit ? '暂未放入材料（可拖文件或文件夹到此处）' : '暂未放入材料', t.id, 6, true, t)}
             </div>
           </div>
         </article>
@@ -5550,13 +6046,16 @@
         : '';
 
       return `
-        <article class="min-card ${folded ? 'is-folded' : ''} lv-${dl.level}" id="task_card_${t.id}">
+        <article class="min-card ${folded ? 'is-folded' : ''} lv-${dl.level}" id="task_card_${t.id}"
+                 ondragover="onMinFoldedDragOver(event, ${t.id}, this)"
+                 ondragleave="onMinFoldedDragLeave(event, ${t.id}, this)">
           <div class="min-card-head" onclick="toggleMinFold(${t.id}, this.parentElement)" title="点击整行展开或收起">
             <span class="badge ${badgeClass}" style="margin-top:2px;">${escapeHtml(dl.label)}</span>
             ${t.is_pinned ? `<span class="badge badge-warning" style="margin-top:2px;">置顶</span>` : ''}
             <div class="min-card-title">${escapeHtml(t.title)}</div>
             <span class="min-fold-sum" style="${folded ? '' : 'display:none;'}">来文 ${inc.length} · 材料 ${draft.length}</span>
             <span class="min-quick-ops" onclick="event.stopPropagation()">
+              <button class="btn btn-xs btn-primary" onclick="openTaskDetailDrawer(${t.id})" title="右侧滑出完整办理抽屉（不丢当前列表位置）">详情办理</button>
               <button class="btn btn-xs" onclick="copyHumanTaskSummary(${t.id})" title="一键复制精简待办摘要">摘要</button>
               ${STATE.can_edit ? `<button class="btn btn-xs" onclick="quickAddProgressPrompt(${t.id})" title="快记一条进展">+进展</button>` : ''}
               <a class="btn btn-xs" href="/api/tasks/${t.id}/zip" title="一键打包下载">ZIP</a>
@@ -5564,17 +6063,23 @@
           </div>
           ${metaHtml}
           <div class="min-card-body">
-            <div class="min-file-block">
+            <div class="min-file-block" data-drop-label="松手存入【来文原件】"
+                 ondragover="onDropZoneOver(event, this)"
+                 ondragleave="onDropZoneLeave(event, this)"
+                 ondrop="handleFileColDrop(event, ${t.id}, 'incoming', '')">
               <div class="min-file-block-title blk-incoming">
                 ${ico('file')} 来文通知原件 <span class="min-count">${inc.length}</span>
               </div>
-              ${buildMinimalFileRows(inc, '无来文原件', t.id, 4, false, t)}
+              ${buildMinimalFileRows(inc, STATE.can_edit ? '无来文原件（可拖文件到此处）' : '无来文原件', t.id, 4, false, t)}
             </div>
-            <div class="min-file-block">
+            <div class="min-file-block" data-drop-label="松手存入【我写的材料】"
+                 ondragover="onDropZoneOver(event, this)"
+                 ondragleave="onDropZoneLeave(event, this)"
+                 ondrop="handleFileColDrop(event, ${t.id}, 'draft', '')">
               <div class="min-file-block-title blk-draft">
                 ${ico('edit')} 我写的材料 <span class="min-count">${draft.length}</span>
               </div>
-              ${buildMinimalFileRows(draft, '暂未放入材料', t.id, 4, true, t)}
+              ${buildMinimalFileRows(draft, STATE.can_edit ? '暂未放入材料（可拖文件或文件夹到此处）' : '暂未放入材料', t.id, 4, true, t)}
             </div>
           </div>
         </article>
@@ -5636,9 +6141,11 @@
       const bodyHtml = nonEmptyGroups.map(g => {
         const sep = nonEmptyGroups.length > 1 ? `<div class="min-group-sep">${escapeHtml(g.label)} (${g.items.length})</div>` : '';
         if (isGrid) {
-          return `${sep}<div class="min-grid-wrap">${g.items.map(buildMinimalTaskCardHtml).join('')}</div>`;
+          const leftCol = [], rightCol = [];
+          g.items.forEach((it, idx) => (idx % 2 === 0 ? leftCol : rightCol).push(buildMinimalTaskCardHtml(it)));
+          return `${sep}<div class="min-grid-cols" data-min-group="${g.key}"><div class="min-col">${leftCol.join('')}</div><div class="min-col">${rightCol.join('')}</div></div>`;
         }
-        return `${sep}<div class="min-list-wrap">${g.items.map(buildMinimalListItemHtml).join('')}</div>`;
+        return `${sep}<div class="min-list-wrap" data-min-group="${g.key}">${g.items.map(buildMinimalListItemHtml).join('')}</div>`;
       }).join('');
 
       container.innerHTML = `
@@ -5724,8 +6231,8 @@
       // 有文件夹时：根目录文件置顶 + 子文件夹单层内联折叠
       const rootHtml = `
         <div class="mat-root-dropzone"
-             ondragover="if(STATE.can_edit){event.preventDefault();event.stopPropagation();this.classList.add('drag-over');}"
-             ondragleave="this.classList.remove('drag-over');"
+             ondragover="onDropZoneOver(event, this)"
+             ondragleave="onDropZoneLeave(event, this)"
              ondrop="handleFileColDrop(event, ${t.id}, 'draft', '')">
           ${rootFiles.map(f => buildFullFileItemHtml(f, t.id, 'draft')).join('')}
         </div>
@@ -5735,12 +6242,13 @@
         const fDocs = files.filter(f => f.sub_folder === fn);
         const open = isMatFolderOpen(t.id, fn, true);
         return `
-          <div class="mat-folder-block ${open ? 'is-open' : ''}">
+          <div class="mat-folder-block ${open ? 'is-open' : ''}"
+               data-drop-label="松手存入【${escapeHtml(fn)}】"
+               ondragover="onDropZoneOver(event, this)"
+               ondragleave="onDropZoneLeave(event, this)"
+               ondrop="handleFileColDrop(event, ${t.id}, 'draft', '${escapeJsAttr(fn)}')">
             <div class="mat-folder-head"
-                 onclick="toggleMatFolder(${t.id}, '${escapeJsAttr(fn)}', this.parentElement)"
-                 ondragover="if(STATE.can_edit){event.preventDefault();event.stopPropagation();this.classList.add('drag-over');}"
-                 ondragleave="this.classList.remove('drag-over');"
-                 ondrop="handleFileColDrop(event, ${t.id}, 'draft', '${escapeJsAttr(fn)}')">
+                 onclick="toggleMatFolder(${t.id}, '${escapeJsAttr(fn)}', this.parentElement)">
               <span class="mat-folder-chevron">${ico('chev-r')}</span>
               ${ico('folder')}
               <span class="mat-folder-name" title="${escapeHtml(fn)}">${escapeHtml(fn)}</span>
@@ -5830,13 +6338,14 @@
         ? `<span class="chk-more-toggle" onclick="toggleTaskChecklistExpand(${t.id})">展开其余 ${hiddenChkCount} 条细项...</span>`
         : (isChkExpanded && orderedChecks.length > 3 ? `<span class="chk-more-toggle" onclick="toggleTaskChecklistExpand(${t.id})">收起细项</span>` : '');
 
-      const progHtml = (t.progress_logs || []).map((p, idx) => `
+      const progLogs = t.progress_logs || [];
+      const progHtml = progLogs.map((p, idx) => `
         <li class="prog-item">
-          <span class="prog-time">[${escapeHtml(p.time)}]</span><span class="prog-text">${escapeHtml(p.text)}</span>
+          <span class="prog-time">[${escapeHtml(p.time)}]</span><span class="prog-text" ${STATE.can_edit ? `ondblclick="startInlineEditProgress(this, ${t.id}, ${idx})" title="双击直接编辑进展"` : ''}>${escapeHtml(p.text)}</span>
           ${STATE.can_edit ? `
             <span class="prog-ops">
               <button class="btn btn-xs" style="padding:1px 4px;" onclick="editProgressPrompt(${t.id}, ${idx})" title="编辑此进展">${ico('edit')}</button>
-              <button class="btn btn-xs" style="padding:1px 4px;" onclick="deleteProgressItem(${t.id}, ${idx})" title="删除此进展">${ico('x')}</button>
+              <button class="btn btn-xs" style="padding:1px 4px;" onclick="deleteProgressItem(${t.id}, ${idx})" title="直接删除（支持5秒内撤销）">${ico('x')}</button>
             </span>
           ` : ''}
         </li>
@@ -5936,7 +6445,14 @@
 
             <div class="sub-box">
               <div>
-                <div class="sub-box-title"><span>实时进展记录</span></div>
+                <div class="sub-box-title">
+                  <span>实时进展记录 (${progLogs.length})</span>
+                  ${STATE.can_edit && progLogs.length > 0 ? `
+                    <span class="chk-title-actions">
+                      <button class="chk-clear-btn" onclick="clearAllProgress(${t.id})" title="一键清空全部进展记录（支持5秒内撤销）">${ico('trash')} 清空</button>
+                    </span>
+                  ` : ''}
+                </div>
                 <ul class="prog-list">${progHtml}</ul>
               </div>
               ${STATE.can_edit ? `
@@ -5950,9 +6466,9 @@
 
             <div class="sub-box">
               <div class="dual-files">
-                <div class="file-col"
-                     ondragover="if(STATE.can_edit){event.preventDefault();event.stopPropagation();this.classList.add('drag-over');}"
-                     ondragleave="this.classList.remove('drag-over');"
+                <div class="file-col" data-drop-label="松手存入【来文原件】"
+                     ondragover="onDropZoneOver(event, this)"
+                     ondragleave="onDropZoneLeave(event, this)"
                      ondrop="handleFileColDrop(event, ${t.id}, 'incoming', '')">
                   <div class="sub-box-title">
                     <span>来文/通知原件</span>
@@ -5965,9 +6481,9 @@
                   </div>
                   ${incFilesHtml}
                 </div>
-                <div class="file-col"
-                     ondragover="if(STATE.can_edit){event.preventDefault();event.stopPropagation();this.classList.add('drag-over');}"
-                     ondragleave="this.classList.remove('drag-over');"
+                <div class="file-col" data-drop-label="松手存入【我写的材料】"
+                     ondragover="onDropZoneOver(event, this)"
+                     ondragleave="onDropZoneLeave(event, this)"
                      ondrop="handleFileColDrop(event, ${t.id}, 'draft', '')">
                   <div class="sub-box-title">
                     <span>我写的材料</span>
@@ -6145,19 +6661,81 @@
       showToast('进展记录已更新');
     }
 
-    async function deleteProgressItem(taskId, index) {
-      const dlg = await showCustomDialog({
-        title: '删除进展记录',
-        message: '确定删除这条进展记录吗？',
-        danger: true
+    function startInlineEditProgress(spanEl, taskId, index) {
+      if (!STATE.can_edit) return;
+      const t = (STATE.tasks || []).find(x => x.id === taskId);
+      const item = t && t.progress_logs && t.progress_logs[index];
+      if (!item) return;
+      const orig = item.text || '';
+      const inp = document.createElement('input');
+      inp.type = 'text';
+      inp.className = 'chk-inline-edit';
+      inp.value = orig;
+      spanEl.replaceWith(inp);
+      inp.focus();
+      inp.select();
+      let done = false;
+      const finish = async (save) => {
+        if (done) return;
+        done = true;
+        const val = inp.value.trim();
+        if (save && val && val !== orig) {
+          const res = await apiFetch(`/api/tasks/${taskId}`, {
+            method: 'PUT',
+            body: JSON.stringify({ edit_progress: { index, text: val } })
+          });
+          if (res.task) updateSingleTaskInStateAndDOM(res.task);
+          showToast('进展记录已更新');
+        } else {
+          if (t) updateSingleTaskInStateAndDOM(t);
+        }
+      };
+      inp.addEventListener('blur', () => finish(true));
+      inp.addEventListener('keydown', e => {
+        if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); finish(true); }
+        if (e.key === 'Escape') { e.preventDefault(); finish(false); }
       });
-      if (!dlg || !dlg.confirmed) return;
+    }
+
+    async function deleteProgressItem(taskId, index) {
+      const t = (STATE.tasks || []).find(x => x.id === taskId);
+      const snapshot = t ? JSON.parse(JSON.stringify(t.progress_logs || [])) : null;
       const res = await apiFetch(`/api/tasks/${taskId}`, {
         method: 'PUT',
         body: JSON.stringify({ delete_progress: index })
       });
       if (res.task) updateSingleTaskInStateAndDOM(res.task);
-      showToast('已删除该条进展记录');
+      if (snapshot) {
+        showUndoToast('已删除该条进展记录', async () => {
+          const r2 = await apiFetch(`/api/tasks/${taskId}`, {
+            method: 'PUT',
+            body: JSON.stringify({ progress_logs: snapshot })
+          });
+          if (r2.task) updateSingleTaskInStateAndDOM(r2.task);
+          showToast('已撤销删除，进展记录已恢复');
+        });
+      } else {
+        showToast('已删除该条进展记录');
+      }
+    }
+
+    async function clearAllProgress(taskId) {
+      const t = (STATE.tasks || []).find(x => x.id === taskId);
+      const snapshot = t ? JSON.parse(JSON.stringify(t.progress_logs || [])) : [];
+      if (snapshot.length === 0) return;
+      const res = await apiFetch(`/api/tasks/${taskId}`, {
+        method: 'PUT',
+        body: JSON.stringify({ clear_progress: true })
+      });
+      if (res.task) updateSingleTaskInStateAndDOM(res.task);
+      showUndoToast(`已清空 ${snapshot.length} 条进展记录`, async () => {
+        const r2 = await apiFetch(`/api/tasks/${taskId}`, {
+          method: 'PUT',
+          body: JSON.stringify({ progress_logs: snapshot })
+        });
+        if (r2.task) updateSingleTaskInStateAndDOM(r2.task);
+        showToast('已撤销清空，全部进展记录已恢复');
+      });
     }
 
     async function toggleCheckItem(taskId, checkId) {
@@ -6857,28 +7435,242 @@
 
     // 抽屉有两种排版：文档模式（双栏改稿/预览）与归档包详情模式（v3.0.1）
     function setDrawerMode(mode) {
-      const isArch = mode === 'archive';
+      const m = (mode === 'archive' || mode === 'task') ? mode : 'doc';
+      const isArch = m === 'archive';
+      const isTask = m === 'task';
+      const isNonDoc = isArch || isTask;
       const split = document.getElementById('drawerSplitContainer');
       const archBody = document.getElementById('archDetailBody');
+      const taskBody = document.getElementById('taskDetailBody');
       const toolbar = document.querySelector('#previewDrawer .drawer-toolbar');
       const pathBar = document.getElementById('drawerPathBar');
-      const copyBtn = document.querySelector('#previewDrawer .drawer-header button.btn-primary');
-      if (split) split.style.display = isArch ? 'none' : '';
+      const copyBtn = document.getElementById('btnDrawerCopyText');
+      const dlLink = document.getElementById('drawerDownloadLink');
+      const delBtn = document.getElementById('btnDrawerDelete');
+      const backBtn = document.getElementById('btnBackToTaskDrawer');
+      if (split) split.style.display = isNonDoc ? 'none' : '';
       if (archBody) archBody.style.display = isArch ? 'block' : 'none';
-      if (toolbar) toolbar.style.display = isArch ? 'none' : '';
-      if (pathBar && isArch) pathBar.style.display = 'none';
-      if (copyBtn) copyBtn.style.display = isArch ? 'none' : '';
+      if (taskBody) taskBody.style.display = isTask ? 'block' : 'none';
+      if (toolbar) toolbar.style.display = isNonDoc ? 'none' : '';
+      if (pathBar) pathBar.style.display = isNonDoc ? 'none' : '';
+      if (copyBtn) copyBtn.style.display = isNonDoc ? 'none' : '';
+      if (dlLink) dlLink.style.display = isNonDoc ? 'none' : '';
+      if (delBtn && isNonDoc) delBtn.style.display = 'none';
       const splitToggle = document.getElementById('btnToggleSplit');
-      if (splitToggle) splitToggle.style.display = isArch ? 'none' : '';
+      if (splitToggle) splitToggle.style.display = isNonDoc ? 'none' : '';
       const renBtn = document.getElementById('btnDrawerRename');
-      if (renBtn && isArch) renBtn.style.display = 'none';
+      if (renBtn && isNonDoc) renBtn.style.display = 'none';
       const sibBar = document.getElementById('drawerSiblingBar');
-      if (sibBar && isArch) sibBar.classList.remove('is-visible');
+      if (sibBar && isNonDoc) sibBar.classList.remove('is-visible');
+      if (backBtn) backBtn.style.display = (m === 'doc' && STATE.returnToTaskDrawerId) ? 'inline-flex' : 'none';
+      STATE.drawerMode = m;
       STATE.drawerIsArchive = isArch;
-      if (!isArch) {
-        if (pathBar) pathBar.style.display = '';
-        STATE.archDetailId = null;
+      if (!isArch) STATE.archDetailId = null;
+      if (!isTask) STATE.taskDetailId = null;
+    }
+
+    function returnToTaskDetailDrawer() {
+      const tid = STATE.returnToTaskDrawerId;
+      STATE.returnToTaskDrawerId = null;
+      if (tid) openTaskDetailDrawer(tid);
+    }
+
+    function openDocFromTaskDrawer(docId, taskId) {
+      STATE.returnToTaskDrawerId = taskId;
+      openDocPreview(docId);
+    }
+
+    function openTaskDetailDrawer(taskId) {
+      const t = (STATE.tasks || []).find(x => x.id === taskId);
+      if (!t) { showToast('未找到该事项'); return; }
+      STATE.returnToTaskDrawerId = null;
+      STATE.drawerDoc = null;
+      STATE.drawerTaskId = taskId;
+      STATE.taskDetailId = taskId;
+      setDrawerMode('task');
+      renderTaskDetailDrawer(t);
+      document.getElementById('drawerBackdrop').style.display = 'block';
+      document.getElementById('previewDrawer').style.display = 'flex';
+    }
+
+    function renderTaskDetailDrawer(t) {
+      if (!t) return;
+      const dl = t.deadline_info || { level: 'routine', label: '常态化' };
+      const badgeClass = { danger: 'badge-danger', warning: 'badge-warning', normal: 'badge-normal', routine: 'badge-routine', archived: 'badge-archived' }[dl.level] || 'badge-routine';
+      const doneCnt = (t.checklist || []).filter(x => x.done).length;
+      const totalCnt = (t.checklist || []).length;
+      const pct = totalCnt > 0 ? Math.round((doneCnt / totalCnt) * 100) : (t.status === 'archived' ? 100 : 0);
+
+      document.getElementById('drawerTitle').textContent = t.title || '事项详情';
+      const metaParts = [
+        t.category,
+        t.source_channel,
+        t.issuing_org ? `来文：${t.issuing_org}` : '',
+        t.doc_number ? `文号：${t.doc_number}` : '',
+        `收文：${taskReceivedDate(t)}`
+      ].filter(Boolean);
+      document.getElementById('drawerSubMeta').textContent = metaParts.join(' · ');
+
+      const allChecks = t.checklist || [];
+      const orderedChecks = [...allChecks.filter(c => !c.done), ...allChecks.filter(c => c.done)];
+      const chkHtml = orderedChecks.map(c => `
+        <li class="chk-item ${c.done ? 'done' : ''}">
+          <div class="chk-item-left">
+            <input type="checkbox" ${c.done ? 'checked' : ''} ${STATE.can_edit ? '' : 'disabled'}
+              onchange="toggleCheckItem(${t.id}, '${escapeJsAttr(c.id)}')" />
+            <span class="chk-text" ${STATE.can_edit ? `ondblclick="startInlineEditCheckItem(this, ${t.id}, '${escapeJsAttr(c.id)}')" title="双击直接修改文字"` : ''}>${escapeHtml(c.text)}</span>
+          </div>
+          ${STATE.can_edit ? `
+            <span class="chk-ops">
+              <button class="btn btn-xs" style="padding:1px 4px;" onclick="editCheckItemPrompt(${t.id}, '${escapeJsAttr(c.id)}')" title="修改细项">${ico('edit')}</button>
+              <button class="btn btn-xs" style="padding:1px 4px;" onclick="deleteCheckItem(${t.id}, '${escapeJsAttr(c.id)}')" title="删除细项">${ico('x')}</button>
+            </span>
+          ` : ''}
+        </li>
+      `).join('') || `<li style="color:var(--text-muted);font-size:12px;">暂无待办细项（下方回车快速补充）</li>`;
+
+      const progLogs = t.progress_logs || [];
+      const progHtml = progLogs.map((p, idx) => `
+        <li class="prog-item">
+          <span class="prog-time">[${escapeHtml(p.time)}]</span><span class="prog-text" ${STATE.can_edit ? `ondblclick="startInlineEditProgress(this, ${t.id}, ${idx})" title="双击直接编辑进展"` : ''}>${escapeHtml(p.text)}</span>
+          ${STATE.can_edit ? `
+            <span class="prog-ops">
+              <button class="btn btn-xs" style="padding:1px 4px;" onclick="editProgressPrompt(${t.id}, ${idx})" title="编辑此进展">${ico('edit')}</button>
+              <button class="btn btn-xs" style="padding:1px 4px;" onclick="deleteProgressItem(${t.id}, ${idx})" title="直接删除（支持5秒内撤销）">${ico('x')}</button>
+            </span>
+          ` : ''}
+        </li>
+      `).join('') || `<li style="color:var(--text-muted);font-size:12px;">暂无进展记录</li>`;
+
+      const incFilesHtml = (t.incoming_files || []).map(f => buildFullFileItemHtml(f, t.id, 'incoming')).join('')
+        || `<div class="td-drop-empty">${t.raw_notice_text ? `<span class="file-name-link" onclick="previewTaskRawNotice(${t.id})">查看原始微信/通知文本</span>` : (STATE.can_edit ? '拖入来文原件到此处' : '无来文原件')}</div>`;
+      const draftFilesHtml = buildFullDraftColumnHtml(t);
+
+      const cachedRefs = STATE.taskRefsCache[t.id] || (t.reference_docs && t.reference_docs.length ? t.reference_docs : null);
+      let refsHtml = '';
+      if (cachedRefs && cachedRefs.length > 0) {
+        refsHtml = cachedRefs.map(r => `
+          <span class="ref-chip" onclick="openDocFromTaskDrawer(${r.id}, ${t.id})" title="点击预览参考旧稿">
+            ${r.is_starred ? '⭐' : ''} ${escapeHtml(r.filename)}
+            ${STATE.can_edit ? `<button class="btn btn-xs" style="margin-left:4px;padding:0 5px;font-size:10.5px;" onclick="event.stopPropagation();copyRefDocToTask(${t.id}, ${r.id})">+引用</button>` : ''}
+          </span>
+        `).join('');
+      } else if (cachedRefs && cachedRefs.length === 0) {
+        refsHtml = `<span style="color:var(--text-muted);font-size:12px;">暂未匹配到同类旧稿</span>`;
+      } else {
+        refsHtml = `<button class="btn btn-xs" onclick="loadTaskReferences(${t.id}, this)">查看相似旧稿</button>`;
       }
+
+      const body = document.getElementById('taskDetailBody');
+      if (!body) return;
+      body.innerHTML = `
+        <div class="td-meta-strip">
+          <span class="badge ${badgeClass} ${STATE.can_edit ? 'badge-clickable' : ''}" ${STATE.can_edit ? `onclick="openInlineDeadlinePicker(this, ${t.id}, '${escapeJsAttr(t.deadline || '')}')" title="点击快速修改截止日期"` : ''}>${escapeHtml(dl.label)}</span>
+          ${STATE.can_edit ? `
+            <span class="badge ${t.priority === '紧急' ? 'badge-danger' : (t.priority === '重要' ? 'badge-warning' : 'badge-priority-normal')} badge-clickable" onclick="cycleTaskPriority(${t.id}, '${escapeJsAttr(t.priority || '普通')}')" title="点击切换优先级">${escapeHtml(t.priority || '普通')}</span>
+            <select class="form-control" style="padding:2px 8px;font-size:12px;width:auto;font-weight:600;" onchange="quickChangeStatus(${t.id}, this.value)">
+              <option value="pending" ${t.status === 'pending' ? 'selected' : ''}>待办</option>
+              <option value="in_progress" ${t.status === 'in_progress' ? 'selected' : ''}>进行中</option>
+              <option value="archived" ${t.status === 'archived' ? 'selected' : ''}>办结归档</option>
+            </select>
+            <button class="btn btn-xs btn-success" onclick="openOnlineEditorForTask(${t.id}, true)">双栏对照写材料</button>
+            <button class="btn btn-xs" onclick="toggleTaskPin(${t.id}, ${!t.is_pinned})">${t.is_pinned ? '已置顶' : '置顶'}</button>
+            <button class="btn btn-xs" onclick="openScheduleModalForTask(${t.id})">+日程</button>
+            <button class="btn btn-xs" onclick="openEditTaskModal(${t.id})">编辑表单</button>
+          ` : ''}
+          ${STATE.is_localhost ? `<button class="btn btn-xs" onclick="openTaskLocalFolder(${t.id})">打开目录</button>` : ''}
+          <a class="btn btn-xs" href="/api/tasks/${t.id}/zip">打包下载</a>
+          <button class="btn btn-xs" onclick="copyAgentDraftingPrompt(${t.id})">复制 Agent 上下文</button>
+        </div>
+
+        <div class="td-section">
+          <div class="td-section-head">
+            <span>核心要求与摘要</span>
+            ${t.raw_notice_text ? `<button class="btn btn-xs" onclick="previewTaskRawNotice(${t.id})">查看通知原文</button>` : ''}
+          </div>
+          <div style="font-size:13.5px;line-height:1.65;color:var(--text);" ${STATE.can_edit ? `ondblclick="startInlineEditTaskField(this, ${t.id}, 'summary')" title="双击就地修改核心要求"` : ''}>${escapeHtml(t.summary || '暂无摘要（双击补充）')}</div>
+          ${buildTaskLinkedSchedulesHtml(t.id)}
+        </div>
+
+        <div class="td-section">
+          <div class="td-section-head">
+            <span>${ico('file')} 来文原件 & 我写的材料</span>
+            <span style="font-size:11.5px;font-weight:400;color:var(--text-muted);">${escapeHtml(t.folder_rel_path || '')}</span>
+          </div>
+          <div class="td-dual-files">
+            <div class="file-col" data-drop-label="松手存入【来文原件】"
+                 ondragover="onDropZoneOver(event, this)"
+                 ondragleave="onDropZoneLeave(event, this)"
+                 ondrop="handleFileColDrop(event, ${t.id}, 'incoming', '')">
+              <div class="sub-box-title">
+                <span>来文/通知原件 (${(t.incoming_files || []).length})</span>
+                ${STATE.can_edit ? `<label style="color:var(--primary);cursor:pointer;font-size:11px;">+传原件<input type="file" multiple style="display:none;" onchange="uploadTaskFiles(${t.id}, 'incoming', this.files); this.value='';" /></label>` : ''}
+              </div>
+              ${incFilesHtml}
+            </div>
+            <div class="file-col" data-drop-label="松手存入【我写的材料】"
+                 ondragover="onDropZoneOver(event, this)"
+                 ondragleave="onDropZoneLeave(event, this)"
+                 ondrop="handleFileColDrop(event, ${t.id}, 'draft', '')">
+              <div class="sub-box-title">
+                <span>我写的材料 (${(t.drafted_files || []).length})</span>
+                ${STATE.can_edit ? `
+                  <div style="display:flex;gap:6px;align-items:center;">
+                    <span style="color:var(--text-secondary);cursor:pointer;font-size:11px;" onclick="createTaskFolderPrompt(${t.id})">+文件夹</span>
+                    <span style="color:var(--success);cursor:pointer;font-size:11px;" onclick="openOnlineEditorForTask(${t.id}, true)">+写稿</span>
+                    <label style="color:var(--primary);cursor:pointer;font-size:11px;">+上传<input type="file" multiple style="display:none;" onchange="uploadTaskFiles(${t.id}, 'draft', this.files); this.value='';" /></label>
+                  </div>
+                ` : ''}
+              </div>
+              ${draftFilesHtml}
+            </div>
+          </div>
+        </div>
+
+        <div class="td-section">
+          <div class="td-section-head">
+            <span>${ico('check')} 待办要求细项 (${doneCnt}/${totalCnt} · ${pct}%)</span>
+            ${STATE.can_edit && totalCnt > 0 ? `
+              <span class="chk-title-actions">
+                ${doneCnt > 0 ? `<button class="chk-clear-btn" onclick="clearDoneChecklist(${t.id})">清已完成</button>` : ''}
+                <button class="chk-clear-btn" onclick="clearAllChecklist(${t.id})">${ico('trash')} 清空</button>
+              </span>
+            ` : ''}
+          </div>
+          <div class="chk-progress-track" style="margin-bottom:8px;"><div class="chk-progress-fill ${pct === 100 ? 'complete' : ''}" style="width:${pct}%;"></div></div>
+          <ul class="chk-list">${chkHtml}</ul>
+          ${STATE.can_edit ? `
+            <div class="inline-input-row" style="margin-top:8px;">
+              <input type="text" class="inline-input" placeholder="+ 补充待办细项，回车保存..."
+                     onkeydown="if(event.key==='Enter' && !event.isComposing) appendCheckItem(${t.id}, this)" />
+            </div>
+          ` : ''}
+        </div>
+
+        <div class="td-section">
+          <div class="td-section-head">
+            <span>实时进展记录 (${progLogs.length})</span>
+            ${STATE.can_edit && progLogs.length > 0 ? `
+              <span class="chk-title-actions">
+                <button class="chk-clear-btn" onclick="clearAllProgress(${t.id})" title="一键清空全部进展记录（支持5秒内撤销）">${ico('trash')} 清空</button>
+              </span>
+            ` : ''}
+          </div>
+          <ul class="prog-list">${progHtml}</ul>
+          ${STATE.can_edit ? `
+            <div class="inline-input-row" style="margin-top:8px;">
+              <input type="text" class="inline-input" id="tdProgInput_${t.id}" placeholder="随手记一句最新进展，回车即存..."
+                     onkeydown="if(event.key==='Enter' && !event.isComposing) quickAppendProgressFromEl(${t.id}, this)" />
+              <button class="btn btn-xs btn-primary" onclick="quickAppendProgressFromEl(${t.id}, document.getElementById('tdProgInput_${t.id}'))">记录</button>
+            </div>
+          ` : ''}
+        </div>
+
+        <div class="td-section" style="margin-bottom:0;">
+          <div class="td-section-head"><span>库内关联参考旧稿</span></div>
+          <div class="ref-chips">${refsHtml}</div>
+        </div>
+      `;
     }
 
     // 打开单包详情：完整纪要 + 音频 + 照片九宫格 + 文档清单，全部操作按钮集中在这里
@@ -7559,32 +8351,61 @@
     }
 
     // ==================== TAB 4: 独立【公文与材料库】渲染、拖拽归类、批量操作与分页 ====================
+    let _libFetchSeq = 0;
     function getFilteredLibraryDocs() {
-      const kw = (document.getElementById('libQuickFilterInput')?.value || '').trim().toLowerCase();
-      return (STATE.documents || []).filter(d => {
-        if (STATE.libCategoryFilter && d.category !== STATE.libCategoryFilter) return false;
-        if (STATE.libRoleFilter === 'starred' && !d.is_starred) return false;
-        if (STATE.libRoleFilter && STATE.libRoleFilter !== 'starred' && d.doc_role !== STATE.libRoleFilter) return false;
-        if (kw) {
-          const hay = `${d.filename} ${(d.tags || []).join(' ')} ${d.category}`.toLowerCase();
-          if (!hay.includes(kw)) return false;
-        }
-        return true;
-      });
+      return STATE.libPageDocs || STATE.documents || [];
     }
 
-    function renderLibrary() {
+    async function renderLibrary() {
       const catListEl = document.getElementById('libCategoryList');
-      const docs = STATE.documents || [];
+      const tbody = document.getElementById('libraryTableBody');
+      if (!catListEl || !tbody) return;
 
+      document.getElementById('libEditActions').style.display = STATE.can_edit ? 'inline-flex' : 'none';
+      document.getElementById('btnNewCat').style.display = STATE.can_edit ? 'inline-flex' : 'none';
+
+      const mySeq = ++_libFetchSeq;
+      const kw = (document.getElementById('libQuickFilterInput')?.value || '').trim();
+      const pageSize = STATE.libPageSize || 30;
+      const params = new URLSearchParams();
+      params.set('page', String(STATE.libPage || 1));
+      params.set('page_size', String(pageSize));
+      if (STATE.libCategoryFilter) params.set('category', STATE.libCategoryFilter);
+      if (STATE.libRoleFilter === 'starred') params.set('starred', '1');
+      else if (STATE.libRoleFilter) params.set('doc_role', STATE.libRoleFilter);
+      if (kw) params.set('q', kw);
+
+      let res;
+      try {
+        res = await apiFetch(`/api/docs?${params.toString()}`);
+      } catch (err) {
+        showToast('加载公文库分页失败：' + (err.message || err));
+        return;
+      }
+      if (mySeq !== _libFetchSeq) return;
+
+      const pageSlice = res.documents || [];
+      const total = typeof res.total === 'number' ? res.total : pageSlice.length;
+      const totalAll = typeof res.total_all === 'number' ? res.total_all : total;
+      const totalPages = Math.max(1, res.total_pages || Math.ceil(total / pageSize));
+      STATE.libPage = Math.max(1, Math.min(totalPages, res.page || STATE.libPage || 1));
+      STATE.libPageDocs = pageSlice;
+      STATE.libTotalFiltered = total;
+      STATE.libTotalPages = totalPages;
+      STATE.documents_total = totalAll;
+      if (res.category_counts) STATE.documents_category_counts = res.category_counts;
+      const libBadge = document.getElementById('libCountBadge');
+      if (libBadge) libBadge.textContent = totalAll;
+
+      const catCounts = STATE.documents_category_counts || {};
       let catHtml = `
         <li class="cat-item ${STATE.libCategoryFilter === '' ? 'active' : ''}" onclick="selectLibCategory('')">
           <span>全部物理分类目录</span>
-          <span class="badge badge-routine">${docs.length}</span>
+          <span class="badge badge-routine">${totalAll}</span>
         </li>
       `;
       (STATE.categories || []).forEach(cat => {
-        const count = docs.filter(d => d.category === cat).length;
+        const count = catCounts[cat] || 0;
         catHtml += `
           <li class="cat-item ${STATE.libCategoryFilter === cat ? 'active' : ''}"
               onclick="selectLibCategory('${escapeJsAttr(cat)}')"
@@ -7606,20 +8427,8 @@
       });
       catListEl.innerHTML = catHtml;
 
-      document.getElementById('libEditActions').style.display = STATE.can_edit ? 'inline-flex' : 'none';
-      document.getElementById('btnNewCat').style.display = STATE.can_edit ? 'inline-flex' : 'none';
-
-      const filteredDocs = getFilteredLibraryDocs();
-      const total = filteredDocs.length;
-      const pageSize = STATE.libPageSize || 30;
-      const totalPages = Math.max(1, Math.ceil(total / pageSize));
-      if (STATE.libPage > totalPages) STATE.libPage = totalPages;
-      const startIdx = (STATE.libPage - 1) * pageSize;
-      const pageSlice = filteredDocs.slice(startIdx, startIdx + pageSize);
-
-      document.getElementById('libPageInfo').textContent = `当前筛选共 ${total} 份文件（支持拖拽行至左侧文件夹直接归类）`;
+      document.getElementById('libPageInfo').textContent = `当前筛选共 ${total} 份文件（服务端秒级分页 · 支持拖拽行至左侧目录归类）`;
       document.getElementById('libPageNumText').textContent = `${STATE.libPage} / ${totalPages}`;
-
       renderBatchBar();
 
       const roleLabelMap = {
@@ -7631,7 +8440,6 @@
         historical: '<span class="badge badge-routine">历史公文归档</span>'
       };
 
-      const tbody = document.getElementById('libraryTableBody');
       if (pageSlice.length === 0) {
         tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:28px;color:var(--text-muted);">该筛选条件下暂无公文或材料。</td></tr>`;
         return;
@@ -7679,9 +8487,8 @@
     }
 
     function changeLibPage(delta) {
-      const total = getFilteredLibraryDocs().length;
-      const totalPages = Math.max(1, Math.ceil(total / (STATE.libPageSize || 30)));
-      STATE.libPage = Math.max(1, Math.min(totalPages, STATE.libPage + delta));
+      const totalPages = Math.max(1, STATE.libTotalPages || 1);
+      STATE.libPage = Math.max(1, Math.min(totalPages, (STATE.libPage || 1) + delta));
       renderLibrary();
     }
 
@@ -7875,7 +8682,7 @@
     }
 
     function openDocEditModal(docId) {
-      const d = STATE.documents.find(x => x.id === docId);
+      const d = (STATE.libPageDocs || []).find(x => x.id === docId) || (STATE.documents || []).find(x => x.id === docId);
       if (!d) return;
       document.getElementById('editDocId').value = d.id;
       document.getElementById('editDocFilename').value = d.filename;
@@ -8059,15 +8866,43 @@
     // ==================== 四维全库搜索（待办+公文+资料存档+重要事项记录） ====================
     let _searchReqSeq = 0;
     let _searchKbdIdx = -1;
+    let _searchAbortCtrl = null;
+    let _LAST_SEARCH_PAYLOAD = null;
+    let _SEARCH_ACTIVE_TAB = 'all';
+
+    function openSearchPalette() {
+      const box = document.getElementById('searchResultsBox');
+      const bd = document.getElementById('searchPaletteBackdrop');
+      const clr = document.getElementById('clearSearchBtn');
+      if (box) box.style.display = 'block';
+      if (bd) bd.style.display = 'block';
+      if (clr) clr.style.display = 'inline-flex';
+    }
+
+    function closeSearchPaletteOnly() {
+      const box = document.getElementById('searchResultsBox');
+      const bd = document.getElementById('searchPaletteBackdrop');
+      if (box) box.style.display = 'none';
+      if (bd) bd.style.display = 'none';
+    }
+
+    function setSearchPaletteTab(tab) {
+      _SEARCH_ACTIVE_TAB = tab || 'all';
+      if (_LAST_SEARCH_PAYLOAD) {
+        const p = _LAST_SEARCH_PAYLOAD;
+        renderSearchResultsList(p.tasks, p.docs, p.archives, p.records, p.titleLabel, p.kws, p.schedules);
+      }
+    }
 
     function handleSearchDebounce() {
+      if (window._searchComposing) return;
       clearTimeout(window._searchTimer);
       const q = document.getElementById('globalSearchInput').value.trim();
       if (!q) {
         clearSearch();
         return;
       }
-      window._searchTimer = setTimeout(() => { runUserSearch(); }, 250);
+      window._searchTimer = setTimeout(() => { runUserSearch(); }, 280);
     }
 
     function setSearchScope(scope) {
@@ -8085,19 +8920,32 @@
         clearSearch();
         return;
       }
+      if (_searchAbortCtrl) {
+        try { _searchAbortCtrl.abort(); } catch (_) {}
+      }
+      _searchAbortCtrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
       const mySeq = ++_searchReqSeq;
       STATE.searchKeywords = q.split(/\s+/).filter(Boolean);
-      const res = await apiFetch(`/api/search?q=${encodeURIComponent(q)}&scope=${STATE.searchScope}`);
+      let res;
+      try {
+        res = await apiFetch(`/api/search?q=${encodeURIComponent(q)}&scope=${STATE.searchScope}`, {
+          signal: _searchAbortCtrl ? _searchAbortCtrl.signal : undefined
+        });
+      } catch (err) {
+        if (mySeq !== _searchReqSeq) return;
+        if (err && String(err.message || '').includes('超时')) showToast(err.message);
+        return;
+      }
       if (mySeq !== _searchReqSeq) return;
-      document.getElementById('searchResultsBox').style.display = 'block';
-      document.getElementById('clearSearchBtn').style.display = 'inline-flex';
+      _SEARCH_ACTIVE_TAB = 'all';
+      openSearchPalette();
       document.getElementById('aiSearchAnswerWrap').innerHTML = '';
       renderSearchResultsList(
         res.tasks || [],
         res.documents || [],
         res.archives || [],
         res.important_records || [],
-        `五维检索（${STATE.searchScope === 'title' ? '仅标题/文号' : '标题 + 全文内容 FTS5'}）`,
+        `五维检索（${STATE.searchScope === 'title' ? '仅标题/文号' : '标题 + 全文 FTS5'}）`,
         STATE.searchKeywords,
         res.schedules || []
       );
@@ -8110,9 +8958,9 @@
         return;
       }
       const mySeq = ++_searchReqSeq;
-      document.getElementById('searchResultsBox').style.display = 'block';
-      document.getElementById('clearSearchBtn').style.display = 'inline-flex';
-      document.getElementById('aiSearchAnswerWrap').innerHTML = `<div class="ai-answer-card">正在执行四维 FTS5 初筛与 AI 智能语义汇总...</div>`;
+      _SEARCH_ACTIVE_TAB = 'all';
+      openSearchPalette();
+      document.getElementById('aiSearchAnswerWrap').innerHTML = `<div class="ai-answer-card">正在执行五维 FTS5 初筛与 AI 智能语义汇总...</div>`;
       const res = await apiFetch('/api/ai/search', {
         method: 'POST',
         body: JSON.stringify({ query: q })
@@ -8133,87 +8981,133 @@
         res.archives || [],
         res.important_records || [],
         'AI 语义关联召回明细',
-        STATE.searchKeywords
+        STATE.searchKeywords,
+        res.schedules || []
       );
+    }
+
+    function _renderSearchGroupSlice(items, groupKey, renderItemFn, limit = 6) {
+      if (!items || !items.length) return '';
+      const showAll = (_SEARCH_ACTIVE_TAB === groupKey) || items.length <= limit;
+      const head = showAll ? items : items.slice(0, limit);
+      const rest = showAll ? [] : items.slice(limit);
+      let out = `<div style="margin-bottom:10px;display:flex;flex-direction:column;gap:6px;">` + head.map(renderItemFn).join('');
+      if (rest.length > 0) {
+        out += `<button class="btn btn-xs" style="align-self:flex-start;" onclick="setSearchPaletteTab('${groupKey}')">展开其余 ${rest.length} 条命中结果 ▾</button>`;
+      }
+      out += `</div>`;
+      return out;
     }
 
     function renderSearchResultsList(tasks, docs, archives, records, titleLabel, kws = [], schedules = []) {
       const box = document.getElementById('searchMatchedContent');
+      _LAST_SEARCH_PAYLOAD = { tasks, docs, archives, records, titleLabel, kws, schedules };
       _searchKbdIdx = -1;
-      const schCountText = schedules && schedules.length ? `，${schedules.length} 条日程` : '';
-      let html = `<div style="font-weight:700;margin-bottom:8px;color:var(--text-secondary);">${escapeHtml(titleLabel)}：命中 ${records.length} 条重要事项，${archives.length} 个资料存档包，${tasks.length} 项工作待办，${docs.length} 份文件${schCountText} <span style="font-weight:400;font-size:11.5px;color:var(--text-muted);">（支持 ↑/↓ + Enter 极速直达）</span></div>`;
-      if (schedules && schedules.length > 0) {
-        html += `<div style="margin-bottom:10px;display:flex;flex-direction:column;gap:6px;">` + schedules.map(s => `
-          <div class="search-res-item" style="background:var(--surface-alt);border:1px ${s.is_auto_weak ? 'dashed' : 'solid'} var(--border-strong);padding:8px 12px;border-radius:7px;display:flex;justify-content:space-between;align-items:center;gap:10px;">
-            <div>
-              <span class="badge badge-normal">📅 日程 · ${escapeHtml(s.category || '会议')}</span>
-              <strong style="margin-left:6px;">${highlightKeywordsHtml(s.title, kws)}</strong>
-              <span style="font-size:12px;color:var(--text-muted);margin-left:8px;">${escapeHtml(s.start_date)}${s.end_date ? ' ~ ' + escapeHtml(s.end_date) : ''} ${s.all_day ? '全天' : escapeHtml(s.start_time || '')} ${s.location ? '· ' + escapeHtml(s.location) : ''}</span>
-            </div>
-            <button class="btn btn-xs btn-primary" onclick="locateScheduleItem(${s.id})">直达日程</button>
+      const tab = _SEARCH_ACTIVE_TAB || 'all';
+      const totalAll = (tasks.length + docs.length + archives.length + records.length + (schedules || []).length);
+
+      const tabDef = [
+        ['all', `全部 (${totalAll})`],
+        ['tasks', `待办 (${tasks.length})`],
+        ['docs', `文件 (${docs.length})`],
+        ['schedules', `日程 (${(schedules || []).length})`],
+        ['archives', `存档 (${archives.length})`],
+        ['records', `重要事项 (${records.length})`]
+      ];
+      let html = `
+        <div class="search-palette-head">
+          <div class="search-palette-tabs">
+            ${tabDef.filter(([k]) => k === 'all' || (k === 'tasks' && tasks.length) || (k === 'docs' && docs.length) || (k === 'schedules' && schedules.length) || (k === 'archives' && archives.length) || (k === 'records' && records.length)).map(([k, lbl]) => `
+              <button class="search-tab-pill ${tab === k ? 'active' : ''}" onclick="setSearchPaletteTab('${k}')">${lbl}</button>
+            `).join('')}
           </div>
-        `).join('') + `</div>`;
+          <div style="display:flex;align-items:center;gap:8px;font-size:11.5px;color:var(--text-muted);">
+            <span>${escapeHtml(titleLabel)} · ↑/↓ + Enter 直达</span>
+            <button class="btn btn-xs" onclick="closeSearchPaletteOnly()" title="关闭浮层 (Esc)">关闭</button>
+          </div>
+        </div>
+      `;
+
+      if (totalAll === 0) {
+        html += `<div style="padding:28px;text-align:center;color:var(--text-muted);font-size:13.5px;">未找到与当前关键词匹配的内容，可尝试切换「全文」或缩短关键词。</div>`;
+        box.innerHTML = html;
+        return;
       }
 
-      if (records.length > 0) {
-        html += `<div style="margin-bottom:10px;display:flex;flex-direction:column;gap:6px;">` + records.map(r => `
-          <div class="search-res-item" data-act="openRecordInTab(${r.id});clearSearch();" style="background:var(--primary-soft);border:1px solid rgba(59,130,246,0.3);padding:8px 12px;border-radius:7px;display:flex;justify-content:space-between;align-items:center;gap:10px;">
-            <div>
-              <strong>[重要事项记录] ${highlightKeywordsHtml(r.title, kws)}</strong>
-              <span class="badge badge-routine" style="margin-left:6px;">${escapeHtml(r.category)}</span>
-              <div style="font-size:12px;color:var(--text-secondary);margin-top:2px;">${highlightKeywordsHtml(r.match_snippet || (r.content_md || '').slice(0, 140), kws)}</div>
-            </div>
-            <button class="btn btn-xs btn-primary" onclick="openRecordInTab(${r.id}); clearSearch();">直读内容</button>
-          </div>
-        `).join('') + `</div>`;
-      }
-
-      if (archives.length > 0) {
-        html += `<div style="margin-bottom:10px;display:flex;flex-direction:column;gap:6px;">` + archives.map(a => `
-          <div class="search-res-item" data-act="locateArchiveCard(${a.id});clearSearch();" style="background:var(--teal-soft);border:1px solid rgba(13,148,136,0.3);padding:8px 12px;border-radius:7px;display:flex;justify-content:space-between;align-items:center;gap:10px;">
-            <div>
-              <strong>[资料存档包] ${highlightKeywordsHtml(a.title, kws)}</strong>
-              <span class="badge badge-teal" style="margin-left:6px;">${escapeHtml(a.archive_date)}</span>
-              <span class="badge badge-routine">${escapeHtml(a.category)} (${(a.files||[]).length}份附件)</span>
-              <div style="font-size:12px;color:var(--text-secondary);margin-top:2px;">${highlightKeywordsHtml(a.match_snippet || (a.notes_md || '').slice(0, 140), kws)}</div>
-            </div>
-            <button class="btn btn-xs btn-teal" onclick="locateArchiveCard(${a.id}); clearSearch();">定位存档包</button>
-          </div>
-        `).join('') + `</div>`;
-      }
-
-      if (tasks.length > 0) {
-        html += `<div style="margin-bottom:10px;display:flex;flex-direction:column;gap:6px;">` + tasks.map(t => `
-          <div class="search-res-item" data-act="locateTaskCard(${t.id});" style="background:var(--surface-alt);border:1px solid var(--border);padding:8px 12px;border-radius:7px;display:flex;justify-content:space-between;align-items:center;gap:10px;">
-            <div>
+      if ((tab === 'all' || tab === 'tasks') && tasks.length > 0) {
+        html += _renderSearchGroupSlice(tasks, 'tasks', t => `
+          <div class="search-res-item" onclick="locateTaskCard(${t.id})" style="background:var(--surface-alt);border:1px solid var(--border);padding:8px 12px;border-radius:8px;display:flex;justify-content:space-between;align-items:center;gap:10px;">
+            <div style="min-width:0;">
               <strong>[待办事项] ${highlightKeywordsHtml(t.title, kws)}</strong>
               <span class="badge badge-routine" style="margin-left:6px;">${escapeHtml(t.category)}</span>
               ${t.doc_number ? `<span class="badge badge-warning">${highlightKeywordsHtml(t.doc_number, kws)}</span>` : ''}
               <div style="font-size:12px;color:var(--text-secondary);margin-top:2px;">${highlightKeywordsHtml(t.match_snippet || t.summary || '', kws)}</div>
             </div>
-            <div style="display:flex;gap:6px;flex-shrink:0;">
-              <button class="btn btn-xs btn-primary" onclick="locateTaskCard(${t.id})">定位事项</button>
-              <a class="btn btn-xs" href="/api/tasks/${t.id}/zip">下载包</a>
+            <div style="display:flex;gap:5px;flex-shrink:0;" onclick="event.stopPropagation()">
+              <button class="btn btn-xs btn-primary" onclick="closeSearchPaletteOnly();openTaskDetailDrawer(${t.id});">详情办理</button>
+              <button class="btn btn-xs" onclick="locateTaskCard(${t.id})">定位</button>
+              <a class="btn btn-xs" href="/api/tasks/${t.id}/zip">ZIP</a>
             </div>
           </div>
-        `).join('') + `</div>`;
+        `, 6);
       }
 
-      if (docs.length > 0) {
-        html += `<div style="display:flex;flex-direction:column;gap:6px;">` + docs.map(d => `
-          <div class="search-res-item" data-act="openDocPreview(${d.id});" style="background:var(--surface);border:1px solid var(--border);padding:8px 12px;border-radius:7px;display:flex;justify-content:space-between;align-items:center;gap:10px;">
+      if ((tab === 'all' || tab === 'schedules') && schedules && schedules.length > 0) {
+        html += _renderSearchGroupSlice(schedules, 'schedules', s => `
+          <div class="search-res-item" onclick="closeSearchPaletteOnly();locateScheduleItem(${s.id});" style="background:var(--surface-alt);border:1px ${s.is_auto_weak ? 'dashed' : 'solid'} var(--border-strong);padding:8px 12px;border-radius:8px;display:flex;justify-content:space-between;align-items:center;gap:10px;">
             <div>
-              <span class="file-name-link" style="font-weight:700;" onclick="openDocPreview(${d.id})">${highlightKeywordsHtml(d.filename, kws)}</span>
+              <span class="badge badge-normal">📅 日程 · ${escapeHtml(s.category || '会议')}</span>
+              <strong style="margin-left:6px;">${highlightKeywordsHtml(s.title, kws)}</strong>
+              <span style="font-size:12px;color:var(--text-muted);margin-left:8px;">${escapeHtml(s.start_date)}${s.end_date ? ' ~ ' + escapeHtml(s.end_date) : ''} ${s.all_day ? '全天' : escapeHtml(s.start_time || '')} ${s.location ? '· ' + escapeHtml(s.location) : ''}</span>
+            </div>
+            <button class="btn btn-xs btn-primary" onclick="event.stopPropagation();closeSearchPaletteOnly();locateScheduleItem(${s.id});">直达日程</button>
+          </div>
+        `, 5);
+      }
+
+      if ((tab === 'all' || tab === 'records') && records.length > 0) {
+        html += _renderSearchGroupSlice(records, 'records', r => `
+          <div class="search-res-item" onclick="openRecordInTab(${r.id});closeSearchPaletteOnly();" style="background:var(--primary-soft);border:1px solid rgba(59,130,246,0.3);padding:8px 12px;border-radius:8px;display:flex;justify-content:space-between;align-items:center;gap:10px;">
+            <div style="min-width:0;">
+              <strong>[重要事项记录] ${highlightKeywordsHtml(r.title, kws)}</strong>
+              <span class="badge badge-routine" style="margin-left:6px;">${escapeHtml(r.category)}</span>
+              <div style="font-size:12px;color:var(--text-secondary);margin-top:2px;">${highlightKeywordsHtml(r.match_snippet || (r.content_md || '').slice(0, 140), kws)}</div>
+            </div>
+            <button class="btn btn-xs btn-primary" onclick="event.stopPropagation();openRecordInTab(${r.id});closeSearchPaletteOnly();">直读</button>
+          </div>
+        `, 5);
+      }
+
+      if ((tab === 'all' || tab === 'archives') && archives.length > 0) {
+        html += _renderSearchGroupSlice(archives, 'archives', a => `
+          <div class="search-res-item" onclick="locateArchiveCard(${a.id});closeSearchPaletteOnly();" style="background:var(--teal-soft);border:1px solid rgba(13,148,136,0.3);padding:8px 12px;border-radius:8px;display:flex;justify-content:space-between;align-items:center;gap:10px;">
+            <div style="min-width:0;">
+              <strong>[资料存档包] ${highlightKeywordsHtml(a.title, kws)}</strong>
+              <span class="badge badge-teal" style="margin-left:6px;">${escapeHtml(a.archive_date)}</span>
+              <span class="badge badge-routine">${escapeHtml(a.category)} (${(a.files||[]).length}份附件)</span>
+              <div style="font-size:12px;color:var(--text-secondary);margin-top:2px;">${highlightKeywordsHtml(a.match_snippet || (a.notes_md || '').slice(0, 140), kws)}</div>
+            </div>
+            <button class="btn btn-xs btn-teal" onclick="event.stopPropagation();locateArchiveCard(${a.id});closeSearchPaletteOnly();">定位</button>
+          </div>
+        `, 5);
+      }
+
+      if ((tab === 'all' || tab === 'docs') && docs.length > 0) {
+        html += _renderSearchGroupSlice(docs, 'docs', d => `
+          <div class="search-res-item" onclick="closeSearchPaletteOnly();openDocPreview(${d.id});" style="background:var(--surface);border:1px solid var(--border);padding:8px 12px;border-radius:8px;display:flex;justify-content:space-between;align-items:center;gap:10px;">
+            <div style="min-width:0;">
+              <span class="file-name-link" style="font-weight:700;">${highlightKeywordsHtml(d.filename, kws)}</span>
               <span class="badge badge-routine" style="margin-left:6px;">${escapeHtml(d.category)}</span>
               <div style="font-size:12px;color:var(--text-muted);margin-top:2px;">匹配摘录：${highlightKeywordsHtml(d.snippet || '', kws)}</div>
             </div>
-            <div style="display:flex;gap:6px;flex-shrink:0;">
-              <button class="btn btn-xs" onclick="openDocPreview(${d.id})">预览/直读</button>
+            <div style="display:flex;gap:6px;flex-shrink:0;" onclick="event.stopPropagation()">
+              <button class="btn btn-xs btn-primary" onclick="closeSearchPaletteOnly();openDocPreview(${d.id});">预览</button>
               <a class="btn btn-xs" href="/api/docs/${d.id}/download">⬇下载</a>
             </div>
           </div>
-        `).join('') + `</div>`;
+        `, 8);
       }
+
       box.innerHTML = html;
     }
 
@@ -8231,8 +9125,7 @@
     function activateSearchResultKbd() {
       const items = Array.from(document.querySelectorAll('#searchMatchedContent .search-res-item'));
       if (_searchKbdIdx < 0 || _searchKbdIdx >= items.length) return false;
-      const btn = items[_searchKbdIdx].querySelector('button');
-      if (btn) btn.click();
+      items[_searchKbdIdx].click();
       return true;
     }
 
@@ -8309,8 +9202,11 @@
       if (inp) inp.value = '';
       STATE.searchKeywords = [];
       _searchKbdIdx = -1;
+      _LAST_SEARCH_PAYLOAD = null;
       const box = document.getElementById('searchResultsBox');
       if (box) box.style.display = 'none';
+      const bd = document.getElementById('searchPaletteBackdrop');
+      if (bd) bd.style.display = 'none';
       const clr = document.getElementById('clearSearchBtn');
       if (clr) clr.style.display = 'none';
     }
@@ -8545,6 +9441,7 @@
 
     let _docPreviewReqSeq = 0;
     async function openDocPreview(docId) {
+      if (STATE.drawerMode === 'task' && STATE.taskDetailId) { STATE.returnToTaskDrawerId = STATE.taskDetailId; }
       if (STATE.editorDirty && STATE.drawerDoc && STATE.drawerDoc.id !== docId) {
         const dlg = await showCustomDialog({
           title: '草稿尚未保存',
@@ -8862,11 +9759,16 @@
       clearEditorDirty(true);
       document.getElementById('drawerBackdrop').style.display = 'none';
       document.getElementById('previewDrawer').style.display = 'none';
+      STATE.returnToTaskDrawerId = null;
       if (STATE.drawerIsArchive) {
         setDrawerMode('doc');
         const body = document.getElementById('archDetailBody');
         if (body) body.innerHTML = '';
         renderArchives();
+      } else if (STATE.drawerMode === 'task') {
+        setDrawerMode('doc');
+        const tbody = document.getElementById('taskDetailBody');
+        if (tbody) tbody.innerHTML = '';
       }
     }
 
@@ -9399,7 +10301,7 @@
         const edBox = document.getElementById('drawerEditorBox');
         if (dr && dr.style.display === 'flex' && edBox && edBox.style.display !== 'none' && STATE.can_edit) {
           ev.preventDefault();
-          if (typeof saveDrawerEditorText === 'function') saveDrawerEditorText();
+          if (typeof saveDrawerOnlineDraft === 'function') saveDrawerOnlineDraft();
           return;
         }
       }
@@ -9492,9 +10394,15 @@
         target.closest('.arch-tile') ||
         target.closest('#archiveIntakeBox') ||
         target.closest('.task-card') ||
+        target.closest('.min-card') ||
+        target.closest('.min-list-item') ||
+        target.closest('.min-file-block') ||
+        target.closest('.min-folder-wrap') ||
         target.closest('.file-col') ||
+        target.closest('.mat-folder-block') ||
         target.closest('.mat-folder-head') ||
-        target.closest('.mat-root-dropzone')
+        target.closest('.mat-root-dropzone') ||
+        target.closest('#taskDetailBody')
       )) return true;
       return false;
     }
@@ -9531,6 +10439,11 @@
       if (ev.target && ev.target.closest && (
         ev.target.closest('.task-card') ||
         ev.target.closest('.min-card') ||
+        ev.target.closest('.min-list-item') ||
+        ev.target.closest('.min-file-block') ||
+        ev.target.closest('.min-folder-wrap') ||
+        ev.target.closest('.mat-folder-block') ||
+        ev.target.closest('#taskDetailBody') ||
         ev.target.closest('.arch-tile') ||
         ev.target.closest('#omniboxPanel') ||
         ev.target.closest('#archiveIntakeBox')
@@ -9544,13 +10457,23 @@
       }
     });
 
-    document.addEventListener('visibilitychange', () => {
+    document.addEventListener('visibilitychange', async () => {
       if (document.visibilityState === 'visible' && Date.now() - _LAST_BOOTSTRAP_AT > 20000) {
         const ae = document.activeElement;
         const tag = (ae && ae.tagName || '').toUpperCase();
         if (tag === 'INPUT' || tag === 'TEXTAREA' || (ae && ae.isContentEditable)) return;
         if (typeof _topOpenBackdropId === 'function' && _topOpenBackdropId()) return;
         if (document.getElementById('previewDrawer')?.style.display === 'flex') return;
+        try {
+          const st = await apiFetch('/api/state-hash');
+          if (st && st.hash && st.hash === window._LAST_STATE_HASH) {
+            _LAST_BOOTSTRAP_AT = Date.now();
+            return;
+          }
+          if (st && st.hash) window._LAST_STATE_HASH = st.hash;
+        } catch (_) {
+          return;
+        }
         loadBootstrap();
       }
     });

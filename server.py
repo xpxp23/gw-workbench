@@ -1284,15 +1284,33 @@ def _parse_and_reverse_sync_record_readme(conn: sqlite3.Connection, record_id: i
         return False
 
 
-def _collect_fast_file_snapshot(ws_root: Path) -> Dict[str, Tuple[float, int]]:
-    """快速采集工作区所有文件与目录的 (mtime, size) 元组（跳过符号链接防死循环与目录逃逸）"""
+_STATIC_DIR_SNAP_CACHE: Dict[str, Tuple[float, float, Dict[str, Tuple[float, int]]]] = {}
+_STATIC_DIR_SNAP_LOCK = threading.Lock()
+_STATIC_DIR_TTL = 120.0
+
+
+def _collect_fast_file_snapshot(ws_root: Path, force: bool = False) -> Dict[str, Tuple[float, int]]:
+    """快速采集工作区所有文件与目录的 (mtime, size) 元组；对 90_ 历史静态目录做 mtime + TTL 剪枝避免 4000+ 文件每 15s 全盘遍历"""
     snap: Dict[str, Tuple[float, int]] = {}
+    now_t = time.time()
     try:
         for top_dir in ws_root.iterdir():
             if top_dir.is_symlink() or not top_dir.is_dir() or top_dir.name.startswith("."):
                 continue
-            st_c = top_dir.stat()
-            snap[str(top_dir)] = (round(st_c.st_mtime, 2), 0)
+            try:
+                st_c = top_dir.stat()
+            except OSError:
+                continue
+            dir_mtime = round(st_c.st_mtime, 2)
+            snap[str(top_dir)] = (dir_mtime, 0)
+            is_static_hist = top_dir.name.startswith("90_")
+            if is_static_hist and not force:
+                with _STATIC_DIR_SNAP_LOCK:
+                    cached = _STATIC_DIR_SNAP_CACHE.get(top_dir.name)
+                if cached and cached[0] == dir_mtime and (now_t - cached[1]) < _STATIC_DIR_TTL:
+                    snap.update(cached[2])
+                    continue
+            dir_snap: Dict[str, Tuple[float, int]] = {}
             for f in top_dir.rglob("*"):
                 if f.is_symlink():
                     continue
@@ -1302,7 +1320,11 @@ def _collect_fast_file_snapshot(ws_root: Path) -> Dict[str, Tuple[float, int]]:
                     st_f = f.stat()
                 except OSError:
                     continue
-                snap[str(f)] = (round(st_f.st_mtime, 2), st_f.st_size)
+                dir_snap[str(f)] = (round(st_f.st_mtime, 2), st_f.st_size)
+            snap.update(dir_snap)
+            if is_static_hist:
+                with _STATIC_DIR_SNAP_LOCK:
+                    _STATIC_DIR_SNAP_CACHE[top_dir.name] = (dir_mtime, now_t, dir_snap)
     except Exception as e:
         logger.warning("Snapshot collection error: %s", e)
     return snap
@@ -1621,7 +1643,7 @@ def sync_filesystem(force: bool = False) -> Dict[str, int]:
         return stats
 
     try:
-        current_snap = _collect_fast_file_snapshot(ws_root)
+        current_snap = _collect_fast_file_snapshot(ws_root, force=force)
         with _SYNC_STATE_LOCK:
             if not force and _FILE_STAT_SNAPSHOT and current_snap == _FILE_STAT_SNAPSHOT:
                 _LAST_SYNC_TIME = time.time()
@@ -2480,41 +2502,111 @@ def execute_search(
     limit: int = 200,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
     """
-    四维全库检索：同时返回 (matched_tasks, matched_docs, matched_archives, matched_records)
-    v3.3.0 优化：预建 docs_by_task/archive/record 消除 O(N×M)，默认 LIMIT 200 且截断超大 extracted_text 读取
+    四维全库检索（v3.4.1 深度性能优化）：
+    1. WAL 模式下只读检索不再抢占全局写锁 DB_LOCK
+    2. 彻底取消开头全量加载 4000+ documents；仅对命中的事项/归档/记录按 IN (...) 批量补查关联附件
+    3. 标题检索与 FTS5 全文检索均直接下推至 SQLite（FTS5 按 bm25 相关度排序，消除多余全正文 LIKE）
     """
     q_clean = (query or "").strip()
     keywords = [k for k in re.split(r"\s+", q_clean) if k] if q_clean else []
     ws_root = get_workspace_root()
     eff_limit = max(1, min(int(limit or 200), 1000))
 
-    with DB_LOCK:
-        with db_conn() as conn:
-            all_doc_rows = conn.execute(f"SELECT {DOC_LIGHT_COLS} FROM documents ORDER BY is_starred DESC, id DESC").fetchall()
-            preloaded_light_docs = [serialize_doc_light(r, ws_root=ws_root) for r in all_doc_rows]
-            docs_by_task: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
-            docs_by_archive: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
-            docs_by_record: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
-            for _d in preloaded_light_docs:
-                if _d.get("task_id"):
-                    docs_by_task[int(_d["task_id"])].append(_d)
-                if _d.get("archive_id"):
-                    docs_by_archive[int(_d["archive_id"])].append(_d)
-                if _d.get("record_id"):
-                    docs_by_record[int(_d["record_id"])].append(_d)
+    with db_conn() as conn:
+        matched_docs: List[Dict[str, Any]] = []
+        if not keywords:
+            sql = f"SELECT {DOC_LIGHT_COLS} FROM documents WHERE 1=1"
+            params: List[Any] = []
+            if category:
+                sql += " AND category = ?"
+                params.append(category)
+            if doc_role:
+                sql += " AND doc_role = ?"
+                params.append(doc_role)
+            sql += " ORDER BY is_starred DESC, id DESC LIMIT ?"
+            params.append(eff_limit)
+            for r in conn.execute(sql, params).fetchall():
+                matched_docs.append(serialize_doc_light(r, ws_root=ws_root))
+        elif scope == "title":
+            sql = f"SELECT {DOC_LIGHT_COLS} FROM documents WHERE 1=1"
+            params = []
+            if category:
+                sql += " AND category = ?"
+                params.append(category)
+            if doc_role:
+                sql += " AND doc_role = ?"
+                params.append(doc_role)
+            for kw in keywords:
+                sql += " AND (filename LIKE ? OR tags_json LIKE ? OR category LIKE ?)"
+                lp = f"%{kw}%"
+                params.extend([lp, lp, lp])
+            sql += " ORDER BY is_starred DESC, id DESC LIMIT ?"
+            params.append(eff_limit)
+            for r in conn.execute(sql, params).fetchall():
+                d_obj = serialize_doc_light(r, ws_root=ws_root)
+                d_obj["snippet"] = build_highlight_snippet(d_obj["content_preview"] or d_obj["filename"], keywords)
+                matched_docs.append(d_obj)
+        else:
+            match_expr = _build_fts_match_expr(keywords, join_op="AND")
+            rows_found = []
+            if match_expr:
+                sql = (
+                    "SELECT d.id, d.task_id, d.archive_id, d.record_id, d.filename, d.rel_path, d.category, "
+                    "d.doc_role, d.sub_folder, d.file_type, d.file_size, d.mtime, "
+                    "substr(d.extracted_text, 1, 16384) AS extracted_text, "
+                    "d.tags_json, d.is_starred, d.is_pinned, d.created_at, d.updated_at "
+                    "FROM documents_fts f JOIN documents d ON d.id = f.doc_id "
+                    "WHERE documents_fts MATCH ?"
+                )
+                params = [match_expr]
+                if category:
+                    sql += " AND d.category = ?"
+                    params.append(category)
+                if doc_role:
+                    sql += " AND d.doc_role = ?"
+                    params.append(doc_role)
+                sql += " ORDER BY bm25(documents_fts), d.is_starred DESC, d.id DESC LIMIT ?"
+                params.append(eff_limit)
+                try:
+                    rows_found = conn.execute(sql, params).fetchall()
+                except Exception:
+                    rows_found = []
 
-            # 1. 检索工作事项 (tasks)
-            task_rows = conn.execute("SELECT * FROM tasks ORDER BY is_pinned DESC, id DESC").fetchall()
-            matched_tasks = []
-            for r in task_rows:
-                if category and r["category"] != category:
-                    continue
-                if not keywords:
-                    matched_tasks.append(serialize_task(conn, r, include_refs=False, preloaded_docs=preloaded_light_docs, ws_root=ws_root, docs_by_task=docs_by_task))
-                    if len(matched_tasks) >= eff_limit:
-                        break
-                    continue
+            if not rows_found:
+                sql_fb = (
+                    "SELECT id, task_id, archive_id, record_id, filename, rel_path, category, doc_role, sub_folder, "
+                    "file_type, file_size, mtime, substr(extracted_text, 1, 16384) AS extracted_text, "
+                    "tags_json, is_starred, is_pinned, created_at, updated_at FROM documents WHERE 1=1"
+                )
+                params_fb: List[Any] = []
+                if category:
+                    sql_fb += " AND category = ?"
+                    params_fb.append(category)
+                if doc_role:
+                    sql_fb += " AND doc_role = ?"
+                    params_fb.append(doc_role)
+                for kw in keywords:
+                    sql_fb += " AND (filename LIKE ? OR tags_json LIKE ? OR category LIKE ? OR extracted_text LIKE ?)"
+                    lp = f"%{kw}%"
+                    params_fb.extend([lp, lp, lp, lp])
+                sql_fb += " ORDER BY is_starred DESC, id DESC LIMIT ?"
+                params_fb.append(eff_limit)
+                rows_found = conn.execute(sql_fb, params_fb).fetchall()
 
+            for r in rows_found:
+                snip = build_highlight_snippet(r["extracted_text"] or r["filename"], keywords)
+                matched_docs.append(serialize_doc_light(r, snippet=snip, ws_root=ws_root))
+
+        matched_doc_archive_ids = {int(d["archive_id"]) for d in matched_docs if d.get("archive_id")}
+        matched_doc_record_ids = {int(d["record_id"]) for d in matched_docs if d.get("record_id")}
+
+        task_sql = "SELECT * FROM tasks" + (" WHERE category = ?" if category else "") + " ORDER BY is_pinned DESC, id DESC"
+        task_rows = conn.execute(task_sql, (category,) if category else ()).fetchall()
+        hit_task_pairs: List[Tuple[Any, str]] = []
+        for r in task_rows:
+            if not keywords:
+                hit_task_pairs.append((r, ""))
+            else:
                 if scope == "title":
                     haystack = f"{r['title']} {r['doc_number']} {r['issuing_org']}"
                 else:
@@ -2524,131 +2616,102 @@ def execute_search(
                     )
                 hay_lower = haystack.lower()
                 if all(kw.lower() in hay_lower for kw in keywords):
-                    t_obj = serialize_task(conn, r, include_refs=False, preloaded_docs=preloaded_light_docs, ws_root=ws_root, docs_by_task=docs_by_task)
-                    t_obj["match_snippet"] = build_highlight_snippet(haystack, keywords)
-                    matched_tasks.append(t_obj)
-                    if len(matched_tasks) >= eff_limit:
-                        break
+                    hit_task_pairs.append((r, build_highlight_snippet(haystack, keywords)))
+            if len(hit_task_pairs) >= eff_limit:
+                break
 
-            # 2. 检索公文与材料文件 (documents)
-            matched_docs = []
+        docs_by_task: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
+        if hit_task_pairs:
+            t_ids = [int(r["id"]) for r, _ in hit_task_pairs]
+            ph = ",".join("?" * len(t_ids))
+            for dr in conn.execute(f"SELECT {DOC_LIGHT_COLS} FROM documents WHERE task_id IN ({ph}) ORDER BY id ASC", t_ids).fetchall():
+                d_ser = serialize_doc_light(dr, ws_root=ws_root)
+                docs_by_task[int(d_ser["task_id"])].append(d_ser)
+
+        matched_tasks = []
+        for r, snip in hit_task_pairs:
+            t_obj = serialize_task(conn, r, include_refs=False, preloaded_docs=[], ws_root=ws_root, docs_by_task=docs_by_task)
+            if snip:
+                t_obj["match_snippet"] = snip
+            matched_tasks.append(t_obj)
+
+        arch_sql = "SELECT * FROM archives" + (" WHERE category = ?" if category else "") + " ORDER BY is_pinned DESC, archive_date DESC, id DESC"
+        arch_rows = conn.execute(arch_sql, (category,) if category else ()).fetchall()
+        arch_fnames_map: Dict[int, List[str]] = defaultdict(list)
+        if arch_rows and keywords:
+            a_ids_all = [int(ar["id"]) for ar in arch_rows]
+            ph = ",".join("?" * len(a_ids_all))
+            for fnr in conn.execute(f"SELECT archive_id, filename FROM documents WHERE archive_id IN ({ph})", a_ids_all).fetchall():
+                arch_fnames_map[int(fnr["archive_id"])].append(fnr["filename"] or "")
+
+        hit_arch_pairs: List[Tuple[Any, str]] = []
+        for ar in arch_rows:
             if not keywords:
-                for d in preloaded_light_docs:
-                    if category and d["category"] != category:
-                        continue
-                    if doc_role and d["doc_role"] != doc_role:
-                        continue
-                    matched_docs.append(d)
-                    if len(matched_docs) >= eff_limit:
-                        break
-            elif scope == "title":
-                for d in preloaded_light_docs:
-                    if category and d["category"] != category:
-                        continue
-                    if doc_role and d["doc_role"] != doc_role:
-                        continue
-                    haystack = f"{d['filename']} {' '.join(d['tags'])} {d['category']}"
-                    if all(kw.lower() in haystack.lower() for kw in keywords):
-                        d_copy = dict(d)
-                        d_copy["snippet"] = build_highlight_snippet(d["content_preview"] or d["filename"], keywords)
-                        matched_docs.append(d_copy)
-                        if len(matched_docs) >= eff_limit:
-                            break
+                hit_arch_pairs.append((ar, ""))
             else:
-                match_expr = _build_fts_match_expr(keywords, join_op="AND")
-                select_cols = (
-                    "SELECT id, task_id, archive_id, record_id, filename, rel_path, category, doc_role, sub_folder, "
-                    "file_type, file_size, mtime, substr(extracted_text, 1, 32768) AS extracted_text, "
-                    "tags_json, is_starred, is_pinned, created_at, updated_at FROM documents WHERE 1=1"
-                )
-                sql = select_cols
-                params: List[Any] = []
-                if match_expr:
-                    sql += " AND id IN (SELECT doc_id FROM documents_fts WHERE documents_fts MATCH ?)"
-                    params.append(match_expr)
-                if category:
-                    sql += " AND category = ?"
-                    params.append(category)
-                if doc_role:
-                    sql += " AND doc_role = ?"
-                    params.append(doc_role)
-                for kw in keywords:
-                    sql += " AND (filename LIKE ? OR tags_json LIKE ? OR category LIKE ? OR extracted_text LIKE ?)"
-                    like_pat = f"%{kw}%"
-                    params.extend([like_pat, like_pat, like_pat, like_pat])
-                sql += " ORDER BY is_starred DESC, id DESC LIMIT ?"
-                params.append(eff_limit)
-                try:
-                    rows_found = conn.execute(sql, params).fetchall()
-                except Exception:
-                    sql_fb = select_cols
-                    params_fb: List[Any] = []
-                    if category:
-                        sql_fb += " AND category = ?"
-                        params_fb.append(category)
-                    if doc_role:
-                        sql_fb += " AND doc_role = ?"
-                        params_fb.append(doc_role)
-                    for kw in keywords:
-                        sql_fb += " AND (filename LIKE ? OR tags_json LIKE ? OR category LIKE ? OR extracted_text LIKE ?)"
-                        lp = f"%{kw}%"
-                        params_fb.extend([lp, lp, lp, lp])
-                    sql_fb += " ORDER BY is_starred DESC, id DESC LIMIT ?"
-                    params_fb.append(eff_limit)
-                    rows_found = conn.execute(sql_fb, params_fb).fetchall()
-
-                for r in rows_found:
-                    snip = build_highlight_snippet(r["extracted_text"] or r["filename"], keywords)
-                    matched_docs.append(serialize_doc_light(r, snippet=snip, ws_root=ws_root))
-
-            matched_doc_archive_ids = {d.get("archive_id") for d in matched_docs if d.get("archive_id")}
-            matched_doc_record_ids = {d.get("record_id") for d in matched_docs if d.get("record_id")}
-
-            # 3. 检索【📦 资料存档】归档包 (archives)
-            arch_rows = conn.execute("SELECT * FROM archives ORDER BY is_pinned DESC, archive_date DESC, id DESC").fetchall()
-            matched_archives = []
-            for ar in arch_rows:
-                if category and ar["category"] != category:
-                    continue
-                a_obj = serialize_archive(conn, ar, preloaded_docs=preloaded_light_docs, ws_root=ws_root, docs_by_archive=docs_by_archive)
-                if not keywords:
-                    matched_archives.append(a_obj)
-                    if len(matched_archives) >= eff_limit:
-                        break
-                    continue
-                file_names_str = " ".join(f["filename"] for f in a_obj["files"])
+                file_names_str = " ".join(arch_fnames_map.get(int(ar["id"]), []))
                 if scope == "title":
                     hay = f"{ar['title']} {ar['archive_date']} {ar['category']} {file_names_str}"
                 else:
                     hay = f"{ar['title']} {ar['archive_date']} {ar['category']} {ar['notes_md']} {ar['tags_json']} {file_names_str}"
-                if all(kw.lower() in hay.lower() for kw in keywords) or (ar["id"] in matched_doc_archive_ids):
-                    a_obj["match_snippet"] = build_highlight_snippet(hay, keywords)
-                    matched_archives.append(a_obj)
-                    if len(matched_archives) >= eff_limit:
-                        break
+                if all(kw.lower() in hay.lower() for kw in keywords) or (int(ar["id"]) in matched_doc_archive_ids):
+                    hit_arch_pairs.append((ar, build_highlight_snippet(hay, keywords)))
+            if len(hit_arch_pairs) >= eff_limit:
+                break
 
-            # 4. 检索【📌 重要事项记录】知识库 (important_records)
-            rec_rows = conn.execute("SELECT * FROM important_records ORDER BY is_pinned DESC, sort_order ASC, id DESC").fetchall()
-            matched_records = []
-            for rr in rec_rows:
-                if category and rr["category"] != category:
-                    continue
-                r_obj = serialize_record(conn, rr, preloaded_docs=preloaded_light_docs, ws_root=ws_root, docs_by_record=docs_by_record)
-                if not keywords:
-                    matched_records.append(r_obj)
-                    if len(matched_records) >= eff_limit:
-                        break
-                    continue
-                file_names_str = " ".join(f["filename"] for f in r_obj["files"])
+        docs_by_archive: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
+        if hit_arch_pairs:
+            a_ids = [int(ar["id"]) for ar, _ in hit_arch_pairs]
+            ph = ",".join("?" * len(a_ids))
+            for dr in conn.execute(f"SELECT {DOC_LIGHT_COLS} FROM documents WHERE archive_id IN ({ph}) ORDER BY id ASC", a_ids).fetchall():
+                d_ser = serialize_doc_light(dr, ws_root=ws_root)
+                docs_by_archive[int(d_ser["archive_id"])].append(d_ser)
+
+        matched_archives = []
+        for ar, snip in hit_arch_pairs:
+            a_obj = serialize_archive(conn, ar, preloaded_docs=[], ws_root=ws_root, docs_by_archive=docs_by_archive)
+            if snip:
+                a_obj["match_snippet"] = snip
+            matched_archives.append(a_obj)
+
+        rec_sql = "SELECT * FROM important_records" + (" WHERE category = ?" if category else "") + " ORDER BY is_pinned DESC, sort_order ASC, id DESC"
+        rec_rows = conn.execute(rec_sql, (category,) if category else ()).fetchall()
+        rec_fnames_map: Dict[int, List[str]] = defaultdict(list)
+        if rec_rows and keywords:
+            r_ids_all = [int(rr["id"]) for rr in rec_rows]
+            ph = ",".join("?" * len(r_ids_all))
+            for fnr in conn.execute(f"SELECT record_id, filename FROM documents WHERE record_id IN ({ph})", r_ids_all).fetchall():
+                rec_fnames_map[int(fnr["record_id"])].append(fnr["filename"] or "")
+
+        hit_rec_pairs: List[Tuple[Any, str]] = []
+        for rr in rec_rows:
+            if not keywords:
+                hit_rec_pairs.append((rr, ""))
+            else:
+                file_names_str = " ".join(rec_fnames_map.get(int(rr["id"]), []))
                 if scope == "title":
                     hay = f"{rr['title']} {rr['category']} {file_names_str}"
                 else:
                     hay = f"{rr['title']} {rr['category']} {rr['content_md']} {rr['tags_json']} {file_names_str}"
-                if all(kw.lower() in hay.lower() for kw in keywords) or (rr["id"] in matched_doc_record_ids):
-                    r_obj["match_snippet"] = build_highlight_snippet(hay, keywords)
-                    matched_records.append(r_obj)
-                    if len(matched_records) >= eff_limit:
-                        break
+                if all(kw.lower() in hay.lower() for kw in keywords) or (int(rr["id"]) in matched_doc_record_ids):
+                    hit_rec_pairs.append((rr, build_highlight_snippet(hay, keywords)))
+            if len(hit_rec_pairs) >= eff_limit:
+                break
+
+        docs_by_record: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
+        if hit_rec_pairs:
+            r_ids = [int(rr["id"]) for rr, _ in hit_rec_pairs]
+            ph = ",".join("?" * len(r_ids))
+            for dr in conn.execute(f"SELECT {DOC_LIGHT_COLS} FROM documents WHERE record_id IN ({ph}) ORDER BY id ASC", r_ids).fetchall():
+                d_ser = serialize_doc_light(dr, ws_root=ws_root)
+                docs_by_record[int(d_ser["record_id"])].append(d_ser)
+
+        matched_records = []
+        for rr, snip in hit_rec_pairs:
+            r_obj = serialize_record(conn, rr, preloaded_docs=[], ws_root=ws_root, include_structured_preview=False, docs_by_record=docs_by_record)
+            if snip:
+                r_obj["match_snippet"] = snip
+            matched_records.append(r_obj)
 
     return matched_tasks, matched_docs, matched_archives, matched_records
 
@@ -4014,51 +4077,39 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
         if length <= 0 or length > MAX_MULTIPART_BODY_BYTES:
             return {}, []
 
-        # 使用 SpooledTemporaryFile 承接大文件流式上传，超过 16MB 自动落盘防 OOM
-        with tempfile.SpooledTemporaryFile(max_size=16 * 1024 * 1024) as spooled:
-            remaining = length
-            while remaining > 0:
-                chunk = self.rfile.read(min(65536, remaining))
-                if not chunk:
-                    break
-                spooled.write(chunk)
-                remaining -= len(chunk)
-            spooled.seek(0)
-            raw_body = spooled.read()
-
+        # 真流式分块边界扫描解析：大文件逐段切分，避免 raw_body = spooled.read() + split() 双倍驻留内存
         delim = b"--" + boundary
-        parts = raw_body.split(delim)
+        delim_len = len(delim)
         fields: Dict[str, str] = {}
         files: List[Dict[str, Any]] = []
 
-        for part in parts[1:]:
-            if part.startswith(b"--"):
-                break
-            if part.startswith(b"\r\n"):
-                part = part[2:]
-            elif part.startswith(b"\n"):
-                part = part[1:]
-            if part.endswith(b"\r\n"):
-                part = part[:-2]
-            elif part.endswith(b"\n"):
-                part = part[:-1]
+        def _consume_part_bytes(part_data: bytes) -> None:
+            if not part_data or part_data.startswith(b"--"):
+                return
+            if part_data.startswith(b"\r\n"):
+                part_data = part_data[2:]
+            elif part_data.startswith(b"\n"):
+                part_data = part_data[1:]
+            if part_data.endswith(b"\r\n"):
+                part_data = part_data[:-2]
+            elif part_data.endswith(b"\n"):
+                part_data = part_data[:-1]
 
-            sep_idx = part.find(b"\r\n\r\n")
+            sep_idx = part_data.find(b"\r\n\r\n")
             sep_len = 4
             if sep_idx == -1:
-                sep_idx = part.find(b"\n\n")
+                sep_idx = part_data.find(b"\n\n")
                 sep_len = 2
             if sep_idx == -1:
-                continue
+                return
 
-            header_bytes = part[:sep_idx]
-            payload_bytes = part[sep_idx + sep_len:]
+            header_bytes = part_data[:sep_idx]
+            payload_bytes = part_data[sep_idx + sep_len:]
             msg = BytesParser(policy=email_default_policy).parsebytes(header_bytes + b"\r\n\r\n")
             cd = msg.get("Content-Disposition") or ""
             field_name = msg.get_param("name", header="Content-Disposition") or ""
             fname = msg.get_param("filename", header="Content-Disposition")
             if isinstance(fname, tuple):
-                # RFC 2231 (charset, lang, value)
                 fname = fname[2]
             if not fname:
                 m_fn_star = re.search(r"filename\*=UTF-8''([^;\r\n]+)", cd, flags=re.IGNORECASE)
@@ -4077,6 +4128,50 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                 })
             elif field_name:
                 fields[str(field_name)] = payload_bytes.decode("utf-8", errors="replace")
+
+        remaining = length
+        buf = bytearray()
+        started = False
+        cur_part = tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024)
+        try:
+            while remaining > 0:
+                chunk = self.rfile.read(min(65536, remaining))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+                buf.extend(chunk)
+                while True:
+                    idx = buf.find(delim)
+                    if idx == -1:
+                        safe_len = len(buf) - delim_len
+                        if started and safe_len > 0:
+                            cur_part.write(buf[:safe_len])
+                            del buf[:safe_len]
+                        elif not started and safe_len > 0:
+                            del buf[:safe_len]
+                        break
+                    if started:
+                        if idx > 0:
+                            cur_part.write(buf[:idx])
+                        cur_part.seek(0)
+                        _consume_part_bytes(cur_part.read())
+                        cur_part.close()
+                        cur_part = tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024)
+                    del buf[:idx + delim_len]
+                    started = True
+                    if buf.startswith(b"--"):
+                        remaining = 0
+                        buf.clear()
+                        break
+            if started and buf and not buf.startswith(b"--"):
+                cur_part.write(buf)
+                cur_part.seek(0)
+                _consume_part_bytes(cur_part.read())
+        finally:
+            try:
+                cur_part.close()
+            except Exception:
+                pass
 
         return fields, files
 
@@ -4241,8 +4336,37 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
             self._send_json({"error": "需要输入局域网访问密码", "need_login": True}, status=401)
             return
 
+        if path == "/api/state-hash":
+            with db_conn() as conn:
+                t_row = conn.execute("SELECT COUNT(*), COALESCE(MAX(updated_at), '') FROM tasks").fetchone()
+                d_row = conn.execute("SELECT COUNT(*), COALESCE(MAX(updated_at), '') FROM documents").fetchone()
+                a_row = conn.execute("SELECT COUNT(*), COALESCE(MAX(updated_at), '') FROM archives").fetchone()
+                r_row = conn.execute("SELECT COUNT(*), COALESCE(MAX(updated_at), '') FROM important_records").fetchone()
+                s_row = conn.execute("SELECT COUNT(*), COALESCE(MAX(updated_at), '') FROM schedules WHERE is_deleted = 0").fetchone()
+                m_row = conn.execute("SELECT COUNT(*), COALESCE(MAX(updated_at), '') FROM agent_memories").fetchone()
+            sig_parts = [
+                f"t:{t_row[0]}:{t_row[1]}",
+                f"d:{d_row[0]}:{d_row[1]}",
+                f"a:{a_row[0]}:{a_row[1]}",
+                f"r:{r_row[0]}:{r_row[1]}",
+                f"s:{s_row[0]}:{s_row[1]}",
+                f"m:{m_row[0]}:{m_row[1]}",
+            ]
+            self._send_json({
+                "hash": "|".join(sig_parts),
+                "counts": {
+                    "tasks": int(t_row[0]),
+                    "documents": int(d_row[0]),
+                    "archives": int(a_row[0]),
+                    "important_records": int(r_row[0]),
+                    "schedules": int(s_row[0]),
+                },
+            })
+            return
+
         if path == "/api/bootstrap":
-            # v3.3.0 性能优化：不再同步阻塞全盘扫描，由后台 15s 守护线程增量同步；相似旧稿按需由 /api/tasks/<id>/references 拉取
+            # v3.4.1 性能优化：WAL 读并发不抢写锁；默认只下发关联附件与置顶文件，4000+ 历史公文库改走 /api/docs 服务端分页
+            include_all_docs = (qs.get("include_all_docs") or [""])[0] == "1"
             with _SYNC_STATE_LOCK:
                 sync_stats = dict(_LAST_SYNC_STATS)
             categories = list_physical_categories(scope="task")
@@ -4250,62 +4374,70 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
             record_categories = list_physical_categories(scope="record")
             ws_root = get_workspace_root(cfg)
 
-            with DB_LOCK:
-                with db_conn() as conn:
+            with db_conn() as conn:
+                if include_all_docs:
                     doc_rows = conn.execute(f"SELECT {DOC_LIGHT_COLS} FROM documents ORDER BY is_starred DESC, id DESC").fetchall()
-                    docs = [serialize_doc_light(r, ws_root=ws_root) for r in doc_rows]
-                    docs_by_task: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
-                    docs_by_archive: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
-                    docs_by_record: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
-                    for _d in docs:
-                        if _d.get("task_id"):
-                            docs_by_task[int(_d["task_id"])].append(_d)
-                        if _d.get("archive_id"):
-                            docs_by_archive[int(_d["archive_id"])].append(_d)
-                        if _d.get("record_id"):
-                            docs_by_record[int(_d["record_id"])].append(_d)
+                else:
+                    doc_rows = conn.execute(
+                        f"SELECT {DOC_LIGHT_COLS} FROM documents "
+                        "WHERE task_id IS NOT NULL OR archive_id IS NOT NULL OR record_id IS NOT NULL OR is_pinned = 1 "
+                        "ORDER BY is_starred DESC, id DESC"
+                    ).fetchall()
+                docs = [serialize_doc_light(r, ws_root=ws_root) for r in doc_rows]
+                docs_total = int(conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0])
+                cat_cnt_rows = conn.execute("SELECT category, COUNT(*) AS cnt FROM documents GROUP BY category").fetchall()
+                docs_category_counts = {str(cr["category"] or ""): int(cr["cnt"]) for cr in cat_cnt_rows}
+                docs_by_task: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
+                docs_by_archive: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
+                docs_by_record: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
+                for _d in docs:
+                    if _d.get("task_id"):
+                        docs_by_task[int(_d["task_id"])].append(_d)
+                    if _d.get("archive_id"):
+                        docs_by_archive[int(_d["archive_id"])].append(_d)
+                    if _d.get("record_id"):
+                        docs_by_record[int(_d["record_id"])].append(_d)
 
-                    rows = conn.execute("SELECT * FROM tasks ORDER BY is_pinned DESC, id DESC").fetchall()
-                    tasks = [
-                        serialize_task(conn, r, include_refs=False, preloaded_docs=docs, ws_root=ws_root, docs_by_task=docs_by_task)
-                        for r in rows
-                    ]
+                rows = conn.execute("SELECT * FROM tasks ORDER BY is_pinned DESC, id DESC").fetchall()
+                tasks = [
+                    serialize_task(conn, r, include_refs=False, preloaded_docs=docs, ws_root=ws_root, docs_by_task=docs_by_task)
+                    for r in rows
+                ]
 
-                    def task_sort_key(t: Dict[str, Any]):
-                        status_order = {"in_progress": 0, "pending": 1, "archived": 2}.get(t["status"], 1)
-                        pinned_order = 0 if t["is_pinned"] else 1
-                        if t["status"] == "archived":
-                            comp_ts = t.get("completed_at") or t.get("updated_at") or ""
-                            return (status_order, pinned_order, 0, -int(t["id"]), comp_ts)
-                        days_left = t["deadline_info"]["days_left"]
-                        prio_order = {"紧急": 0, "重要": 1, "普通": 2}.get(t.get("priority", "普通"), 2)
-                        return (status_order, pinned_order, days_left, prio_order, -int(t["id"]))
+                def task_sort_key(t: Dict[str, Any]):
+                    status_order = {"in_progress": 0, "pending": 1, "archived": 2}.get(t["status"], 1)
+                    pinned_order = 0 if t["is_pinned"] else 1
+                    if t["status"] == "archived":
+                        comp_ts = t.get("completed_at") or t.get("updated_at") or ""
+                        return (status_order, pinned_order, 0, -int(t["id"]), comp_ts)
+                    days_left = t["deadline_info"]["days_left"]
+                    prio_order = {"紧急": 0, "重要": 1, "普通": 2}.get(t.get("priority", "普通"), 2)
+                    return (status_order, pinned_order, days_left, prio_order, -int(t["id"]))
 
-                    tasks.sort(key=task_sort_key)
+                tasks.sort(key=task_sort_key)
 
-                    arch_rows = conn.execute("SELECT * FROM archives ORDER BY is_pinned DESC, archive_date DESC, id DESC").fetchall()
-                    archives = [serialize_archive(conn, ar, preloaded_docs=docs, ws_root=ws_root, docs_by_archive=docs_by_archive) for ar in arch_rows]
+                arch_rows = conn.execute("SELECT * FROM archives ORDER BY is_pinned DESC, archive_date DESC, id DESC").fetchall()
+                archives = [serialize_archive(conn, ar, preloaded_docs=docs, ws_root=ws_root, docs_by_archive=docs_by_archive) for ar in arch_rows]
 
-                    imp_rows = conn.execute("SELECT * FROM important_records ORDER BY is_pinned DESC, sort_order ASC, id DESC").fetchall()
-                    important_records = [serialize_record(conn, ir, preloaded_docs=docs, ws_root=ws_root, include_structured_preview=False, docs_by_record=docs_by_record) for ir in imp_rows]
+                imp_rows = conn.execute("SELECT * FROM important_records ORDER BY is_pinned DESC, sort_order ASC, id DESC").fetchall()
+                important_records = [serialize_record(conn, ir, preloaded_docs=docs, ws_root=ws_root, include_structured_preview=False, docs_by_record=docs_by_record) for ir in imp_rows]
 
-                    rec_rows = conn.execute("SELECT * FROM recurring_rules ORDER BY id ASC").fetchall()
-                    recurring_rules = []
-                    for rr in rec_rows:
-                        r_dict = dict(rr)
-                        r_dict["checklist"] = json.loads(r_dict.pop("checklist_json", "[]") or "[]")
-                        r_dict["enabled"] = bool(r_dict.get("enabled", 1))
-                        pkey, is_due, next_dl = compute_current_period_key(r_dict["freq_type"], r_dict["freq_value"])
-                        r_dict["current_period"] = pkey
-                        r_dict["next_deadline"] = next_dl
-                        recurring_rules.append(r_dict)
+                rec_rows = conn.execute("SELECT * FROM recurring_rules ORDER BY id ASC").fetchall()
+                recurring_rules = []
+                for rr in rec_rows:
+                    r_dict = dict(rr)
+                    r_dict["checklist"] = json.loads(r_dict.pop("checklist_json", "[]") or "[]")
+                    r_dict["enabled"] = bool(r_dict.get("enabled", 1))
+                    pkey, is_due, next_dl = compute_current_period_key(r_dict["freq_type"], r_dict["freq_value"])
+                    r_dict["current_period"] = pkey
+                    r_dict["next_deadline"] = next_dl
+                    recurring_rules.append(r_dict)
 
             lan_ip_cached = get_lan_ip()
-            with DB_LOCK:
-                with db_conn() as _mconn:
-                    mem_summary = list_memories(_mconn)
-                    rh_profiles = get_redhead_profiles(_mconn)
-                    schedules_list = list_schedules(_mconn, include_private=can_edit, limit=800)
+            with db_conn() as _mconn:
+                mem_summary = list_memories(_mconn)
+                rh_profiles = get_redhead_profiles(_mconn)
+                schedules_list = list_schedules(_mconn, include_private=can_edit, limit=800)
             is_local = self._is_localhost()
             self._send_json({
                 "version": VERSION,
@@ -4329,6 +4461,8 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                 "record_categories": record_categories,
                 "tasks": tasks,
                 "documents": docs,
+                "documents_total": docs_total,
+                "documents_category_counts": docs_category_counts,
                 "archives": archives,
                 "important_records": important_records,
                 "recurring_rules": recurring_rules,
@@ -4486,20 +4620,73 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
             cat_filter = (qs.get("category") or [""])[0]
             role_filter = (qs.get("doc_role") or [""])[0]
             starred_only = (qs.get("starred") or [""])[0] == "1"
+            q_filter = (qs.get("q") or [""])[0].strip()
+            page_raw = (qs.get("page") or [""])[0].strip()
+            page_size_raw = (qs.get("page_size") or ["30"])[0].strip()
             ws_root = get_workspace_root(cfg)
-            with DB_LOCK:
-                with db_conn() as conn:
-                    rows = conn.execute(f"SELECT {DOC_LIGHT_COLS} FROM documents ORDER BY is_starred DESC, id DESC").fetchall()
-                    docs = []
-                    for r in rows:
-                        if cat_filter and r["category"] != cat_filter:
-                            continue
-                        if role_filter and r["doc_role"] != role_filter:
-                            continue
-                        if starred_only and not r["is_starred"]:
-                            continue
-                        docs.append(serialize_doc_light(r, ws_root=ws_root))
-            self._send_json({"documents": docs})
+
+            where_clauses = ["1=1"]
+            params: List[Any] = []
+            if cat_filter:
+                where_clauses.append("category = ?")
+                params.append(cat_filter)
+            if role_filter == "starred" or starred_only:
+                where_clauses.append("is_starred = 1")
+            elif role_filter:
+                where_clauses.append("doc_role = ?")
+                params.append(role_filter)
+            if q_filter:
+                for kw in [k for k in re.split(r"\s+", q_filter) if k]:
+                    where_clauses.append("(filename LIKE ? OR tags_json LIKE ? OR category LIKE ?)")
+                    lp = f"%{kw}%"
+                    params.extend([lp, lp, lp])
+            where_sql = " AND ".join(where_clauses)
+
+            with db_conn() as conn:
+                total_all = int(conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0])
+                cat_cnt_rows = conn.execute("SELECT category, COUNT(*) AS cnt FROM documents GROUP BY category").fetchall()
+                category_counts = {str(cr["category"] or ""): int(cr["cnt"]) for cr in cat_cnt_rows}
+                total_filtered = int(conn.execute(f"SELECT COUNT(*) FROM documents WHERE {where_sql}", params).fetchone()[0])
+
+                if page_raw:
+                    try:
+                        page_num = max(1, int(page_raw))
+                    except ValueError:
+                        page_num = 1
+                    try:
+                        page_size = max(1, min(200, int(page_size_raw)))
+                    except ValueError:
+                        page_size = 30
+                    total_pages = max(1, (total_filtered + page_size - 1) // page_size)
+                    if page_num > total_pages:
+                        page_num = total_pages
+                    offset = (page_num - 1) * page_size
+                    rows = conn.execute(
+                        f"SELECT {DOC_LIGHT_COLS} FROM documents WHERE {where_sql} ORDER BY is_starred DESC, id DESC LIMIT ? OFFSET ?",
+                        params + [page_size, offset],
+                    ).fetchall()
+                    docs = [serialize_doc_light(r, ws_root=ws_root) for r in rows]
+                    self._send_json({
+                        "documents": docs,
+                        "total": total_filtered,
+                        "total_all": total_all,
+                        "page": page_num,
+                        "page_size": page_size,
+                        "total_pages": total_pages,
+                        "category_counts": category_counts,
+                    })
+                else:
+                    rows = conn.execute(
+                        f"SELECT {DOC_LIGHT_COLS} FROM documents WHERE {where_sql} ORDER BY is_starred DESC, id DESC",
+                        params,
+                    ).fetchall()
+                    docs = [serialize_doc_light(r, ws_root=ws_root) for r in rows]
+                    self._send_json({
+                        "documents": docs,
+                        "total": total_filtered,
+                        "total_all": total_all,
+                        "category_counts": category_counts,
+                    })
             return
 
         if path == "/api/recurring":
@@ -6936,6 +7123,8 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                         dp_idx = body.get("delete_progress")
                         if isinstance(dp_idx, int) and 0 <= dp_idx < len(progress_list):
                             progress_list.pop(dp_idx)
+                    elif body.get("clear_progress"):
+                        progress_list = []
                     elif body.get("progress_logs") is not None:
                         progress_list = body["progress_logs"]
 
