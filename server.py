@@ -48,6 +48,7 @@ from datetime import datetime, date, timedelta
 from http import cookies
 
 import workbench_progress
+import task_batch_undo
 from gw_downloads import RangeNotSatisfiable, ZipNames, byte_range
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -1054,6 +1055,7 @@ def init_db() -> None:
                 )
             """)
 
+            task_batch_undo.init(conn)
             _init_workbench_state(conn)
             _init_fts(conn)
             conn.commit()
@@ -2453,6 +2455,7 @@ def _move_task_folder_to_category(
     new_title: Optional[str] = None,
     new_status: Optional[str] = None,
     prefix_archived: bool = False,
+    batch=None, restore_rel: Optional[str] = None,
 ) -> Tuple[str, str]:
     t_row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
     if not t_row:
@@ -2482,12 +2485,21 @@ def _move_task_folder_to_category(
 
         target_cat_dir = ensure_category_dir(ws_root, cat_use, scope="task")
         new_abs = target_cat_dir / _bounded_component(folder_leaf, dest_dir=target_cat_dir)
+        if restore_rel is not None:
+            new_abs = ws_root / restore_rel
+            if not _is_safe_subpath(new_abs, ws_root) or new_abs.parent != old_abs.parent:
+                raise ReadmeConflict("原事项目录已变更，未撤销本批。")
         if old_abs.exists() and old_abs.resolve() != new_abs.resolve():
+            if restore_rel is not None and (new_abs.exists() or new_abs.is_symlink()):
+                raise ReadmeConflict("原事项目录已被占用，未覆盖，未撤销本批。")
             counter = 2
             while new_abs.exists() and new_abs.resolve() != old_abs.resolve():
                 new_abs = target_cat_dir / _bounded_component(folder_leaf, counter=counter, dest_dir=target_cat_dir)
                 counter += 1
-            shutil.move(str(old_abs), str(new_abs))
+            if batch is None:
+                shutil.move(str(old_abs), str(new_abs))
+            else:
+                batch.move(old_abs, new_abs)
             new_rel_folder = str(new_abs.relative_to(ws_root)).replace("\\", "/")
             docs_in_task = conn.execute("SELECT id, rel_path FROM documents WHERE task_id = ?", (task_id,)).fetchall()
             for dr in docs_in_task:
@@ -3290,6 +3302,80 @@ class _IntakeBatch(contextlib.ExitStack):
     def move(self, source, target):
         _move_category_entry(source, target)
         self.callback(_move_category_entry, target, source)
+
+
+def _check_batch_targets(conn, task_ids, expected):
+    """Verify the exact titles and statuses shown by a new client, inside the write transaction."""
+    if expected is None:  # older clients
+        return
+    if not isinstance(expected, list) or len(expected) != len(task_ids):
+        raise IntakeError("请重新核对本次批量操作的范围。")
+    for tid, item in zip(task_ids, expected):
+        row = conn.execute("SELECT title, status FROM tasks WHERE id=?", (tid,)).fetchone()
+        if not row or item != {"id": tid, "title": row["title"], "status": row["status"]}:
+            raise ReadmeConflict("确认的事项已被修改或移除。未处理本批，请刷新并重新核对。")
+
+
+def _archive_task_batch(cfg, body, task_ids):
+    """Only revert the affected statuses. The journal and file changes follow the DB transaction."""
+    undo = body.get("action") == "undo_archive"
+    ws_root = get_workspace_root(cfg)
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with DB_LOCK, db_conn() as conn, _IntakeBatch() as batch:
+        conn.execute("BEGIN IMMEDIATE")
+        if undo:
+            previous, schedules = task_batch_undo.take(conn, str(body.get("undo_token") or ""))
+            if not previous:
+                raise ReadmeConflict("这批归档已撤销、超过 24 小时或其事项/关联日程已变化，不能再撤销。")
+            task_ids = list(previous)
+        snapshots = []
+        tasks = []
+        for tid in task_ids:
+            row = conn.execute("SELECT * FROM tasks WHERE id=?", (tid,)).fetchone()
+            if not row or (undo and row["status"] != "archived"):
+                raise ReadmeConflict("事项已变化，未处理本批。请刷新并重新核对。")
+            if row["folder_rel_path"]:
+                folder = ws_root / row["folder_rel_path"]
+                if not _is_safe_subpath(folder, ws_root) or folder.is_symlink() or not folder.is_dir():
+                    raise ReadmeConflict("事项目录变动，未处理本批。请先同步本地资料。")
+                if undo:
+                    note = folder / _README_SPECS["tasks"][0]
+                    if (not note.is_file() or note.is_symlink() or
+                            _readme_pending(conn, "tasks", row, note, _readme_digest(note))):
+                        raise ReadmeConflict("本地说明有变动，未撤销。请先核对并同步。")
+                else:
+                    row = _before_readme_edit(conn, "tasks", row, {"status": "archived"})
+            if undo or row["status"] != "archived":
+                tasks.append(row)
+        if not undo:
+            _check_batch_targets(conn, task_ids, body.get("expected_tasks"))
+        for row in tasks:
+            tid = row["id"]
+            if not undo:
+                snapshots.extend(task_batch_undo.capture(conn, row))
+            status = previous[tid]["status"] if undo else "archived"
+            completed_at = previous[tid]["completed_at"] if undo else now
+            _, rel = _move_task_folder_to_category(
+                conn, ws_root, tid, row["category"], new_status=status,
+                prefix_archived=bool(cfg.get("prefix_archived_folder")), batch=batch,
+                restore_rel=previous[tid]["folder_rel_path"] if undo else None,
+            )
+            conn.execute("UPDATE tasks SET status=?, completed_at=?, folder_rel_path=?, updated_at=? WHERE id=?",
+                         (status, completed_at, rel, now, tid))
+            if not undo:
+                sync_schedules_on_task_status_change(conn, tid, row["status"], status)
+            if write_task_readme_file(conn, tid, batch) is False:
+                raise ReadmeConflict("本地说明有变动，未处理本批。请先核对并同步。")
+        if undo:
+            for ident, (status, flag) in schedules.items():
+                result = conn.execute("UPDATE schedules SET status=?, auto_completed_by_task=?, updated_at=? "
+                                      "WHERE id=? AND status='done' AND auto_completed_by_task=1 AND is_deleted=0",
+                                      (status, flag, now, ident))
+                if result.rowcount != 1:
+                    raise ReadmeConflict("关联日程已变化，未撤销本批。请刷新并重新核对。")
+        receipt = task_batch_undo.record(conn, snapshots)
+        batch.commit(conn)
+    return {"ok": True, "updated_count": len(tasks), "skipped_count": len(task_ids) - len(tasks), **receipt}
 
 
 class IntakeError(ValueError):
@@ -6988,10 +7074,22 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/tasks/batch":
-            task_ids = [int(x) for x in (body.get("task_ids") or body.get("ids") or []) if str(x).isdigit()]
             action = str(body.get("action") or "").strip()
-            if not task_ids:
+            raw_ids = body.get("task_ids") or body.get("ids") or []
+            if not isinstance(raw_ids, list) or any(not str(x).isascii() or not str(x).isdigit() or
+                                                    len(str(x)) > 18 for x in raw_ids):
+                self._send_json({"error": "请重新选择事项"}, status=400)
+                return
+            task_ids = list(dict.fromkeys(int(x) for x in raw_ids))
+            if not task_ids and action != "undo_archive":
                 self._send_json({"error": "请选择至少一条待办事项"}, status=400)
+                return
+            if action in ("archive", "undo_archive"):
+                try:
+                    result = _archive_task_batch(cfg, body, task_ids)
+                except IntakeWriteError as exc:
+                    raise ReadmeConflict("批量操作未完成，请核对本地目录和写入权限后再试。") from exc
+                self._send_json(result)
                 return
             if action == "collapse_page":
                 if len(task_ids) > _TASK_PAGE_SIZE or not isinstance(body.get("is_collapsed"), bool):
@@ -7014,25 +7112,15 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
             updated = 0
             with DB_LOCK:
                 with db_conn() as conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    _check_batch_targets(conn, task_ids, body.get("expected_tasks"))
                     for tid in task_ids:
                         t = conn.execute("SELECT * FROM tasks WHERE id = ?", (tid,)).fetchone()
                         if not t:
                             continue
-                        if action in ("archive", "reopen", "move_category", "set_priority"):
+                        if action in ("reopen", "move_category", "set_priority"):
                             t = _before_readme_edit(conn, "tasks", t, {})
-                        if action == "archive":
-                            new_cat, new_rel = _move_task_folder_to_category(
-                                conn, ws_root, tid, t["category"], new_status="archived",
-                                prefix_archived=bool(cfg.get("prefix_archived_folder")),
-                            )
-                            conn.execute(
-                                "UPDATE tasks SET status='archived', completed_at=?, folder_rel_path=?, updated_at=? WHERE id=?",
-                                (now_str, new_rel, now_str, tid),
-                            )
-                            sync_schedules_on_task_status_change(conn, tid, t["status"], "archived")
-                            write_task_readme_file(conn, tid)
-                            updated += 1
-                        elif action == "reopen":
+                        if action == "reopen":
                             new_cat, new_rel = _move_task_folder_to_category(
                                 conn, ws_root, tid, t["category"], new_status="in_progress",
                                 prefix_archived=bool(cfg.get("prefix_archived_folder")),
