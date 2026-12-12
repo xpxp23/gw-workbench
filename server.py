@@ -5189,6 +5189,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                 matched_schedules = list_schedules(
                     _sconn,
                     query=q,
+                    title_only=(scope == "title"),
                     include_private=can_edit,
                     limit=min(limit_val, 80),
                 )

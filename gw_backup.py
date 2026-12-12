@@ -16,6 +16,7 @@ MANIFEST = "gw-backup-manifest.json"
 DB = "workbench.db"
 CONFIG = "config.json"
 MARKER = ".gw-workspace-id"
+HISTORY = "text-history"
 
 
 def _open_readonly(db):
@@ -178,8 +179,14 @@ def create(base, target):
             tree = _workspace_index(ws, target / "workspace_files")
             if _workspace_index(ws) != tree or _digest(config_path) != config_meta:
                 raise ValueError("应用文件在备份期间改变，请关闭外部编辑器后重试")
+            history = None
+            if (data / HISTORY).exists() or (data / HISTORY).is_symlink():
+                history = _workspace_index(data / HISTORY, dst_data / HISTORY)
+                if _workspace_index(data / HISTORY) != history:
+                    raise ValueError("修订历史在备份期间改变")
             _check_db(dst_data / DB, target / "workspace_files")
-            manifest = {"format": FORMAT, "data": {CONFIG: copied_config, DB: _digest(dst_data / DB)}, "workspace": tree}
+            manifest = {"format": FORMAT, "data": {CONFIG: copied_config, DB: _digest(dst_data / DB)},
+                        "workspace": tree, "text_history": history}
             with os.fdopen(os.open(target / MANIFEST, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as f:
                 json.dump(manifest, f, ensure_ascii=False, sort_keys=True, indent=2)
                 f.write("\n")
@@ -200,8 +207,12 @@ def verify(backup):
             or not isinstance(spec.get("workspace"), dict)):
         raise ValueError("不支持的备份格式")
     data = backup / "data"
-    if data.is_symlink() or not data.is_dir() or {p.name for p in data.iterdir()} != {DB, CONFIG}:
+    history = spec.get("text_history")
+    expected_data = {DB, CONFIG} | ({HISTORY} if history is not None else set())
+    if data.is_symlink() or not data.is_dir() or {p.name for p in data.iterdir()} != expected_data:
         raise ValueError("备份中运行数据目录与清单不一致")
+    if history is not None and not _same_tree(_workspace_index(data / HISTORY), history):
+        raise ValueError("备份中的修订历史与清单不一致")
     if any(not _same_file(_digest(data / name), spec["data"][name]) for name in (DB, CONFIG)):
         raise ValueError("配置或数据库校验不一致")
     if not _same_tree(_workspace_index(backup / "workspace_files"), spec.get("workspace")):
@@ -221,6 +232,12 @@ def restore(backup, destination):
         for name in (DB, CONFIG):
             if not _same_file(_digest(source_data / name, dst_data / name), spec["data"][name]):
                 raise ValueError("备份源在复制过程中改变")
+        history = spec.get("text_history")
+        if history is not None:
+            restored_history = dst_data / HISTORY
+            if not _same_tree(_workspace_index(source_data / HISTORY, restored_history), history):
+                raise ValueError("备份修订历史在复制过程中改变")
+            _restore_timestamps(restored_history, history)
         restored_ws = destination / "workspace_files"
         if not _same_tree(_workspace_index(backup / "workspace_files", restored_ws), spec["workspace"]):
             raise ValueError("备份工作区在复制过程中改变")

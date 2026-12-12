@@ -48,11 +48,15 @@ class BackupRestoreTests(unittest.TestCase):
 
     def test_wal_backup_verifies_and_restores_to_new_directory(self):
         backup = self.root / "备份"
+        old = self.app / "data" / "text-history" / "test-previous-version"
+        old.parent.mkdir()
+        old.write_bytes(b"prior revision")
         self.assertIn("资料.txt", gw_backup.create(self.app, backup)["workspace"]["files"])
         self.assertEqual(self.locks, [self.app / "data"])
         restore = self.root / "还原"
         gw_backup.restore(backup, restore)
         self.assertEqual((restore / "workspace_files" / "资料.txt").read_bytes(), self.source.read_bytes())
+        self.assertEqual((restore / "data" / "text-history" / old.name).read_bytes(), b"prior revision")
         self.assertTrue((restore / "workspace_files" / "空目录").is_dir())
         recovered = restore / "workspace_files" / "资料.txt"
         self.assertLessEqual(abs(recovered.stat().st_mtime_ns - self.source.stat().st_mtime_ns), 1000)
