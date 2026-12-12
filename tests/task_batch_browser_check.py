@@ -91,6 +91,56 @@ def main():
         expect(undo).not_to_be_visible()
         with server.db_conn() as conn:
             assert conn.execute("SELECT COUNT(*) FROM tasks WHERE status='archived'").fetchone()[0] == 0
+        # An unavailable page must not leave the stale page's selection "visible".
+        page.set_viewport_size({"width": 1366, "height": 768})
+        page.reload()
+        expect(boxes).to_have_count(server._TASK_PAGE_SIZE)
+        first = select()
+        page.route("**/api/tasks?view=workbench*", lambda route: route.abort())
+        loc(".task-pager").first.get_by_text("下一页").click()
+        expect(loc('#tasksContainer [role="alert"]')).to_be_visible()
+        expect(scope).to_have_text("可见 0 / 隐藏 1")
+        page.unroute("**/api/tasks?view=workbench*")
+        page.reload()
+        expect(boxes).to_have_count(server._TASK_PAGE_SIZE)
+        first = select()
+        loc("#wbCatFilter").select_option(cats[1])
+        expect(scope).to_have_text("可见 0 / 隐藏 1")
+        second = select()
+        bar = loc("#taskBatchBar")
+        delete = bar.get_by_role("button", name="批量删除")
+        count = len(writes)
+        delete.click()
+        expect(loc("#customDialogCheckbox")).not_to_be_checked()
+        loc("#taskBatchIncludeHidden").check()
+        loc("#customDialogCheckbox").check()
+        loc("#customDialogCancelBtn").click()
+        assert len(writes) == count
+        bar.get_by_role("button", name="置顶", exact=True).click()
+        expect(targets).to_contain_text(second)
+        expect(targets).not_to_contain_text(first)
+        with page.expect_response("**/api/tasks/batch") as result:
+            confirm.click()
+        assert result.value.status == 200 and len(writes[-1]["task_ids"]) == 1
+        expect(loc("#toastBox")).to_contain_text("置顶：完成 1 项")
+        with server.db_conn() as conn:
+            assert [r["title"] for r in conn.execute("SELECT title FROM tasks WHERE is_pinned=1")] == [second]
+        page.reload()
+        expect(boxes).to_have_count(server._TASK_PAGE_SIZE)
+        select()
+
+        def legacy_delete(route):
+            response = route.fetch()
+            result = response.json()
+            result["deleted_count"] = result.pop("updated_count")
+            route.fulfill(response=response, json=result)
+
+        page.route("**/api/tasks/batch", legacy_delete)
+        delete.click()
+        expect(loc("#customDialogCheckbox")).not_to_be_checked()
+        confirm.click()
+        expect(loc("#toastBox")).to_contain_text("删除：完成 1 项")
+        assert not writes[-1]["delete_disk"]
         assert not errors, errors
         browser.close()
         print("PASS: minimal-list selection, hidden scope, cancel, confirmation, archive and exact undo")

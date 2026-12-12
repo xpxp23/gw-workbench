@@ -6611,6 +6611,7 @@
       const pager = taskPagerHtml(list.length, size);
       _visibleTaskIds = [];
       if (page.some(t => t._indexOnly)) {
+        updateTaskBatchBar();
         container.setAttribute('aria-busy', 'true');
         if (!container.children.length) container.innerHTML = '<div role="status">正在读取本页事项…</div>';
         try {
@@ -7496,7 +7497,8 @@
           list.appendChild(item);
         }
         if (!targets.length) list.textContent = '当前页没有勾选项。要处理其他页或已筛掉的事项，请先勾选“包含隐藏项”。';
-        confirm.textContent = `确认${label}（${targets.length} 项）`;
+        const verb = label.startsWith('移至 ') ? '移动' : label;
+        confirm.textContent = `确认${verb}（${targets.length} 项）`;
         confirm.disabled = !targets.length;
       }
       if (hidden) {
@@ -7507,6 +7509,7 @@
         message.appendChild(include);
       }
       message.appendChild(list);
+      message.closest('.modal').scrollTop = 0;
       update(false);
       const result = await dialog;
       confirm.disabled = false;
@@ -7529,7 +7532,9 @@
         const res = await apiFetch('/api/tasks/batch', {method:'POST',
           body: JSON.stringify({ action, ...extra, ...scope })});
         if (!res.ok) throw new Error('服务未确认本次操作，请刷新核对');
-        const message = `${label}：完成 ${res.updated_count} 项` +
+        const changed = res.updated_count != null ? res.updated_count : res.deleted_count;
+        if (!Number.isInteger(changed) || changed < 0) throw new Error('未收到有效处理数量，请刷新核对。');
+        const message = `${label}：完成 ${changed} 项` +
           (res.skipped_count ? `，跳过已办结 ${res.skipped_count} 项` : '');
         clearTaskSelection();
         if (res.undo_token) {
