@@ -49,7 +49,7 @@ from http import cookies
 import workbench_progress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Dict, Any, List, Optional, Set, Tuple
+from typing import Dict, Any, List, NamedTuple, Optional, Set, Tuple
 
 import gw_runtime
 from gw_parser import (
@@ -178,7 +178,7 @@ _SYNC_RUNNING_LOCK = threading.Lock()
 _BG_SYNC_STOP = threading.Event()
 _LAST_SYNC_TIME: float = 0.0
 _LAST_SYNC_STATS: Dict[str, int] = {"skipped": 1}
-_FILE_STAT_SNAPSHOT: Dict[str, Tuple[float, int]] = {}
+_FILE_STAT_SNAPSHOT: Dict[str, Tuple[int, ...]] = {}
 _LOGIN_FAIL_LOCK = threading.Lock()
 _LOGIN_FAIL_MAP: Dict[str, List[float]] = {}
 _LOGIN_FAIL_LAST_CLEANUP: float = 0.0
@@ -1465,14 +1465,14 @@ def _parse_and_reverse_sync_record_readme(conn: sqlite3.Connection, record_id: i
         return False
 
 
-_STATIC_DIR_SNAP_CACHE: Dict[str, Tuple[float, float, Dict[str, Tuple[float, int]]]] = {}
+_STATIC_DIR_SNAP_CACHE: Dict[str, Tuple[float, float, Dict[str, Tuple[int, ...]]]] = {}
 _STATIC_DIR_SNAP_LOCK = threading.Lock()
 _STATIC_DIR_TTL = 120.0
 
 
-def _collect_fast_file_snapshot(ws_root: Path, force: bool = False) -> Dict[str, Tuple[float, int]]:
+def _collect_fast_file_snapshot(ws_root: Path, force: bool = False) -> Dict[str, Tuple[int, ...]]:
     """快速采集工作区所有文件与目录的 (mtime, size) 元组；对 90_ 历史静态目录做 mtime + TTL 剪枝避免 4000+ 文件每 15s 全盘遍历"""
-    snap: Dict[str, Tuple[float, int]] = {}
+    snap: Dict[str, Tuple[int, ...]] = {}
     now_t = time.time()
     try:
         for top_dir in ws_root.iterdir():
@@ -1482,16 +1482,16 @@ def _collect_fast_file_snapshot(ws_root: Path, force: bool = False) -> Dict[str,
                 st_c = top_dir.stat()
             except OSError:
                 continue
-            dir_mtime = round(st_c.st_mtime, 2)
+            dir_mtime = st_c.st_mtime_ns
             snap[str(top_dir)] = (dir_mtime, 0)
             is_static_hist = top_dir.name.startswith("90_")
             if is_static_hist and not force:
                 with _STATIC_DIR_SNAP_LOCK:
-                    cached = _STATIC_DIR_SNAP_CACHE.get(top_dir.name)
+                    cached = _STATIC_DIR_SNAP_CACHE.get(str(top_dir))
                 if cached and cached[0] == dir_mtime and (now_t - cached[1]) < _STATIC_DIR_TTL:
                     snap.update(cached[2])
                     continue
-            dir_snap: Dict[str, Tuple[float, int]] = {}
+            dir_snap: Dict[str, Tuple[int, ...]] = {}
             for f in top_dir.rglob("*"):
                 if f.is_symlink():
                     continue
@@ -1501,39 +1501,63 @@ def _collect_fast_file_snapshot(ws_root: Path, force: bool = False) -> Dict[str,
                     st_f = f.stat()
                 except OSError:
                     continue
-                dir_snap[str(f)] = (round(st_f.st_mtime, 2), st_f.st_size)
+                dir_snap[str(f)] = _stat_key(st_f)
             snap.update(dir_snap)
             if is_static_hist:
                 with _STATIC_DIR_SNAP_LOCK:
-                    _STATIC_DIR_SNAP_CACHE[top_dir.name] = (dir_mtime, now_t, dir_snap)
+                    _STATIC_DIR_SNAP_CACHE[str(top_dir)] = (dir_mtime, now_t, dir_snap)
     except Exception as e:
         logger.warning("Snapshot collection error: %s", e)
     return snap
 
 
 def _bytes_content_sig(raw_bytes: bytes) -> str:
-    """从内存字节流直接计算与 _file_content_sig 一致的内容指纹：`文件大小:前 64KB 的 SHA1`"""
-    if raw_bytes is None:
-        return ""
-    h = hashlib.sha1()
-    h.update(raw_bytes[:65536])
-    return f"{len(raw_bytes)}:{h.hexdigest()}"
+    """完整指纹用于认回具体附件，不能仅凭常见模板的文件头判断。"""
+    return "sha256:" + hashlib.sha256(raw_bytes).hexdigest() if raw_bytes is not None else ""
 
 
 def _file_content_sig(path: Path) -> str:
-    """
-    v3.1.1 文件内容指纹：`文件大小:前 64KB 的 SHA1`。
-    改名/移动不改变内容，据此把同一份文件认回来，保住原来的 doc id、角色、星标与标签。
-    读取失败返回空串（下游退化为按文件名重新判定）。
-    """
+    try:
+        digest = hashlib.sha256()
+        with path.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+        return "sha256:" + digest.hexdigest()
+    except OSError:
+        return ""
+
+
+def _stat_key(st: os.stat_result) -> Tuple[int, int, int, int]:
+    return st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino
+
+
+class _PreparedDoc(NamedTuple):
+    stat_key: Tuple[int, int, int, int]
+    signature: str
+    extracted: Optional[Tuple[str, str]]
+
+
+def _prepare_doc(path: Path, old: Optional[Tuple[float, int, str]], force: bool) -> Optional[_PreparedDoc]:
+    """锁外完成散列与解析。强制同步核对内容，不相信相同大小与时间戳。"""
     try:
         st = path.stat()
-        h = hashlib.sha1()
-        with open(path, "rb") as fp:
-            h.update(fp.read(65536))
-        return f"{st.st_size}:{h.hexdigest()}"
-    except Exception:
-        return ""
+        unchanged = old and old[:2] == (st.st_mtime, st.st_size)
+        legacy = bool(old and not old[2].startswith("sha256:"))
+        if unchanged and not force and not legacy:
+            return _PreparedDoc(_stat_key(st), old[2], None)
+        signature = _file_content_sig(path)
+        if not signature:
+            return None
+        changed = not old or signature != old[2]
+        if legacy and old[1] == st.st_size and old[0] in (st.st_mtime, round(st.st_mtime, 2)):
+            # 首次升级：避免对全部未变的 Office、影像文件重新跑 OCR / 转换。
+            changed = path.suffix.lower() in (".md", ".txt", ".markdown", ".csv", ".json")
+        parsed = extract_document_text(path) if changed else None
+        if _stat_key(path.stat()) != _stat_key(st):
+            return None
+        return _PreparedDoc(_stat_key(st), signature, parsed)
+    except OSError:
+        return None
 
 
 def _resolve_subfolder_doc_role(
@@ -1568,187 +1592,78 @@ def _upsert_synced_doc(
     forced_role: Optional[str] = None,
     auto_tags: Optional[List[str]] = None,
     sub_folder: str = "",
-    pre_parsed: Optional[Dict[str, Tuple[str, str, str]]] = None,
-) -> int:
-    rel_file = str(sub_file.relative_to(ws_root)).replace("\\", "/")
+    pre_parsed: Optional[Dict[str, _PreparedDoc]] = None,
+    move_sources: Optional[Dict[str, str]] = None,
+) -> Optional[int]:
+    rel_file = sub_file.relative_to(ws_root).as_posix()
     seen_rel_paths.add(rel_file)
-    st = sub_file.stat()
-    mtime = round(st.st_mtime, 2)
-    fsize = st.st_size
+    cached = (pre_parsed or {}).get(rel_file)
+    try:
+        st = sub_file.stat()
+    except OSError:
+        st = None
+    if cached is None or st is None or _stat_key(st) != cached.stat_key:
+        # 新文件/并发写入跳过本轮，防止把旧的解析结果记到新版本或在锁内重新提取。
+        stats["deferred"] = stats.get("deferred", 0) + 1
+        return None
+    mtime, fsize = st.st_mtime, st.st_size
+    fname = sub_file.name
     sub_folder = (sub_folder or "").strip()
+    content_sig = cached.signature
+    doc = existing_docs.get(rel_file)
+    if doc is None and move_sources:
+        old_rel = move_sources.get(content_sig)
+        if old_rel and not (ws_root / old_rel).exists():
+            candidate = existing_docs.get(old_rel)
+            if candidate and candidate["content_hash"] == content_sig:
+                doc = candidate
 
-    cached_p = pre_parsed.get(rel_file) if pre_parsed else None
-    if cached_p is not None:
-        content_sig = cached_p[2]
-    else:
-        content_sig = _file_content_sig(sub_file) if task_id is not None else ""
-
-    def _get_extracted() -> Tuple[str, str]:
-        if cached_p is not None and (cached_p[0] or cached_p[1]):
-            return cached_p[0], cached_p[1]
-        return extract_document_text(sub_file)
-
-    if rel_file in existing_docs:
-        doc_rec = existing_docs[rel_file]
-        old_sf = doc_rec.get("sub_folder") or ""
-        sf_changed = old_sf != sub_folder
-        file_changed = abs(float(doc_rec["mtime"] or 0) - mtime) > 0.5 or doc_rec["file_size"] != fsize
-        meta_changed = (
-            doc_rec["category"] != cat_name
-            or (task_id is not None and doc_rec.get("task_id") != task_id)
-            or (archive_id is not None and doc_rec.get("archive_id") != archive_id)
-            or (record_id is not None and doc_rec.get("record_id") != record_id)
-            or (bool(content_sig) and doc_rec.get("content_hash") != content_sig)
-            or sf_changed
-        )
-        if file_changed or meta_changed:
-            new_role = doc_rec.get("doc_role") or "draft"
-            if sub_folder and not doc_rec.get("role_locked"):
-                if not sub_file.name.strip().startswith(("[来文]", "【来文】", "来文_")):
-                    new_role = "draft"
-            if file_changed:
-                extracted, ftype = _get_extracted()
-                conn.execute(
-                    """
-                    UPDATE documents
-                    SET category = ?, task_id = ?, archive_id = ?, record_id = ?,
-                        sub_folder = ?, doc_role = ?,
-                        file_size = ?, mtime = ?, extracted_text = ?, file_type = ?, updated_at = ?
-                        {sig_set}
-                    WHERE id = ?
-                    """.format(sig_set=", content_hash = ?" if content_sig else ""),
-                    (
-                        cat_name,
-                        task_id if task_id is not None else doc_rec.get("task_id"),
-                        archive_id if archive_id is not None else doc_rec.get("archive_id"),
-                        record_id if record_id is not None else doc_rec.get("record_id"),
-                        sub_folder,
-                        new_role,
-                        fsize,
-                        mtime,
-                        extracted,
-                        ftype,
-                        now_str,
-                        *((content_sig,) if content_sig else ()),
-                        doc_rec["id"],
-                    ),
-                )
-            else:
-                conn.execute(
-                    """
-                    UPDATE documents
-                    SET category = ?, task_id = ?, archive_id = ?, record_id = ?,
-                        sub_folder = ?, doc_role = ?, updated_at = ?
-                        {sig_set}
-                    WHERE id = ?
-                    """.format(sig_set=", content_hash = ?" if content_sig else ""),
-                    (
-                        cat_name,
-                        task_id if task_id is not None else doc_rec.get("task_id"),
-                        archive_id if archive_id is not None else doc_rec.get("archive_id"),
-                        record_id if record_id is not None else doc_rec.get("record_id"),
-                        sub_folder,
-                        new_role,
-                        now_str,
-                        *((content_sig,) if content_sig else ()),
-                        doc_rec["id"],
-                    ),
-                )
-            doc_rec["category"] = cat_name
-            doc_rec["task_id"] = task_id if task_id is not None else doc_rec.get("task_id")
-            doc_rec["archive_id"] = archive_id if archive_id is not None else doc_rec.get("archive_id")
-            doc_rec["record_id"] = record_id if record_id is not None else doc_rec.get("record_id")
-            doc_rec["sub_folder"] = sub_folder
-            doc_rec["doc_role"] = new_role
-            doc_rec["file_size"] = fsize
-            doc_rec["mtime"] = mtime
-            if content_sig:
-                doc_rec["content_hash"] = content_sig
-            _sync_fts_doc(conn, doc_rec["id"])
-            stats["updated"] += 1
-        return int(doc_rec["id"])
-    else:
-        fname = sub_file.name
-
-        # ---- v3.1.1 改名/移动认回：同一份内容换了个路径，沿用原来的 doc id 与角色 ----
-        adopted = None
-        if content_sig:
-            cands = conn.execute(
-                "SELECT id, rel_path, task_id, archive_id, record_id, filename, doc_role, role_locked, sub_folder, content_hash "
-                "FROM documents WHERE content_hash = ? AND rel_path != ? LIMIT 8",
-                (content_sig, rel_file),
-            ).fetchall()
-            # 只认“原路径已经不在磁盘上”的行，避免把仍在用的同名同内容文件误吞
-            cands = [dict(c) for c in cands if not (ws_root / c["rel_path"]).exists()]
-            if len(cands) > 1:
-                same_task = [c for c in cands if c["task_id"] == task_id]
-                if len(same_task) == 1:
-                    cands = same_task
-            if len(cands) > 1:
-                locked = [c for c in cands if c.get("role_locked")]
-                if len(locked) == 1:
-                    cands = locked
-            if len(cands) == 1:
-                adopted = cands[0]
-
-        # 指纹算不出来（加密件/超大件/读失败）时的兜底：同事项 + 同大小 + 同 mtime 视作改名
-        if adopted is None and task_id is not None:
-            cands2 = [
-                r for r in existing_docs.values()
-                if r.get("task_id") == task_id
-                and r.get("file_size") == fsize
-                and abs(float(r.get("mtime") or 0) - mtime) <= 0.5
-                and r["rel_path"] != rel_file
-                and not (ws_root / r["rel_path"]).exists()
-            ]
-            if len(cands2) == 1:
-                adopted = cands2[0]
-
-        if adopted is not None:
-            extracted, ftype = _get_extracted()
-            old_rel = adopted["rel_path"]
-            eff_task_id = task_id if task_id is not None else adopted.get("task_id")
-            eff_archive_id = archive_id if archive_id is not None else adopted.get("archive_id")
-            eff_record_id = record_id if record_id is not None else adopted.get("record_id")
-            eff_role = adopted.get("doc_role") or "draft"
-            if sub_folder and not adopted.get("role_locked"):
-                if not fname.strip().startswith(("[来文]", "【来文】", "来文_")):
-                    eff_role = "draft"
-            eff_hash = content_sig or adopted.get("content_hash") or ""
+    if doc is not None:
+        old_rel = doc["rel_path"]
+        moved = old_rel != rel_file
+        old_record = doc.get("record_id")
+        old_owners = (doc.get("task_id"), doc.get("archive_id"), old_record)
+        new_owners = (task_id, archive_id, record_id)
+        role = doc.get("doc_role") or "draft"
+        if forced_role:
+            role = forced_role
+        elif role in ("archive", "record"):
+            preview = cached.extracted[0][:300] if cached.extracted else ""
+            role = _resolve_subfolder_doc_role(fname, preview, task_id, cat_name, sub_folder)
+        elif sub_folder and not doc.get("role_locked") and not fname.strip().startswith(("[来文]", "【来文】", "来文_")):
+            role = "draft"
+        meaningful = (moved or cached.extracted is not None or old_owners != new_owners
+                      or doc.get("category") != cat_name or doc.get("doc_role") != role
+                      or (doc.get("sub_folder") or "") != sub_folder)
+        if meaningful:
+            text, ftype = cached.extracted or (None, None)
             conn.execute(
-                """
-                UPDATE documents
-                SET filename = ?, rel_path = ?, category = ?, task_id = ?, archive_id = ?, record_id = ?,
-                    sub_folder = ?, doc_role = ?, content_hash = ?,
-                    file_size = ?, mtime = ?, extracted_text = ?, file_type = ?, updated_at = ?
-                WHERE id = ?
-                """,
-                (
-                    fname, rel_file, cat_name, eff_task_id, eff_archive_id, eff_record_id,
-                    sub_folder, eff_role, eff_hash,
-                    fsize, mtime, extracted, ftype, now_str, adopted["id"],
-                ),
+                """UPDATE documents SET filename=?, rel_path=?, category=?, task_id=?, archive_id=?, record_id=?,
+                   sub_folder=?, doc_role=?, content_hash=?, file_size=?, mtime=?,
+                   extracted_text=COALESCE(?,extracted_text), file_type=COALESCE(?,file_type), updated_at=?
+                   WHERE id=?""",
+                (fname, rel_file, cat_name, *new_owners, sub_folder, role, content_sig,
+                 fsize, mtime, text, ftype, now_str, doc["id"]),
             )
-            _sync_fts_doc(conn, adopted["id"])
-            existing_docs.pop(old_rel, None)
-            existing_docs[rel_file] = {
-                "id": adopted["id"],
-                "rel_path": rel_file,
-                "mtime": mtime,
-                "file_size": fsize,
-                "category": cat_name,
-                "task_id": eff_task_id,
-                "archive_id": eff_archive_id,
-                "record_id": eff_record_id,
-                "sub_folder": sub_folder,
-                "doc_role": eff_role,
-                "role_locked": adopted.get("role_locked", 0),
-                "content_hash": eff_hash,
-            }
-            stats["renamed"] = stats.get("renamed", 0) + 1
-            return int(adopted["id"])
-
-        extracted, ftype = _get_extracted()
+            if old_record and old_record != record_id:
+                _reselect_record_primary_doc(conn, old_record, doc["id"])
+            _sync_fts_doc(conn, doc["id"])
+            stats["renamed" if moved else "updated"] += 1
+        elif doc.get("content_hash") != content_sig or doc["mtime"] != mtime:
+            # 仅升级指纹或文件被 touch，不重写全文索引或用户的更新日期。
+            conn.execute("UPDATE documents SET content_hash=?, mtime=? WHERE id=?", (content_sig, mtime, doc["id"]))
+        if moved:
+            existing_docs.pop(old_rel)
+        doc.update(filename=fname, rel_path=rel_file, category=cat_name, task_id=task_id,
+                   archive_id=archive_id, record_id=record_id, sub_folder=sub_folder,
+                   doc_role=role, content_hash=content_sig, file_size=fsize, mtime=mtime)
+        existing_docs[rel_file] = doc
+        return int(doc["id"])
+    else:
+        if cached.extracted is None:
+            stats["deferred"] = stats.get("deferred", 0) + 1
+            return None
+        extracted, ftype = cached.extracted
         role = _resolve_subfolder_doc_role(fname, extracted[:300], task_id, cat_name, sub_folder, forced_role=forced_role)
         tags_list = auto_tags or []
         cur = conn.execute(
@@ -1874,11 +1789,11 @@ def sync_filesystem(force: bool = False) -> Dict[str, int]:
         with DB_LOCK:
             with db_conn() as conn:
                 snap_docs = {
-                    r["rel_path"]: (float(r["mtime"] or 0.0), int(r["file_size"] or 0), r["content_hash"] or "", r["task_id"])
-                    for r in conn.execute("SELECT rel_path, mtime, file_size, content_hash, task_id FROM documents").fetchall()
+                    r["rel_path"]: (float(r["mtime"] or 0.0), int(r["file_size"] or 0), r["content_hash"] or "")
+                    for r in conn.execute("SELECT rel_path, mtime, file_size, content_hash FROM documents")
                 }
 
-        pre_parsed: Dict[str, Tuple[str, str, str]] = {}
+        pre_parsed: Dict[str, _PreparedDoc] = {}
         try:
             for top_dir in sorted(ws_root.iterdir()):
                 if top_dir.is_symlink() or not top_dir.is_dir() or top_dir.name.startswith("."):
@@ -1894,24 +1809,35 @@ def sync_filesystem(force: bool = False) -> Dict[str, int]:
                         continue
                     if f.name.startswith(".") or f.name.startswith("~$") or f.name in README_NAMES:
                         continue
-                    try:
-                        rel_f = str(f.relative_to(ws_root)).replace("\\", "/")
-                        st_f = f.stat()
-                    except OSError:
-                        continue
-                    f_mtime = round(st_f.st_mtime, 2)
-                    f_size = st_f.st_size
-                    old_meta = snap_docs.get(rel_f)
-                    is_in_task_tree = top_dir.name not in RESERVED_TOP_DIRS
-                    if old_meta is None or abs(old_meta[0] - f_mtime) > 0.5 or old_meta[1] != f_size:
-                        ext_txt, ftype = extract_document_text(f)
-                        csig = _file_content_sig(f) if is_in_task_tree else ""
-                        pre_parsed[rel_f] = (ext_txt, ftype, csig)
-                    elif is_in_task_tree and old_meta[3] and not old_meta[2]:
-                        csig = _file_content_sig(f)
-                        pre_parsed[rel_f] = ("", "", csig)
+                    rel_f = f.relative_to(ws_root).as_posix()
+                    changed_stat = _FILE_STAT_SNAPSHOT.get(str(f)) != current_snap.get(str(f))
+                    prepared = _prepare_doc(f, snap_docs.get(rel_f), force or changed_stat)
+                    if prepared is not None:
+                        pre_parsed[rel_f] = prepared
+                    else:
+                        stats["deferred"] = stats.get("deferred", 0) + 1
         except Exception as e:
-            logger.warning("Pre-parse scan error: %s", e)
+            # 未完成预扫描，不能对未探测到的条目执行反向删除。
+            logger.warning("未完成资料扫描，等待下次重试：%s", e)
+            stats["skipped"] = 1
+            return stats
+
+        # 双侧均唯一且旧位置消失，才认定是同一个附件；集中建表避免同内容文件逐个查库。
+        move_sources: Dict[str, str] = {}
+        repeated = set()
+        for rel, (_, _, signature) in snap_docs.items():
+            if signature and rel not in pre_parsed and not (ws_root / rel).exists():
+                if signature in move_sources:
+                    repeated.add(signature)
+                move_sources[signature] = rel
+        seen_new = set()
+        for rel, doc in pre_parsed.items():
+            if rel not in snap_docs and doc.signature in move_sources:
+                if doc.signature in seen_new:
+                    repeated.add(doc.signature)
+                seen_new.add(doc.signature)
+        for signature in repeated:
+            move_sources.pop(signature, None)
 
         # Phase 2: 持有 DB_LOCK 高速落盘所有变更
         with DB_LOCK:
@@ -1925,14 +1851,7 @@ def sync_filesystem(force: bool = False) -> Dict[str, int]:
                 }
                 seen_rel_paths = set()
 
-                # 回填待办目录既有文件的内容指纹（优先复用锁外预计算结果）
-                _missing = [r for r in existing_docs.values() if r.get("task_id") and not r.get("content_hash")]
-                for _r in _missing:
-                    _rp = _r["rel_path"]
-                    _sig = pre_parsed[_rp][2] if (_rp in pre_parsed and pre_parsed[_rp][2]) else _file_content_sig(ws_root / _rp)
-                    if _sig:
-                        conn.execute("UPDATE documents SET content_hash = ? WHERE id = ?", (_sig, _r["id"]))
-                        _r["content_hash"] = _sig
+                previous_tasks = {d["id"]: d["task_id"] for d in existing_docs.values() if d["task_id"]}
 
                 # ---------- A. 同步【工作台待办】与【公文与材料库】分类目录 ----------
                 tasks = {r["id"]: dict(r) for r in conn.execute("SELECT * FROM tasks").fetchall()}
@@ -1973,6 +1892,7 @@ def sync_filesystem(force: bool = False) -> Dict[str, int]:
                                                 "UPDATE documents SET rel_path = ?, category = ?, updated_at = ? WHERE id = ?",
                                                 (new_rp, cat_name, now_str, md["id"]),
                                             )
+                                            _sync_fts_doc(conn, md["id"])
                                             if old_rp in existing_docs:
                                                 rec_m = existing_docs.pop(old_rp)
                                                 rec_m["rel_path"] = new_rp
@@ -2035,7 +1955,7 @@ def sync_filesystem(force: bool = False) -> Dict[str, int]:
                                     task_id=task_obj["id"] if task_obj else None,
                                     auto_tags=auto_tags,
                                     sub_folder=sf_name,
-                                    pre_parsed=pre_parsed,
+                                    pre_parsed=pre_parsed, move_sources=move_sources,
                                 )
                                 if task_obj and (stats["added"] + stats["updated"] + stats["renamed"]) > prev_changes:
                                     dirty_task_readme_ids.add(int(task_obj["id"]))
@@ -2045,7 +1965,7 @@ def sync_filesystem(force: bool = False) -> Dict[str, int]:
                             _upsert_synced_doc(
                                 conn, entry, ws_root, existing_docs, seen_rel_paths,
                                 cat_name=cat_name, now_str=now_str, stats=stats,
-                                pre_parsed=pre_parsed,
+                                pre_parsed=pre_parsed, move_sources=move_sources,
                             )
 
                 # ---------- B. 同步【📦 资料存档 (archives)】目录 ----------
@@ -2086,6 +2006,7 @@ def sync_filesystem(force: bool = False) -> Dict[str, int]:
                                                         "UPDATE documents SET rel_path = ?, category = ?, updated_at = ? WHERE id = ?",
                                                         (new_rp, acat_name, now_str, md["id"]),
                                                     )
+                                                    _sync_fts_doc(conn, md["id"])
                                                     if old_rp in existing_docs:
                                                         rec_m = existing_docs.pop(old_rp)
                                                         rec_m["rel_path"] = new_rp
@@ -2129,7 +2050,7 @@ def sync_filesystem(force: bool = False) -> Dict[str, int]:
                                         conn, sub_f, ws_root, existing_docs, seen_rel_paths,
                                         cat_name=acat_name, now_str=now_str, stats=stats,
                                         archive_id=aid, forced_role="archive",
-                                        pre_parsed=pre_parsed,
+                                        pre_parsed=pre_parsed, move_sources=move_sources,
                                     )
                                 if not rm_path.exists():
                                     write_archive_readme_file(conn, aid)
@@ -2171,6 +2092,7 @@ def sync_filesystem(force: bool = False) -> Dict[str, int]:
                                                         "UPDATE documents SET rel_path = ?, category = ?, updated_at = ? WHERE id = ?",
                                                         (new_rp, rcat_name, now_str, md["id"]),
                                                     )
+                                                    _sync_fts_doc(conn, md["id"])
                                                     if old_rp in existing_docs:
                                                         rec_m = existing_docs.pop(old_rp)
                                                         rec_m["rel_path"] = new_rp
@@ -2203,7 +2125,7 @@ def sync_filesystem(force: bool = False) -> Dict[str, int]:
                                         conn, sub_f, ws_root, existing_docs, seen_rel_paths,
                                         cat_name=rcat_name, now_str=now_str, stats=stats,
                                         record_id=rid, forced_role="record",
-                                        pre_parsed=pre_parsed,
+                                        pre_parsed=pre_parsed, move_sources=move_sources,
                                     )
                                     if first_doc_id is None:
                                         first_doc_id = did
@@ -2225,8 +2147,8 @@ def sync_filesystem(force: bool = False) -> Dict[str, int]:
                     for t_o in list(tasks.values())[:20]
                     if t_o.get("folder_rel_path")
                 )
-                if unresolved or (_total_known >= 5 and not _disk_has_any):
-                    logger.error("sync_filesystem: 存在未确定归属的目录或磁盘为空，已暂停清理。")
+                if unresolved or stats.get("deferred") or (_total_known >= 5 and not _disk_has_any):
+                    logger.warning("sync_filesystem: 扫描未完成、存在重复目录或磁盘为空，已暂停清理。")
                     conn.commit()
                     return stats
 
@@ -2235,6 +2157,10 @@ def sync_filesystem(force: bool = False) -> Dict[str, int]:
                         abs_p = ws_root / rel_p
                         if not abs_p.exists():
                             conn.execute("DELETE FROM documents WHERE id = ?", (doc_rec["id"],))
+                            if doc_rec["record_id"]:
+                                _reselect_record_primary_doc(conn, doc_rec["record_id"], doc_rec["id"])
+                            if doc_rec["task_id"]:
+                                dirty_task_readme_ids.add(doc_rec["task_id"])
                             _delete_fts_doc(conn, doc_rec["id"])
                             stats["removed"] += 1
 
@@ -2262,6 +2188,10 @@ def sync_filesystem(force: bool = False) -> Dict[str, int]:
                         conn.execute("DELETE FROM important_records WHERE id = ?", (rid,))
                         stats["removed"] += 1
 
+                for doc in existing_docs.values():
+                    previous = previous_tasks.get(doc["id"])
+                    if previous and previous != doc.get("task_id"):
+                        dirty_task_readme_ids.add(previous)
                 for _dirty_tid in sorted(dirty_task_readme_ids):
                     if (tasks.get(_dirty_tid) or {}).get("folder_rel_path") and (ws_root / tasks[_dirty_tid]["folder_rel_path"]).exists():
                         try:
@@ -2270,7 +2200,8 @@ def sync_filesystem(force: bool = False) -> Dict[str, int]:
                             logger.warning("刷新任务 %s 说明文档失败: %s", _dirty_tid, _rm_err)
                 conn.commit()
 
-        new_snap = _collect_fast_file_snapshot(ws_root)
+        # 本轮扫描期间发生的变化不能被最后一次快照吞掉，下一轮再核对。
+        new_snap = {} if stats.get("deferred") else current_snap
         with _SYNC_STATE_LOCK:
             _LAST_SYNC_TIME = time.time()
             _FILE_STAT_SNAPSHOT = new_snap

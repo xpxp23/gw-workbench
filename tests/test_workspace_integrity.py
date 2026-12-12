@@ -44,7 +44,7 @@ class WorkspaceTest(unittest.TestCase):
             app, BASE_DIR=self.base, DATA_DIR=data, DB_PATH=data / "workbench.db",
             CONFIG_PATH=data / "config.json", _CONFIG_CACHE=(0.0, None),
             _FILE_STAT_SNAPSHOT={}, _LAST_SYNC_TIME=0.0, _LAST_SYNC_STATS={},
-            _STATIC_DIR_SNAP_CACHE={}, get_lan_ip=lambda: "127.0.0.1"
+            _STATIC_DIR_SNAP_CACHE={}, _WORKSPACE_BINDING=None, get_lan_ip=lambda: "127.0.0.1"
         )
         patch.start()
         self.addCleanup(patch.stop)
@@ -202,6 +202,9 @@ class WorkspaceTest(unittest.TestCase):
     def test_old_database_upgrade_binds_once_without_replacing_files(self):
         t = self.new_task()
         folder = self.ws / t["folder_rel_path"]
+        original = folder / "旧库文档.md"
+        original.write_bytes(b"before upgrade")
+        self.sync()
         with app.db_conn() as conn:
             conn.execute("DROP TABLE workspace_identity")
             conn.commit()
@@ -216,3 +219,111 @@ class WorkspaceTest(unittest.TestCase):
         app.init_db()
         self.assertEqual(marker, (self.ws / app.WORKSPACE_MARKER).read_bytes())
         self.assertTrue(app.workspace_is_available())
+        self.sync()
+        self.assertEqual(original.read_bytes(), b"before upgrade")
+        self.assertEqual(self.query("SELECT extracted_text FROM documents"), [{"extracted_text": "before upgrade"}])
+
+    def test_equal_length_changes_refresh_preview_and_search(self):
+        f = self.ws / app.DEFAULT_TASK_CATEGORY / "速记.md"
+        f.write_bytes(b"ALFA")
+        self.sync()
+        did = self.query("SELECT id FROM documents")[0]["id"]
+        for shift, text in [(200000000, b"BETA"), (0, b"ZETA")]:
+            before = f.stat()
+            f.write_bytes(text)
+            os.utime(f, ns=(before.st_atime_ns, before.st_mtime_ns + shift))
+            self.sync()
+            preview = self.request("GET", "/api/docs/%d/preview" % did)["document"]
+            self.assertEqual(preview["extracted_text"], text.decode())
+            if self.query("SELECT name FROM sqlite_master WHERE name='documents_fts'"):
+                indexed = self.query("SELECT extracted_text FROM documents_fts WHERE doc_id=?", did)
+                self.assertIn(text.decode(), indexed[0]["extracted_text"])
+                self.assertNotIn("ALFA", indexed[0]["extracted_text"])
+
+    def test_move_retains_document_but_not_old_parent(self):
+        t = self.new_task()
+        a = app.create_archive_record({"title": "归档测试", "notes_md": "纪要"})
+        r = app.upsert_important_record({"title": "记录测试", "content_md": "正文"})
+        start = self.ws / t["folder_rel_path"]
+        f = start / "附件.md"
+        f.write_bytes(b"data")
+        self.sync()
+        did = self.query("SELECT id FROM documents")[0]["id"]
+        self.request("PUT", "/api/docs/%d" % did, {"is_starred": True, "tags": ["应保留"]})
+        for folder, ids in [
+                (self.ws / app.DEFAULT_LIBRARY_CATEGORY, (None, None, None)),
+                (self.ws / a["folder_rel_path"], (None, a["id"], None)),
+                (self.ws / r["folder_rel_path"], (None, None, r["id"])),
+                (start, (t["id"], None, None))]:
+            f = f.rename(folder / f.name)
+            self.assertEqual(self.sync()["renamed"], 1)
+            row = self.query("SELECT * FROM documents")[0]
+            self.assertEqual((row["task_id"], row["archive_id"], row["record_id"]), ids)
+            self.assertEqual(row["id"], did)
+            self.assertEqual(row["is_starred"], 1)
+            self.assertEqual(json.loads(row["tags_json"]), ["应保留"])
+            self.assertEqual(row["rel_path"], f.relative_to(self.ws).as_posix())
+            self.assertEqual(self.query("SELECT primary_doc_id FROM important_records")[0]["primary_doc_id"],
+                             did if ids[2] else None)
+            self.assertEqual("附件.md" in (start / "00_事项要求与进展.md").read_text(encoding="utf8"),
+                             ids[0] is not None)
+
+    def test_different_tail_or_ambiguous_content_never_inherits_metadata(self):
+        t = self.new_task()
+        folder = self.ws / t["folder_rel_path"]
+        old = folder / "旧稿.txt"
+        prefix = b"template " * 8192
+        old.write_bytes(prefix + b"ALFA")
+        self.sync()
+        did = self.query("SELECT id FROM documents")[0]["id"]
+        self.request("PUT", "/api/docs/%d" % did, {"is_starred": True, "tags": ["不应转移"]})
+        st = old.stat()
+        old.rename(self.base / "移出.txt")
+        other = folder / "无关资料.txt"
+        other.write_bytes(prefix + b"BETA")
+        os.utime(other, ns=(st.st_atime_ns, st.st_mtime_ns + 200000000))
+        self.assertEqual(self.sync()["renamed"], 0)
+        row = self.query("SELECT id,tags_json,is_starred FROM documents")[0]
+        self.assertNotEqual(row["id"], did)
+        self.assertNotIn("不应转移", row["tags_json"])
+        self.assertFalse(row["is_starred"])
+        other.rename(folder / "新位置一.txt")
+        shutil.copy2(folder / "新位置一.txt", folder / "新位置二.txt")
+        self.assertEqual(self.sync()["renamed"], 0)
+
+    def test_digest_and_parse_do_not_hold_writer_lock(self):
+        f = self.ws / app.DEFAULT_TASK_CATEGORY / "锁外.md"
+        f.write_bytes(b"ALFA")
+        calls = []
+        def check(fn):
+            def checked(path):
+                def probe():
+                    acquired = app.DB_LOCK.acquire(timeout=0.5)
+                    calls.append((fn.__name__, acquired))
+                    if acquired:
+                        app.DB_LOCK.release()
+                thread = threading.Thread(target=probe)
+                thread.start()
+                thread.join()
+                return fn(path)
+            return checked
+
+        with mock.patch.object(app, "_file_content_sig", check(app._file_content_sig)), \
+             mock.patch.object(app, "extract_document_text", check(app.extract_document_text)):
+            self.sync()
+            self.sync()
+        self.assertGreaterEqual(len(calls), 3)
+        self.assertTrue(all(acquired for _, acquired in calls), calls)
+
+    def test_scan_changed_while_parsing_retries_instead_of_caching_stale_text(self):
+        f = self.ws / app.DEFAULT_TASK_CATEGORY / "在途修改.txt"
+        f.write_bytes(b"ALFA")
+        extract = app.extract_document_text
+        def during_parse(path):
+            result = extract(path)
+            path.write_bytes(b"new text")
+            return result
+        with mock.patch.object(app, "extract_document_text", during_parse):
+            self.assertGreater(self.sync()["deferred"], 0)
+        self.sync()
+        self.assertEqual(self.query("SELECT extracted_text FROM documents"), [{"extracted_text": "new text"}])
