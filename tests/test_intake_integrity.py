@@ -125,3 +125,78 @@ class IntakeTests(unittest.TestCase):
             self.assertFalse(result["ok"])
             self.assertIn("缺失.txt", result["error"])
             call.assert_not_called()
+
+    def test_later_task_file_conflict_rolls_back_first_file_and_index(self):
+        task = self.post("tasks", {"title": "案例", "auto_ai": False})["task"]
+        path = self.ws / task["folder_rel_path"]
+        old = path / "已有.txt"
+        old.write_bytes(b"keep")
+        receipt = path / "00_事项要求与进展.md"
+        original = receipt.read_bytes()
+        route = f"tasks/{task['id']}/files"
+        batch = [self.file("一.txt"), dict(self.file("二.txt"), sub_folder="已有.txt")]
+        self.post(route, {"files": batch}, 409)
+        self.assertFalse((path / "一.txt").exists())
+        self.assertEqual(self.rows(), [])
+        self.assertEqual(receipt.read_bytes(), original)
+        self.assertEqual(old.read_bytes(), b"keep")
+        batch[1]["sub_folder"] = "新目录"
+        self.post(route, {"files": batch})
+        self.assertEqual(len(self.rows()), 2)
+
+    def test_index_failure_preserves_existing_file_even_on_retry(self):
+        before = self.post("docs/upload", {"files": [self.file("原稿.txt")]})["documents"][0]
+        old = self.ws / before["rel_path"]
+        old_ns = old.stat().st_mtime_ns
+        import sqlite3
+        files = [self.file("原稿.txt"), self.file("原稿.txt", b"changed")]
+        with patch.object(app, "_sync_fts_doc", side_effect=[None, sqlite3.OperationalError("fixture")]):
+            self.post("docs/upload", {"files": files}, 409)
+        self.assertEqual(old.read_bytes(), b"sample")
+        self.assertEqual(old.stat().st_mtime_ns, old_ns)
+        self.assertFalse((old.parent / "原稿_2.txt").exists())
+        self.post("sync", {})
+        self.assertEqual([r["id"] for r in self.rows()], [before["id"]])
+        self.post("docs/upload", {"files": files})
+        self.assertEqual(len(self.rows()), 2)
+
+    def test_failed_creation_does_not_leave_empty_bundle_or_ghost_after_sync(self):
+        for route, table in [("archives", "archives"), ("records", "important_records"), ("tasks", "tasks")]:
+            with self.subTest(route=route):
+                payload = {"title": "故障样本", "auto_ai": False, "files": [self.file("文稿.txt")]}
+                with patch.object(app, "_remember_readme", side_effect=OSError("fixture")):
+                    self.post(route, payload, 409)
+                self.assertFalse(any(self.ws.rglob("*故障样本*")))
+                self.post("sync", {})
+                self.assertEqual(self.rows(table), [])
+                self.assertEqual(self.rows(), [])
+
+    def test_failed_append_restores_existing_note_and_old_attachment(self):
+        for route, key, note in [("archives", "archive", "00_存档说明与纪要.md"),
+                                 ("records", "record", "00_重要事项内容.md"),
+                                 ("tasks", "task", "00_事项要求与进展.md")]:
+            with self.subTest(route=route):
+                item = self.post(route, {"title": "已有内容", "auto_ai": False,
+                                         "files": [self.file("原附件.txt")]})[key]
+                directory = self.ws / item["folder_rel_path"]
+                old = (directory / note).read_bytes()
+                before = self.rows()
+                with patch.object(app, "_remember_readme", side_effect=OSError("fixture")):
+                    self.post(f"{route}/{item['id']}/files",
+                              {"files": [self.file("新附件.txt")], "notes_append": "并行说明"}, 409)
+                self.assertEqual((directory / note).read_bytes(), old)
+                self.assertEqual((directory / "原附件.txt").read_bytes(), b"sample")
+                self.assertFalse((directory / "新附件.txt").exists())
+                self.assertEqual(self.rows(), before)
+
+    def test_rollback_does_not_unlink_concurrent_local_edit(self):
+        cat = app.DEFAULT_TASK_CATEGORY
+        path = self.ws / cat / "回退.txt"
+        def edit_then_fail(*args):
+            path.write_bytes(b"local edit")
+            raise OSError("fixture")
+        with self.assertLogs(app.logger, level="ERROR"), patch.object(app, "_sync_fts_doc", side_effect=edit_then_fail):
+            res = self.post("docs/upload", {"category": cat, "files": [self.file(path.name)]}, 409)
+        self.assertIn("无法安全回退", res["error"])
+        self.assertEqual(path.read_bytes(), b"local edit")
+        self.assertEqual(self.rows(), [])

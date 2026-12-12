@@ -1190,7 +1190,7 @@ def _before_readme_edit(conn, table, row, body):
     return latest
 
 
-def _write_readme(conn, table, row, path, lines):
+def _write_readme(conn, table, row, path, lines, batch=None):
     data = ("\n".join(lines) + "\n").encode("utf-8")
     digest = hashlib.sha256(data).hexdigest()
     temp_path = None
@@ -1198,14 +1198,21 @@ def _write_readme(conn, table, row, path, lines):
         with tempfile.NamedTemporaryFile(mode="wb", dir=str(path.parent), prefix=".gw-note-", delete=False) as tmp:
             temp_path = Path(tmp.name)
             tmp.write(data)
+        previous = None
         if path.exists():
-            current = _readme_digest(path)
+            if batch is not None:
+                previous = path.read_bytes()
+                current = hashlib.sha256(previous).hexdigest()
+            else:
+                current = _readme_digest(path)
             if _readme_pending(conn, table, row, path, current):
                 # 关联附件变化无需替换尚未导入的本地说明，下一次同步优先读原件。
                 logger.warning("本地说明有未同步的变更，已保留原件：%s", path)
                 return False
             shutil.copymode(path, temp_path)
         os.replace(str(temp_path), str(path))
+        if batch is not None:
+            batch.track_file(path, previous)
         conn.execute(f"UPDATE {table} SET readme_mtime=? WHERE id=?", (path.stat().st_mtime, row["id"]))
         _remember_readme(conn, table, row["id"], digest)
         return True
@@ -1214,7 +1221,7 @@ def _write_readme(conn, table, row, path, lines):
             temp_path.unlink(missing_ok=True)
 
 
-def write_task_readme_file(conn: sqlite3.Connection, task_id: int) -> Optional[bool]:
+def write_task_readme_file(conn: sqlite3.Connection, task_id: int, batch=None) -> Optional[bool]:
     """在工作事项对应的本地物理文件夹中生成/更新 `00_事项要求与进展.md`"""
     row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
     if not row:
@@ -1304,10 +1311,10 @@ def write_task_readme_file(conn: sqlite3.Connection, task_id: int) -> Optional[b
             "```",
         ])
 
-    return _write_readme(conn, "tasks", row, folder_path / "00_事项要求与进展.md", md_lines)
+    return _write_readme(conn, "tasks", row, folder_path / "00_事项要求与进展.md", md_lines, batch)
 
 
-def write_archive_readme_file(conn: sqlite3.Connection, archive_id: int) -> Optional[bool]:
+def write_archive_readme_file(conn: sqlite3.Connection, archive_id: int, batch=None) -> Optional[bool]:
     """在【资料存档】归档包物理文件夹中生成/更新 `00_存档说明与纪要.md`"""
     row = conn.execute("SELECT * FROM archives WHERE id = ?", (archive_id,)).fetchone()
     if not row:
@@ -1347,10 +1354,10 @@ def write_archive_readme_file(conn: sqlite3.Connection, archive_id: int) -> Opti
     else:
         md_lines.append("- （可将录音、现场照片、PPT课件或Word纪要直接放入此文件夹）")
 
-    return _write_readme(conn, "archives", row, folder_path / "00_存档说明与纪要.md", md_lines)
+    return _write_readme(conn, "archives", row, folder_path / "00_存档说明与纪要.md", md_lines, batch)
 
 
-def write_record_readme_file(conn: sqlite3.Connection, record_id: int) -> Optional[bool]:
+def write_record_readme_file(conn: sqlite3.Connection, record_id: int, batch=None) -> Optional[bool]:
     """在【重要事项记录】物理文件夹中生成/更新 `00_重要事项内容.md`"""
     row = conn.execute("SELECT * FROM important_records WHERE id = ?", (record_id,)).fetchone()
     if not row:
@@ -1375,7 +1382,7 @@ def write_record_readme_file(conn: sqlite3.Connection, record_id: int) -> Option
         "## 正文内容",
         (row["content_md"] or "").strip() or "（详见本目录下挂载的 Word / PDF / Excel 原件）",
     ]
-    return _write_readme(conn, "important_records", row, folder_path / "00_重要事项内容.md", md_lines)
+    return _write_readme(conn, "important_records", row, folder_path / "00_重要事项内容.md", md_lines, batch)
 
 
 def _extract_anchor_id(readme_path: Path, tag_name: str = "gw_task_id") -> Optional[int]:
@@ -3188,6 +3195,96 @@ def _context_search(conn: sqlite3.Connection, kws: List[str], category: str, roo
     return tasks, docs, archives, records
 
 
+class IntakeWriteError(RuntimeError):
+    pass
+
+
+class _IntakeBatch(contextlib.ExitStack):
+    """伴随 SQLite 事务回退本批文件，永远不递归删除或覆盖已有附件。"""
+    committed = False
+
+    def __exit__(self, exc_type, exc, tb):
+        try:
+            result = super().__exit__(exc_type, exc, tb)
+        except Exception as cleanup_error:
+            logger.exception("导入回退未完成，已保留发生变化的文件")
+            raise IntakeWriteError("导入未完成，部分文件无法安全回退。请核对本地目录后再同步。") from cleanup_error
+        if not self.committed and isinstance(exc, (OSError, sqlite3.Error)):
+            logger.warning("已撤销本批导入：%s", exc)
+            raise IntakeWriteError("本批导入已撤销。请检查文件及目录是否重名、磁盘空间和写入权限。") from exc
+        return result
+
+    def commit(self, conn):
+        conn.commit()
+        self.committed = True
+        self.pop_all()
+
+    def directory(self, folder, *, new=False):
+        if not new and folder.is_dir() and not folder.is_symlink():
+            return
+        folder.mkdir()
+        self.callback(folder.rmdir)
+
+    def track_file(self, path, previous=None):
+        self.callback(self._restore, path, _stat_key(path.lstat()), previous)
+
+    @staticmethod
+    def _restore(path, signature, previous):
+        if not path.exists():
+            if previous is None:
+                return
+            raise FileNotFoundError(path)
+        if path.is_symlink() or _stat_key(path.lstat()) != signature:
+            raise OSError(f"文件已被其他程序修改：{path}")
+        if previous is None:
+            path.unlink()
+            return
+        # 只还原本批刚替换的说明文件。其他附件从不覆写。
+        with tempfile.NamedTemporaryFile(dir=str(path.parent), prefix=".gw-restore-", delete=False) as tmp:
+            temp = Path(tmp.name)
+            try:
+                tmp.write(previous)
+                tmp.close()
+                shutil.copymode(path, temp)
+                if _stat_key(path.lstat()) != signature:
+                    raise OSError(f"说明文件已变动：{path}")
+                os.replace(str(temp), str(path))
+            finally:
+                temp.unlink(missing_ok=True)
+
+    def create(self, path, data):
+        # 排他创建；遇到并行放入的同名文件则交回用户处理，不覆盖。
+        created = None
+        try:
+            with path.open("xb") as stream:
+                created = os.fstat(stream.fileno())
+                stream.write(data)
+        finally:
+            # 写入或关闭时磁盘已满也必须回收半份文件；不触碰随后被替换的同名文件。
+            if created is not None:
+                if not os.path.samestat(created, path.lstat()):
+                    raise OSError(f"附件被其他程序替换：{path}")
+                self.track_file(path)
+
+    def save(self, directory, name, data):
+        # 同名同内容重试：复用原件，不截断重写，也不把它加入可回退清单。
+        number, digest = 1, None
+        while True:
+            path = _safe_destination(directory, name, number if number > 1 else None)
+            if not path.exists():
+                self.create(path, data)
+                return path
+            if not path.is_symlink() and path.is_file() and path.stat().st_size == len(data):
+                digest = digest or _bytes_content_sig(data)
+                if _file_content_sig(path) == digest:
+                    return path
+            number += 1
+
+    def move(self, source, target):
+        _move_category_entry(source, target)
+        self.callback(_move_category_entry, target, source)
+
+
 class IntakeError(ValueError):
     """附件或请求不完整，不能把损坏的输入当成空表单、空文件继续入库。"""
     def __init__(self, message: str, status: int = 400):
@@ -3345,7 +3442,7 @@ def create_task_record(
         })
 
     # 目录查重创建放入 DB_LOCK 内避免 TOCTOU 竞态
-    with DB_LOCK:
+    with DB_LOCK, _IntakeBatch() as batch:
         cat_dir = ensure_category_dir(ws_root, category, scope="task")
         folder_base_name = sanitize_filename(f"{date_prefix}_{title}")
         task_folder = cat_dir / _bounded_component(folder_base_name, dest_dir=cat_dir)
@@ -3353,7 +3450,7 @@ def create_task_record(
         while task_folder.exists():
             task_folder = cat_dir / _bounded_component(folder_base_name, counter=counter, dest_dir=cat_dir)
             counter += 1
-        task_folder.mkdir(parents=True, exist_ok=_spawn is None)
+        batch.directory(task_folder, new=True)
         if _spawn is not None:
             _spawn[1].callback(_remove_failed_spawn_dir, task_folder)
         folder_rel_path = str(task_folder.relative_to(ws_root)).replace("\\", "/")
@@ -3400,7 +3497,7 @@ def create_task_record(
                     fname = old_doc["filename"]
                     dest_path = resolve_unique_dest_path(task_folder, fname)
                     if old_abs.is_file():
-                        shutil.move(str(old_abs), str(dest_path))
+                        batch.move(old_abs, dest_path)
                         st = dest_path.stat()
                         rel_file = str(dest_path.relative_to(ws_root)).replace("\\", "/")
                         csig = _file_content_sig(dest_path)
@@ -3420,15 +3517,11 @@ def create_task_record(
                 target_dir = task_folder
                 if sf_clean:
                     target_dir = task_folder / sf_clean
-                    target_dir.mkdir(parents=True, exist_ok=True)
+                    batch.directory(target_dir)
                     gk = target_dir / ".gitkeep"
                     if not gk.exists():
-                        try:
-                            gk.write_text("", encoding="utf-8")
-                        except Exception:
-                            pass
-                dest_path = resolve_unique_dest_path(target_dir, fname, raw_bytes)
-                dest_path.write_bytes(raw_bytes)
+                        batch.create(gk, b"")
+                dest_path = batch.save(target_dir, fname, raw_bytes)
                 st = dest_path.stat()
                 if idx_f in pre_extracted_cache:
                     ext_text, ftype = pre_extracted_cache[idx_f]
@@ -3471,7 +3564,7 @@ def create_task_record(
                 )
                 _sync_fts_doc(conn, int(d_cur.lastrowid))
 
-            write_task_readme_file(conn, task_id)
+            write_task_readme_file(conn, task_id, batch)
             row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
             result = serialize_task(conn, row, include_refs=False, ws_root=ws_root)
             auto_sch = None
@@ -3483,7 +3576,9 @@ def create_task_record(
                 except Exception:
                     auto_sch = None
             if _spawn is None:
-                conn.commit()
+                batch.commit(conn)
+            else:
+                batch.pop_all()  # 周期派生由外层事务负责清理。
             if auto_sch:
                 result["auto_schedule"] = auto_sch
     return result
@@ -3547,7 +3642,7 @@ def create_archive_record(payload: Dict[str, Any]) -> Dict[str, Any]:
         ext_text, ftype = _extract_bytes_in_temp(fname, raw_bytes) if raw_bytes else ("", "")
         prepared_files.append((fname, raw_bytes, ext_text, ftype, _bytes_content_sig(raw_bytes)))
 
-    with DB_LOCK:
+    with DB_LOCK, _IntakeBatch() as batch:
         cat_dir = ensure_category_dir(ws_root, category, scope="archive")
         folder_base = sanitize_filename(f"{archive_date}_{title}" if not re.match(r"^\d{4}-\d{2}-\d{2}", title) else title)
         bundle_dir = cat_dir / _bounded_component(folder_base, dest_dir=cat_dir)
@@ -3555,7 +3650,7 @@ def create_archive_record(payload: Dict[str, Any]) -> Dict[str, Any]:
         while bundle_dir.exists():
             bundle_dir = cat_dir / _bounded_component(folder_base, counter=counter, dest_dir=cat_dir)
             counter += 1
-        bundle_dir.mkdir(parents=True, exist_ok=True)
+        batch.directory(bundle_dir, new=True)
         folder_rel_path = str(bundle_dir.relative_to(ws_root)).replace("\\", "/")
 
         with db_conn() as conn:
@@ -3582,8 +3677,7 @@ def create_archive_record(payload: Dict[str, Any]) -> Dict[str, Any]:
             archive_id = int(cur.lastrowid)
 
             for fname, raw_bytes, ext_text, ftype, csig in prepared_files:
-                dest_path = resolve_unique_dest_path(bundle_dir, fname, raw_bytes)
-                dest_path.write_bytes(raw_bytes)
+                dest_path = batch.save(bundle_dir, fname, raw_bytes)
                 st = dest_path.stat()
                 if not ftype:
                     ext_text, ftype = extract_document_text(dest_path)
@@ -3620,8 +3714,8 @@ def create_archive_record(payload: Dict[str, Any]) -> Dict[str, Any]:
                 )
                 _sync_fts_doc(conn, int(d_cur.lastrowid))
 
-            write_archive_readme_file(conn, archive_id)
-            conn.commit()
+            write_archive_readme_file(conn, archive_id, batch)
+            batch.commit(conn)
             row = conn.execute("SELECT * FROM archives WHERE id = ?", (archive_id,)).fetchone()
             res = serialize_archive(conn, row, ws_root=ws_root)
     return res
@@ -3638,14 +3732,14 @@ def append_files_to_archive(archive_id: int, files_list: List[Dict[str, Any]], n
         ext_text, ftype = _extract_bytes_in_temp(fname, raw_bytes) if raw_bytes else ("", "")
         prepared_files.append((fname, raw_bytes, ext_text, ftype, _bytes_content_sig(raw_bytes)))
 
-    with DB_LOCK:
+    with DB_LOCK, _IntakeBatch() as batch:
         with db_conn() as conn:
             a_row = conn.execute("SELECT * FROM archives WHERE id = ?", (archive_id,)).fetchone()
             if not a_row:
                 return None
             a_row = _before_readme_edit(conn, "archives", a_row, {})
             bundle_dir = ws_root / a_row["folder_rel_path"]
-            bundle_dir.mkdir(parents=True, exist_ok=True)
+            batch.directory(bundle_dir)
             tags = json.loads(a_row["tags_json"] or "[]")
 
             if notes_append.strip():
@@ -3654,8 +3748,7 @@ def append_files_to_archive(archive_id: int, files_list: List[Dict[str, Any]], n
                 conn.execute("UPDATE archives SET notes_md = ?, updated_at = ? WHERE id = ?", (new_notes, now_str, archive_id))
 
             for fname, raw_bytes, ext_text, ftype, csig in prepared_files:
-                dest_path = resolve_unique_dest_path(bundle_dir, fname, raw_bytes)
-                dest_path.write_bytes(raw_bytes)
+                dest_path = batch.save(bundle_dir, fname, raw_bytes)
                 st = dest_path.stat()
                 if not ftype:
                     ext_text, ftype = extract_document_text(dest_path)
@@ -3694,8 +3787,8 @@ def append_files_to_archive(archive_id: int, files_list: List[Dict[str, Any]], n
                     _sync_fts_doc(conn, int(r_doc["id"]))
 
             conn.execute("UPDATE archives SET updated_at = ? WHERE id = ?", (now_str, archive_id))
-            write_archive_readme_file(conn, archive_id)
-            conn.commit()
+            write_archive_readme_file(conn, archive_id, batch)
+            batch.commit(conn)
             u_row = conn.execute("SELECT * FROM archives WHERE id = ?", (archive_id,)).fetchone()
             res = serialize_archive(conn, u_row, ws_root=ws_root)
     return res
@@ -3744,7 +3837,7 @@ def upsert_important_record(payload: Dict[str, Any], record_id: Optional[int] = 
         ext_text, ftype = _extract_bytes_in_temp(fname, raw_bytes) if raw_bytes else ("", "")
         prepared_files.append((fname, raw_bytes, ext_text, ftype, _bytes_content_sig(raw_bytes)))
 
-    with DB_LOCK:
+    with DB_LOCK, _IntakeBatch() as batch:
         with db_conn() as conn:
             existing_row = None
             if record_id is not None:
@@ -3778,7 +3871,7 @@ def upsert_important_record(payload: Dict[str, Any], record_id: Optional[int] = 
                     while new_abs.exists() and new_abs.resolve() != old_abs.resolve():
                         new_abs = target_cat_dir / _bounded_component(new_title, counter=counter, dest_dir=target_cat_dir)
                         counter += 1
-                    shutil.move(str(old_abs), str(new_abs))
+                    batch.move(old_abs, new_abs)
                     new_rel = str(new_abs.relative_to(ws_root)).replace("\\", "/")
                     for dr in conn.execute("SELECT id, rel_path FROM documents WHERE record_id = ?", (rid,)).fetchall():
                         if dr["rel_path"].startswith(old_rel + "/"):
@@ -3816,7 +3909,7 @@ def upsert_important_record(payload: Dict[str, Any], record_id: Optional[int] = 
                 while rec_folder.exists():
                     rec_folder = cat_dir / _bounded_component(title, counter=counter, dest_dir=cat_dir)
                     counter += 1
-                rec_folder.mkdir(parents=True, exist_ok=True)
+                batch.directory(rec_folder, new=True)
                 folder_rel_path = str(rec_folder.relative_to(ws_root)).replace("\\", "/")
                 cur = conn.execute(
                     """
@@ -3842,8 +3935,7 @@ def upsert_important_record(payload: Dict[str, Any], record_id: Optional[int] = 
             first_new_doc_id = None
             extracted_texts_for_empty_md = []
             for fname, raw_bytes, ext_text, ftype, csig in prepared_files:
-                dest_path = resolve_unique_dest_path(rec_folder, fname, raw_bytes)
-                dest_path.write_bytes(raw_bytes)
+                dest_path = batch.save(rec_folder, fname, raw_bytes)
                 st = dest_path.stat()
                 if not ftype:
                     ext_text, ftype = extract_document_text(dest_path)
@@ -3900,8 +3992,8 @@ def upsert_important_record(payload: Dict[str, Any], record_id: Optional[int] = 
                     ("\n\n".join(extracted_texts_for_empty_md)[:8000], rid),
                 )
 
-            write_record_readme_file(conn, rid)
-            conn.commit()
+            write_record_readme_file(conn, rid, batch)
+            batch.commit(conn)
             final_row = conn.execute("SELECT * FROM important_records WHERE id = ?", (rid,)).fetchone()
             res = serialize_record(conn, final_row, ws_root=ws_root, include_structured_preview=True)
     return res
@@ -4905,6 +4997,8 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
             ):
                 get_workspace_root()
             handler(path, *args)
+        except IntakeWriteError as e:
+            self._send_json({"error": str(e), "code": "intake_write_failed"}, status=409)
         except IntakeError as e:
             self._send_json({"error": str(e), "code": "intake_error"}, status=e.status)
         except WorkspaceUnavailable as e:
@@ -6696,29 +6790,25 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                 csig = _bytes_content_sig(raw_bytes)
                 prepared.append((fname, raw_bytes, role, item_sf, ext_txt, ftype, csig))
 
-            with DB_LOCK:
+            with DB_LOCK, _IntakeBatch() as batch:
                 with db_conn() as conn:
                     t_row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
                     if not t_row:
                         self._send_json({"error": "事项不存在"}, status=404)
                         return
                     task_folder = ws_root / t_row["folder_rel_path"]
-                    task_folder.mkdir(parents=True, exist_ok=True)
+                    batch.directory(task_folder)
                     for fname, raw_bytes, role, item_sf, ext_txt, ftype, csig in prepared:
                         target_dir = (task_folder / item_sf) if item_sf else task_folder
                         if not _is_safe_subpath(target_dir, task_folder):
                             self._send_json({"error": "非法子文件夹名称"}, status=400)
                             return
-                        target_dir.mkdir(parents=True, exist_ok=True)
+                        batch.directory(target_dir)
                         if item_sf:
                             gk = target_dir / ".gitkeep"
                             if not gk.exists():
-                                try:
-                                    gk.write_text("", encoding="utf-8")
-                                except Exception:
-                                    pass
-                        dest = resolve_unique_dest_path(target_dir, fname, raw_bytes)
-                        dest.write_bytes(raw_bytes)
+                                batch.create(gk, b"")
+                        dest = batch.save(target_dir, fname, raw_bytes)
                         st = dest.stat()
                         if not ftype:
                             ext_txt, ftype = extract_document_text(dest)
@@ -6759,8 +6849,8 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                         r_doc = conn.execute("SELECT id FROM documents WHERE rel_path = ?", (rel_file,)).fetchone()
                         if r_doc:
                             _sync_fts_doc(conn, r_doc["id"])
-                    write_task_readme_file(conn, task_id)
-                    conn.commit()
+                    write_task_readme_file(conn, task_id, batch)
+                    batch.commit(conn)
                     updated_row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
                     res_task = serialize_task(conn, updated_row, include_refs=False, ws_root=ws_root)
             self._send_json({"ok": True, "task": res_task})
@@ -6783,12 +6873,11 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                 prepared.append((fname, raw_bytes, ext_txt, ftype, _bytes_content_sig(raw_bytes)))
 
             added_docs = []
-            with DB_LOCK:
+            with DB_LOCK, _IntakeBatch() as batch:
                 cat_dir = ensure_category_dir(ws_root, category, scope="task")
                 with db_conn() as conn:
                     for fname, raw_bytes, ext_txt, ftype, csig in prepared:
-                        dest = resolve_unique_dest_path(cat_dir, fname, raw_bytes)
-                        dest.write_bytes(raw_bytes)
+                        dest = batch.save(cat_dir, fname, raw_bytes)
                         st = dest.stat()
                         if not ftype:
                             ext_txt, ftype = extract_document_text(dest)
@@ -6828,7 +6917,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                         if row:
                             _sync_fts_doc(conn, row["id"])
                             added_docs.append(serialize_doc_light(row, ws_root=ws_root))
-                    conn.commit()
+                    batch.commit(conn)
             self._send_json({"ok": True, "documents": added_docs})
             return
 
