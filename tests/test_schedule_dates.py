@@ -1,4 +1,5 @@
 """Run with python -m unittest discover -s tests -p 'test_schedule*.py'."""
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from pathlib import Path
 import sqlite3
@@ -204,6 +205,96 @@ class ScheduleTests(TemporaryWorkbench):
             digest = store.build_schedule_digest(c, range_mode="today")
             self.assertEqual(digest["count"], 102)
             self.assertTrue(digest["truncated"])
+
+
+class RecurrenceTests(TemporaryWorkbench):
+    def make_rule(self, **kwargs):
+        payload = {"title_template": "本期汇总-{period}", "freq_type": "weekly",
+                   "freq_value": 1, "deadline_offset_days": 0, **kwargs}
+        status, data = self.api("/api/recurring", payload)
+        self.assertEqual(status, 200)
+        return data["id"]
+
+    def test_zero_offset_carries_from_form_to_preview_and_spawn(self):
+        rid = self.make_rule()
+        key, _, target = server.compute_current_period_key("weekly", 1)
+        _, preview = self.api("/api/bootstrap")
+        rule = preview["recurring_rules"][0]
+        self.assertEqual((rule["deadline_offset_days"], rule["next_deadline"]), (0, target))
+        path = f"/api/recurring/{rid}/spawn"
+        _, first = self.api(path, {})
+        self.assertEqual(first["task"]["deadline"], target)
+        self.assertFalse(first["already_spawned"])
+        self.assertEqual(server.check_and_spawn_all_recurring(), 0)
+        _, second = self.api(path, {})
+        self.assertTrue(second["already_spawned"])
+        self.assertEqual(first["task"]["id"], second["task"]["id"])
+        self.assertIsNone(server.spawn_task_from_recurring_rule(rid))
+        with server.db_conn() as c:
+            self.assertEqual(c.execute("SELECT last_spawned_period FROM recurring_rules").fetchone()[0], key)
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM recurring_spawns").fetchone()[0], 1)
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM tasks").fetchone()[0], 1)
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM schedules").fetchone()[0], 1)
+
+    def test_manual_and_automatic_share_claim_even_after_rule_edit_or_restart(self):
+        rid = self.make_rule()
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            results = list(pool.map(lambda idx: server.spawn_task_from_recurring_rule(
+                rid, force_manual=bool(idx % 2)), range(12)))
+        self.assertEqual(len([r for r in results if r and not r.get("already_spawned")]), 1)
+        self.assertEqual(len({r["id"] for r in results if r}), 1)
+        server.init_db()
+        self.assertEqual(self.api(f"/api/recurring/{rid}", {"freq_type": "monthly"}, method="put")[0], 200)
+        self.assertEqual(server.check_and_spawn_all_recurring(), 1)
+        self.assertEqual(self.api(f"/api/recurring/{rid}", {"freq_type": "weekly"}, method="put")[0], 200)
+        self.assertEqual(server.check_and_spawn_all_recurring(), 0)
+        with server.db_conn() as c:
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM tasks").fetchone()[0], 2)
+
+    def test_failure_after_task_write_rolls_back_folder_task_and_claim(self):
+        rid = self.make_rule()
+        with server.db_conn() as c:
+            c.execute("""CREATE TRIGGER schedule_test_fail BEFORE UPDATE OF last_spawned_period
+                         ON recurring_rules BEGIN SELECT RAISE(ABORT, 'test rollback'); END""")
+            c.commit()
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "test rollback"):
+            server.spawn_task_from_recurring_rule(rid)
+        self.assertFalse(list(self.workspace.rglob("*本期汇总*")))
+        with server.db_conn() as c:
+            for table in ("recurring_spawns", "tasks", "schedules"):
+                self.assertEqual(c.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0], 0)
+            self.assertEqual(c.execute("SELECT last_spawned_period FROM recurring_rules").fetchone()[0], "")
+            c.execute("DROP TRIGGER schedule_test_fail")
+            c.commit()
+        self.assertEqual(server.check_and_spawn_all_recurring(), 1)
+        self.assertEqual(len(list(self.workspace.rglob("00_事项要求与进展.md"))), 1)
+
+    def test_legacy_suffix_and_deleted_task_do_not_resurrect(self):
+        rid = self.make_rule()
+        key, _, _ = server.compute_current_period_key("weekly", 1)
+        with server.db_conn() as c:
+            c.execute("UPDATE recurring_rules SET last_spawned_period = ?", (key + "_12120935",))
+            c.commit()
+        self.assertEqual(server.check_and_spawn_all_recurring(), 0)
+        self.assertTrue(server.spawn_task_from_recurring_rule(rid, force_manual=True)["already_spawned"])
+        another = self.make_rule(freq_type="custom_days", freq_value=7)
+        task = server.spawn_task_from_recurring_rule(another)
+        self.assertEqual(task["deadline"], date.today().isoformat())
+        with server.db_conn() as c:
+            c.execute("DELETE FROM tasks WHERE id = ?", (task["id"],))
+            c.commit()
+        self.assertIsNone(server.spawn_task_from_recurring_rule(another))
+        self.assertIsNone(server.spawn_task_from_recurring_rule(another, force_manual=True)["id"])
+
+    def test_validation_and_signed_offset(self):
+        for invalid in ({"freq_type": "never"}, {"freq_value": 0}, {"freq_type": "weekly", "freq_value": 8},
+                        {"deadline_offset_days": 1.5}, {"deadline_offset_days": "not a number"}):
+            self.assertEqual(self.api("/api/recurring", {"title_template": "台账", **invalid})[0], 400)
+        rid = self.make_rule(deadline_offset_days=2)
+        self.assertEqual(self.api(f"/api/recurring/{rid}", {"deadline_offset_days": "-1"}, method="put")[0], 200)
+        self.assertEqual(self.api(f"/api/recurring/{rid}", {"freq_value": 0}, method="put")[0], 400)
+        task = server.spawn_task_from_recurring_rule(rid)
+        self.assertEqual(task["deadline"], (date.today()-timedelta(days=date.today().isoweekday())).isoformat())
 
 
 if __name__ == "__main__":

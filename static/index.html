@@ -4097,7 +4097,11 @@
         </div>
         <div class="form-group">
           <label>触发日数值（每周填1~7，每月填1~28，间隔填天数）</label>
-          <input type="number" id="recFreqVal" class="form-control" value="4" />
+          <input type="number" id="recFreqVal" class="form-control" min="1" step="1" value="4" />
+        </div>
+        <div class="form-group full">
+          <label>截止日相对基准日的偏移（天，0 为当天、负数提前、正数顺延）</label>
+          <input type="number" id="recOffsetDays" class="form-control" min="-36500" max="36500" step="1" value="1" />
         </div>
         <div class="form-group full">
           <label>核心工作要求说明</label>
@@ -9307,6 +9311,7 @@
           <td>
             <strong>${escapeHtml(freqDesc(r))}</strong>
             <div style="font-size:11.5px;color:var(--text-muted);">当前周期: ${escapeHtml(r.current_period || '-')}</div>
+            <div style="font-size:11.5px;color:var(--text-muted);">本期计划截止: ${escapeHtml(r.next_deadline || '-')}</div>
           </td>
           <td>
             <div style="font-weight:700;">${escapeHtml(r.title_template)}</div>
@@ -9345,6 +9350,7 @@
         document.getElementById('recOrg').value = r.issuing_org || '';
         document.getElementById('recFreqType').value = r.freq_type || 'weekly';
         document.getElementById('recFreqVal').value = r.freq_value || 4;
+        document.getElementById('recOffsetDays').value = r.deadline_offset_days ?? 1;
         document.getElementById('recSummary').value = r.summary || '';
         document.getElementById('recChecklist').value = (r.checklist || []).map(c => c.text || c).join('\n');
       } else {
@@ -9354,6 +9360,7 @@
         document.getElementById('recOrg').value = '';
         document.getElementById('recFreqType').value = 'weekly';
         document.getElementById('recFreqVal').value = 4;
+        document.getElementById('recOffsetDays').value = 1;
         document.getElementById('recSummary').value = '';
         document.getElementById('recChecklist').value = '';
       }
@@ -9371,7 +9378,8 @@
         category: document.getElementById('recCategory').value,
         issuing_org: document.getElementById('recOrg').value.trim(),
         freq_type: document.getElementById('recFreqType').value,
-        freq_value: parseInt(document.getElementById('recFreqVal').value || '4'),
+        freq_value: document.getElementById('recFreqVal').value,
+        deadline_offset_days: document.getElementById('recOffsetDays').value,
         summary: document.getElementById('recSummary').value.trim(),
         checklist: chkLines
       };
@@ -9388,8 +9396,12 @@
     async function spawnRecurringNow(ruleId) {
       const res = await apiFetch(`/api/recurring/${ruleId}/spawn`, { method: 'POST', body: '{}' });
       await loadBootstrap();
+      if (res.already_spawned) {
+        showToast(res.task.id ? `本期已经派生事项 #${res.task.id}，未重复创建。` : '本期已派生，原事项已移除，未重复创建。');
+        return;
+      }
       switchMainTab('workbench');
-      showToast(`已为您派生事项《${res.task.title}》并关联上期参考材料！`);
+      showToast(`已派生本期事项《${res.task.title}》`);
     }
 
     async function toggleRecurringEnable(ruleId, enabled) {

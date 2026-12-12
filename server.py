@@ -1034,6 +1034,14 @@ def init_db() -> None:
             conn.commit()
             init_memory_tables(conn)
             init_schedule_tables(conn)
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS recurring_spawns (
+                    rule_id INTEGER NOT NULL REFERENCES recurring_rules(id) ON DELETE CASCADE,
+                    period TEXT NOT NULL,
+                    task_id INTEGER REFERENCES tasks(id) ON DELETE SET NULL,
+                    PRIMARY KEY(rule_id, period)
+                )
+            """)
 
             _init_workbench_state(conn)
             _init_fts(conn)
@@ -2994,7 +3002,10 @@ class DeadlineReviewRequired(ValueError):
                          " 请指定 deadline（空字符串表示不设截止日期）。")
 
 
-def create_task_record(payload: Dict[str, Any]) -> Dict[str, Any]:
+def create_task_record(
+    payload: Dict[str, Any], *,
+    _spawn: Optional[Tuple[sqlite3.Connection, contextlib.ExitStack]] = None,
+) -> Dict[str, Any]:
     cfg = load_config()
     ws_root = get_workspace_root(cfg)
     categories = list_physical_categories(scope="task")
@@ -3097,10 +3108,13 @@ def create_task_record(payload: Dict[str, Any]) -> Dict[str, Any]:
         while task_folder.exists():
             task_folder = cat_dir / _bounded_component(folder_base_name, counter=counter, dest_dir=cat_dir)
             counter += 1
-        task_folder.mkdir(parents=True, exist_ok=True)
+        task_folder.mkdir(parents=True, exist_ok=_spawn is None)
+        if _spawn is not None:
+            _spawn[1].callback(_remove_failed_spawn_dir, task_folder)
         folder_rel_path = str(task_folder.relative_to(ws_root)).replace("\\", "/")
 
-        with db_conn() as conn:
+        # 周期派生复用占位事务，不在中途提交；普通建档仍自行管理连接。
+        with (contextlib.nullcontext(_spawn[0]) if _spawn is not None else db_conn()) as conn:
             cur = conn.cursor()
             cur.execute(
                 """
@@ -3223,7 +3237,8 @@ def create_task_record(payload: Dict[str, Any]) -> Dict[str, Any]:
                     )
                 except Exception:
                     auto_sch = None
-            conn.commit()
+            if _spawn is None:
+                conn.commit()
             if auto_sch:
                 result["auto_schedule"] = auto_sch
     return result
@@ -3677,80 +3692,113 @@ def compute_current_period_key(freq_type: str, freq_value: int, today: Optional[
         epoch_days = (d - date(2026, 1, 1)).days
         bucket = epoch_days // interval
         pkey = f"D{interval}-{bucket}"
-        return pkey, True, (d + timedelta(days=1)).strftime("%Y-%m-%d")
+        return pkey, True, d.isoformat()
+
+
+def _recurring_values(body: Dict[str, Any], current: Optional[Dict[str, Any]] = None) -> Tuple[str, int, int]:
+    values = dict(current or {})
+    values.update({k: v for k, v in body.items() if v is not None})
+    freq = str(values.get("freq_type", "weekly"))
+    limits = {"weekly": 7, "monthly": 28, "quarterly": 28, "custom_days": 36500}
+    if freq not in limits:
+        raise ValueError("无效的周期类型")
+    day = str(values.get("freq_value", 4)).strip()
+    offset = str(values.get("deadline_offset_days", 1)).strip()
+    if not re.fullmatch(r"\d{1,5}", day) or not 1 <= int(day) <= limits[freq]:
+        raise ValueError(f"触发日须为 1 至 {limits[freq]} 的整数")
+    if not re.fullmatch(r"[+-]?\d{1,5}", offset) or abs(int(offset)) > 36500:
+        raise ValueError("截止偏移必须为 -36500 至 36500 之间的整数天数")
+    return freq, int(day), int(offset)
+
+
+def _recurring_deadline(base: str, offset: Any) -> str:
+    return (date.fromisoformat(base) + timedelta(days=int(offset or 0))).isoformat()
+
+
+def _remove_failed_spawn_dir(folder: Path) -> None:
+    """只回收本次派生独占新建的目录和生成的说明文件，不递归删除用户资料。"""
+    if folder.is_symlink():
+        return
+    readme = folder / "00_事项要求与进展.md"
+    try:
+        if readme.is_file() and not readme.is_symlink():
+            with readme.open("r", encoding="utf-8") as f:
+                generated = f.readline().startswith("<!-- gw_task_id: ")
+            if generated:
+                readme.unlink()
+        folder.rmdir()
+    except (OSError, UnicodeError) as exc:
+        logger.warning("周期派生回滚时保留了未清空的目录 %s: %s", folder, exc)
 
 
 def spawn_task_from_recurring_rule(rule_id: int, force_manual: bool = False) -> Optional[Dict[str, Any]]:
-    """
-    v3.3.0 修复：全程持有可重入锁 DB_LOCK，先创建任务成功后再更新周期规则占位，避免建任务失败导致误跳过周期
-    """
-    with DB_LOCK:
-        with db_conn() as conn:
-            rule = conn.execute("SELECT * FROM recurring_rules WHERE id = ?", (rule_id,)).fetchone()
-            if not rule:
-                return None
+    """手动仅越过触发日，不越过每规则每周期一次的限制；跨进程也使用同一 SQLite 事务。"""
+    with DB_LOCK, db_conn() as conn, contextlib.ExitStack() as rollback:
+        conn.execute("BEGIN IMMEDIATE")
+        rule = conn.execute("SELECT * FROM recurring_rules WHERE id = ?", (rule_id,)).fetchone()
+        if not rule:
+            return None
+        today = date.today()
+        pkey, due, base = compute_current_period_key(rule["freq_type"], rule["freq_value"], today)
+        if not force_manual and (not rule["enabled"] or not due):
+            return None
 
-            pkey, is_due, base_deadline = compute_current_period_key(rule["freq_type"], rule["freq_value"])
-            if not force_manual and (not rule["enabled"] or not is_due or rule["last_spawned_period"] == pkey):
-                return None
-
-            actual_pkey = pkey if rule["last_spawned_period"] != pkey else f"{pkey}_{datetime.now().strftime('%m%d%H%M')}"
-            rule_dict = dict(rule)
-
-            prev_draft_hint = "周期性工作自动派生"
-            prev_doc = conn.execute(
-                """
-                SELECT d.filename, d.rel_path FROM documents d
-                JOIN tasks t ON d.task_id = t.id
-                WHERE t.recurring_id = ? AND d.doc_role IN ('draft', 'template')
-                ORDER BY d.id DESC LIMIT 1
-                """,
-                (rule_id,),
+        prior = conn.execute(
+            "SELECT task_id FROM recurring_spawns WHERE rule_id = ? AND period = ?", (rule_id, pkey)
+        ).fetchone()
+        # 兼容旧版手动重复派生留下的“周期_MMDDHHMM”标记。只按完整周期匹配。
+        if not prior and re.fullmatch(re.escape(pkey) + r"(?:_\d{8})?", rule["last_spawned_period"] or ""):
+            old = conn.execute(
+                "SELECT id FROM tasks WHERE recurring_id = ? AND instr(title, ?) > 0 ORDER BY id DESC LIMIT 1",
+                (rule_id, pkey),
             ).fetchone()
-            if prev_doc:
-                prev_draft_hint = f"已由周期规则自动派生，可参考上期定稿《{prev_doc['filename']}》起草本期材料"
+            prior = {"task_id": old["id"] if old else None}
+            conn.execute("INSERT INTO recurring_spawns(rule_id, period, task_id) VALUES (?, ?, ?)",
+                         (rule_id, pkey, prior["task_id"]))
+            conn.execute("UPDATE recurring_rules SET last_spawned_period = ? WHERE id = ?", (pkey, rule_id))
+            conn.commit()
+        if prior:
+            if not force_manual:
+                return None
+            existing = conn.execute("SELECT * FROM tasks WHERE id = ?", (prior["task_id"],)).fetchone()
+            task = serialize_task(conn, existing, include_refs=False) if existing else {
+                "id": None, "title": rule["title_template"],
+            }
+            return dict(task, already_spawned=True, period=pkey)
 
-        title_rendered = (
-            rule_dict["title_template"]
-            .replace("{period}", pkey)
-            .replace("{month}", f"{date.today().month}月")
-            .replace("{date}", date.today().strftime("%m-%d"))
-        )
-        if pkey not in title_rendered and "{period}" not in rule_dict["title_template"]:
-            title_rendered = f"【{pkey}】{title_rendered}"
+        prev_doc = conn.execute("""
+            SELECT d.filename FROM documents d JOIN tasks t ON d.task_id = t.id
+            WHERE t.recurring_id = ? AND d.doc_role IN ('draft', 'template')
+            ORDER BY d.id DESC LIMIT 1
+        """, (rule_id,)).fetchone()
+        hint = (f"已由周期规则自动派生，可参考上期定稿《{prev_doc['filename']}》起草本期材料"
+                if prev_doc else "周期性工作自动派生")
+        title = (rule["title_template"].replace("{period}", pkey)
+                 .replace("{month}", f"{today.month}月").replace("{date}", today.strftime("%m-%d")))
+        if pkey not in title:
+            title = f"【{pkey}】{title}"
 
-        offset_days = int(rule_dict["deadline_offset_days"] or 0)
-        try:
-            dl_dt = datetime.strptime(base_deadline, "%Y-%m-%d").date() + timedelta(days=offset_days)
-            deadline_str = dl_dt.strftime("%Y-%m-%d")
-        except Exception:
-            deadline_str = base_deadline
-
-        chk_list = json.loads(rule_dict["checklist_json"] or "[]")
-
-        # 先创建任务，确认成功后再落盘周期规则占位
-        created_task = create_task_record({
-            "title": title_rendered,
-            "source_channel": rule_dict["source_channel"] or "周期性工作",
-            "issuing_org": rule_dict["issuing_org"] or "",
-            "priority": rule_dict["priority"] or "重要",
-            "deadline": deadline_str,
-            "category": rule_dict["category"] or DEFAULT_TASK_CATEGORY,
-            "summary": rule_dict["summary"] or f"周期性常态化工作（周期：{pkey}）",
-            "checklist": chk_list,
-            "initial_progress": prev_draft_hint,
+        conn.execute("INSERT INTO recurring_spawns(rule_id, period) VALUES (?, ?)", (rule_id, pkey))
+        task = create_task_record({
+            "title": title,
+            "source_channel": rule["source_channel"] or "周期性工作",
+            "issuing_org": rule["issuing_org"] or "",
+            "priority": rule["priority"] or "重要",
+            "deadline": _recurring_deadline(base, rule["deadline_offset_days"]),
+            "category": rule["category"] or DEFAULT_TASK_CATEGORY,
+            "summary": rule["summary"] or f"周期性常态化工作（周期：{pkey}）",
+            "checklist": json.loads(rule["checklist_json"] or "[]"),
+            "initial_progress": hint,
             "recurring_id": rule_id,
             "auto_ai": False,
-        })
-
-        with DB_LOCK:
-            with db_conn() as conn:
-                conn.execute(
-                    "UPDATE recurring_rules SET last_spawned_period = ?, last_spawned_at = ? WHERE id = ?",
-                    (actual_pkey, datetime.now().strftime("%Y-%m-%d %H:%M:%S"), rule_id),
-                )
-                conn.commit()
-        return created_task
+        }, _spawn=(conn, rollback))
+        conn.execute("UPDATE recurring_spawns SET task_id = ? WHERE rule_id = ? AND period = ?",
+                     (task["id"], rule_id, pkey))
+        conn.execute("UPDATE recurring_rules SET last_spawned_period = ?, last_spawned_at = ? WHERE id = ?",
+                     (pkey, datetime.now().strftime("%Y-%m-%d %H:%M:%S"), rule_id))
+        conn.commit()
+        rollback.pop_all()
+        return task
 
 
 def check_and_spawn_all_recurring() -> int:
@@ -4703,7 +4751,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                     r_dict["enabled"] = bool(r_dict.get("enabled", 1))
                     pkey, is_due, next_dl = compute_current_period_key(r_dict["freq_type"], r_dict["freq_value"])
                     r_dict["current_period"] = pkey
-                    r_dict["next_deadline"] = next_dl
+                    r_dict["next_deadline"] = _recurring_deadline(next_dl, r_dict.get("deadline_offset_days"))
                     recurring_rules.append(r_dict)
 
                 # 不在读事务中调用 executescript 初始化项，否则会切断同一份快照。
@@ -6869,6 +6917,11 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
             if not title_tpl:
                 self._send_json({"error": "规则标题模板不能为空"}, status=400)
                 return
+            try:
+                freq, freq_value, offset_days = _recurring_values(body)
+            except ValueError as exc:
+                self._send_json({"error": str(exc)}, status=400)
+                return
             chk_raw = body.get("checklist") or []
             norm_chk = []
             for idx, item in enumerate(chk_raw):
@@ -6894,9 +6947,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                             body.get("source_channel") or "上级来文",
                             body.get("issuing_org") or "",
                             body.get("priority") or "重要",
-                            body.get("freq_type") or "weekly",
-                            int(body.get("freq_value") or 4),
-                            int(body.get("deadline_offset_days") or 1),
+                            freq, freq_value, offset_days,
                             body.get("summary") or "",
                             json.dumps(norm_chk, ensure_ascii=False),
                             now_str,
@@ -6914,7 +6965,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
             if not task_obj:
                 self._send_json({"error": "规则不存在"}, status=404)
                 return
-            self._send_json({"ok": True, "task": task_obj})
+            self._send_json({"ok": True, "task": task_obj, "already_spawned": bool(task_obj.get("already_spawned"))})
             return
 
         if path == "/api/ai/summary":
@@ -7431,6 +7482,11 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                         self._send_json({"error": "规则不存在"}, status=404)
                         return
                     r_curr = dict(row)
+                    try:
+                        freq, freq_value, offset_days = _recurring_values(body, r_curr)
+                    except ValueError as exc:
+                        self._send_json({"error": str(exc)}, status=400)
+                        return
                     enabled_val = 1 if body.get("enabled", bool(r_curr["enabled"])) else 0
                     chk_json = r_curr["checklist_json"]
                     if "checklist" in body and isinstance(body["checklist"], list):
@@ -7462,9 +7518,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                             body.get("source_channel", r_curr["source_channel"]),
                             body.get("issuing_org", r_curr["issuing_org"]),
                             body.get("priority", r_curr["priority"]),
-                            body.get("freq_type") or r_curr["freq_type"],
-                            int(body.get("freq_value") if body.get("freq_value") is not None else r_curr["freq_value"]),
-                            int(body.get("deadline_offset_days") if body.get("deadline_offset_days") is not None else r_curr["deadline_offset_days"]),
+                            freq, freq_value, offset_days,
                             body.get("summary", r_curr["summary"]),
                             chk_json,
                             enabled_val,
