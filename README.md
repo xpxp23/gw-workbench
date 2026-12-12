@@ -1,6 +1,8 @@
 # 🏛️ 公文与材料智能工作台 (GW-Workbench)
 **专为银河麒麟 Kylin V10 (海光 3350) 与局域网跨系统协同打造 · 六栏目四维政务知识资产平台**
 
+工作台办理、批量撤销和窄窗口的验收路径见[体验回归清单](docs/ux-round3-checklist.md)。
+
 **安装版本：[VERSION](VERSION)** · [快速启动](#一快速启动) · [麒麟与 Windows 运维](docs/operations.md) · [备份与恢复](docs/backup-restore.md)
 
 > **历史本机版说明**：本机代码基线 = 上游 `xpxp23/gw-workbench` v3.1.0（commit ae38de40），另叠加以下本地补丁：
