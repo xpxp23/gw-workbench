@@ -152,6 +152,28 @@ with sync_playwright() as pw:
     page.evaluate('()=>Promise.all([goToTaskPage(3),goToTaskPage(4),goToTaskPage(5)])')
     assert snap()['first']=='task_card_840'
     record('jump_race',snap())
+    # Hold the old HTTP response, then open a newer task before letting it finish.
+    v=page.evaluate("""async()=>{
+       const old=window.fetch;
+       let release, ready;
+       const pending=new Promise(r=>release=r);
+       const loaded=new Promise(r=>ready=r);
+       window.fetch=async (...args)=>{
+          const result=await old(...args);
+          if (String(args[0]).endsWith('/api/tasks/441')) {ready();await pending;}
+          return result;
+       };
+       const first=openTaskDetailDrawer(441);
+       await loaded;
+       await openTaskDetailDrawer(442);
+       const before=STATE.taskDetailId;
+       release();
+       await first;
+       window.fetch=old;
+       return [before,STATE.taskDetailId];
+    }""")
+    record('stale_drawer',v)
+    assert v == [442, 442], '较早请求覆盖了用户最后选择的事项'
     record('http_errors',[t for t in bust if t[0]>=400])
     assert not out['http_errors'] and not page_errors, (out['http_errors'],page_errors)
     b.close()

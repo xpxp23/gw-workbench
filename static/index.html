@@ -7925,7 +7925,9 @@
     }
 
     async function openTaskDetailDrawer(taskId) {
+      const seq = ++_docPreviewReqSeq;
       const t = await requireTaskDetail(taskId);
+      if (seq !== _docPreviewReqSeq) return;
       if (!t) { showToast('未找到该事项'); return; }
       if (!canLeaveEditor()) return;
       resetDrawerEditor();
@@ -8121,6 +8123,7 @@
 
     // 打开单包详情：完整纪要 + 音频 + 照片九宫格 + 文档清单，全部操作按钮集中在这里
     function openArchiveDetail(archiveId) {
+      ++_docPreviewReqSeq;
       const a = (STATE.archives || []).find(x => x.id === archiveId);
       if (!a) return;
       if (!canLeaveEditor()) return;
@@ -10441,7 +10444,9 @@
     }
 
     async function openOnlineEditorForTask(taskId, enableSplit = true) {
+      const seq = ++_docPreviewReqSeq;
       const t = await requireTaskDetail(taskId);
+      if (seq !== _docPreviewReqSeq) return;
       if (!t) return;
       if (!STATE.can_edit || !canLeaveEditor()) return;
       STATE.drawerDoc = null;
@@ -10688,7 +10693,9 @@
     }
 
     async function previewTaskRawNotice(taskId) {
+      const seq = ++_docPreviewReqSeq;
       const t = await requireTaskDetail(taskId, true);
+      if (seq !== _docPreviewReqSeq) return;
       if (!t) return;
       if (!canLeaveEditor()) return;
       resetDrawerEditor();
@@ -10784,6 +10791,7 @@
     }
 
     // ==================== 事项弹窗编辑 ====================
+    let _taskModalReqSeq = 0;
     function renderDeadlineReview(parsed = {}) {
       const panel = document.getElementById('deadlineReview');
       const date = document.getElementById('editTaskDeadline');
@@ -10819,6 +10827,7 @@
     }
 
     function openNewTaskModalWithParsed(parsed) {
+      ++_taskModalReqSeq;
       renderDeadlineReview(parsed);
       document.getElementById('taskModalTitle').textContent = '确认/微调 AI 解析结果并入库';
       document.getElementById('editTaskId').value = '';
@@ -10842,7 +10851,9 @@
         previewTaskRawNotice(taskId);
         return;
       }
+      const seq = ++_taskModalReqSeq;
       const t = await requireTaskDetail(taskId, true);
+      if (seq !== _taskModalReqSeq) return;
       if (!t) return;
       document.getElementById('taskModalTitle').textContent = `编辑工作事项 #${t.id}`;
       document.getElementById('editTaskId').value = t.id;
@@ -10863,6 +10874,7 @@
     }
 
     function closeTaskModal() {
+      ++_taskModalReqSeq;
       document.getElementById('taskModalBackdrop').style.display = 'none';
     }
 
