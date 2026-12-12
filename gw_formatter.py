@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
+r"""
 GB/T 9704—2012 党政机关公文标准排版与 xkl-gw 联动引擎 (gw_formatter.py v3.2.0)
 修复与增强：
 1. P0 修复 >17 列表格负宽度损坏 .docx：按比例均匀分配列宽，确保每列与末列恒为正数
