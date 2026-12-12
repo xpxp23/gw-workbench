@@ -3500,13 +3500,19 @@
         <div class="split-right-pane">
           <div class="preview-rendered-box" id="drawerRenderedBox"></div>
 
-          <div id="drawerEditorWrap" style="display:none;flex-direction:column;flex:1;gap:7px;">
+          <div id="drawerEditorWrap" style="display:none;flex-direction:column;flex:1;min-height:0;overflow-y:auto;gap:7px;">
             <div style="display:flex;gap:8px;align-items:center;">
               <label style="font-size:12px;font-weight:600;white-space:nowrap;">文件名：</label>
-              <input type="text" id="drawerEditorFilename" class="form-control" style="flex:1;" placeholder="如：我县冬春防灾减灾总结汇报_初稿.md" />
+              <input type="text" id="drawerEditorFilename" oninput="markEditorDirty()" class="form-control" style="flex:1;" placeholder="如：我县冬春防灾减灾总结汇报_初稿.md" />
               <span id="editorDirtyBadge" class="badge badge-warning" style="display:none;">● 未保存修改</span>
             </div>
 
+            <div id="editorRecovery" style="display:none;align-items:center;gap:6px;">
+              <label for="editorBackupSelect">浏览器草稿</label>
+              <select class="form-control" id="editorBackupSelect" style="flex:1;min-width:0;"></select>
+              <button class="btn btn-xs" id="editorRecover" onclick="recoverEditorBackup()">恢复</button>
+              <button class="btn btn-xs" onclick="recoverEditorBackup(true)">删除草稿</button>
+            </div>
             <div class="snippet-toolbar">
               <span style="font-size:11.5px;color:var(--text-muted);font-weight:600;">快捷插入：</span>
               <button class="btn btn-xs" onclick="insertEditorSnippet('\n一、工作开展总体情况\n')">+ 一级标题(黑体)</button>
@@ -3516,18 +3522,21 @@
               <button class="btn btn-xs" onclick="insertEditorSignDate()">+ 落款与日期</button>
             </div>
 
-            <textarea id="drawerEditorTextarea" class="editor-textarea"
+            <textarea id="drawerEditorTextarea" class="editor-textarea" style="min-height:140px;"
                       oninput="markEditorDirty(); debouncedWordCount();"
-                      onkeydown="if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='s'){event.preventDefault();saveDrawerOnlineDraft(false);}"
+                      onkeydown="if(!event.isComposing && !event.defaultPrevented && (event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='s'){event.preventDefault();saveDrawerOnlineDraft(false);}"
                       placeholder="在此直接撰写材料正文（支持 Ctrl+S 极速保存，支持一、/（一）/1. 自动匹配国标公文字号与缩进）..."></textarea>
 
             <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-top:2px;">
               <div id="editorWordCountBar" style="font-size:12px;color:var(--text-muted);font-weight:600;">
                 字数统计：0 字
               </div>
-              <div style="display:flex;gap:8px;">
-                <button class="btn btn-primary" onclick="saveDrawerOnlineDraft(false)">保存至本地文件夹 (Ctrl+S)</button>
-                <button class="btn btn-success" onclick="saveDrawerOnlineDraft(true)">保存并导出国标 .docx</button>
+              <span role="status" id="editorSaveStatus" style="font-size:12px;"></span>
+              <div style="display:flex;align-items:center;flex-wrap:wrap;gap:6px;">
+                <button class="btn btn-xs" onclick="downloadEditorDraft()">下载当前稿</button>
+                <button class="btn btn-xs" id="editorSaveCopy" onclick="saveDrawerOnlineDraft(false,true)">另存副本</button>
+                <button class="btn btn-primary" id="editorSave" onclick="saveDrawerOnlineDraft(false)">保存至本地文件夹 (Ctrl+S)</button>
+                <button class="btn btn-success" id="editorExport" onclick="saveDrawerOnlineDraft(true)">保存并导出国标 .docx</button>
               </div>
             </div>
           </div>
@@ -4993,7 +5002,9 @@
         if (!resp.ok) throw new Error(rawTxt.slice(0, 120) || `服务异常 (HTTP ${resp.status})`);
       }
       if (!resp.ok) {
-        throw new Error(data.error || `请求失败 (HTTP ${resp.status})`);
+        const error = new Error(data.error || `请求失败 (HTTP ${resp.status})`);
+        error.status = resp.status;
+        throw error;
       }
       return data;
     }
@@ -7207,6 +7218,7 @@
     }
 
     async function deleteDocQuick(docId) {
+      if (drawerEditor && drawerEditor.docId === docId && !canLeaveEditor()) return;
       const d = (STATE.documents || []).find(x => x.id === docId);
       const name = d ? d.filename : `文件 #${docId}`;
       const dlg = await showCustomDialog({
@@ -7218,7 +7230,7 @@
       });
       if (!dlg || !dlg.confirmed) return;
       await apiFetch(`/api/docs/${docId}?delete_disk=${dlg.checked ? '1' : '0'}`, { method: 'DELETE' });
-      if (STATE.drawerDoc && STATE.drawerDoc.id === docId) closePreviewDrawerForce();
+      if (STATE.drawerDoc && STATE.drawerDoc.id === docId && canLeaveEditor()) closePreviewDrawerForce();
       await loadBootstrap();
       showToast(dlg.checked ? '已删除，硬盘副本一并清理' : '已从工作台移除');
     }
@@ -7582,6 +7594,7 @@
     }
 
     function returnToTaskDetailDrawer() {
+      if (!canLeaveEditor()) return;
       const tid = STATE.returnToTaskDrawerId;
       STATE.returnToTaskDrawerId = null;
       if (tid) openTaskDetailDrawer(tid);
@@ -7595,6 +7608,8 @@
     function openTaskDetailDrawer(taskId) {
       const t = (STATE.tasks || []).find(x => x.id === taskId);
       if (!t) { showToast('未找到该事项'); return; }
+      if (!canLeaveEditor()) return;
+      resetDrawerEditor();
       STATE.returnToTaskDrawerId = null;
       STATE.drawerDoc = null;
       STATE.drawerTaskId = taskId;
@@ -7789,6 +7804,8 @@
     function openArchiveDetail(archiveId) {
       const a = (STATE.archives || []).find(x => x.id === archiveId);
       if (!a) return;
+      if (!canLeaveEditor()) return;
+      resetDrawerEditor();
       STATE.archDetailId = archiveId;
       STATE.drawerDoc = null;
       STATE.drawerTaskId = null;
@@ -8606,18 +8623,25 @@
     }
 
     async function quickFormatDocToGw(docId, mode = 'report') {
+      const session = drawerEditor && drawerEditor.docId === docId ? drawerEditor : null;
+      if (session && STATE.editorDirty) {
+        showToast('当前稿尚未保存，请先保存最新修改后再导出。');
+        return;
+      }
       showToast('正在按 GB/T 9704—2012 国标公文标准（含页码与版心网格）排版生成 .docx...');
       try {
         const res = await apiFetch(`/api/docs/${docId}/format-gw`, {
           method: 'POST',
-          body: JSON.stringify({ mode })
+          body: JSON.stringify({ mode, expected_revision: session && session.revision })
         });
         if (res.task) {
           updateSingleTaskInStateAndDOM(res.task);
         } else {
           await loadBootstrap();
         }
-        showToast(`已生成国标公文《${res.document.filename}》并存入本地文件夹！`);
+        showToast(session && session === drawerEditor && STATE.editorDirty
+          ? '已导出上一版，当前稿仍有未保存修改。'
+          : `已生成国标公文《${res.document.filename}》并存入本地文件夹！`);
         window.open(`/api/docs/${res.document.id}/download`, '_blank');
       } catch (err) {
         showToast('' + err.message);
@@ -9581,61 +9605,186 @@
     }
 
     // ==================== 双栏对照撰稿工作台 & 多格式预览抽屉（含防误触与自动恢复） ====================
-    const _debouncedAutosaveDraft = debounceFn(() => {
+    // 一次打开对应一个会话：同一文件的两个窗口也绝不共用写入键。
+    let drawerEditor = null;
+    let _docPreviewReqSeq = 0;
+    let _editorSourceReqSeq = 0;
+    const editorField = id => document.getElementById(id);
+    const editorName = () => editorField('drawerEditorFilename');
+    const editorText = () => editorField('drawerEditorTextarea');
+
+    function canLeaveEditor() {
+      if (drawerEditor && drawerEditor.pending) {
+        showToast('正在保存，请稍候。');
+        return false;
+      }
+      if (!STATE.editorDirty) return true;
+      showToast('仍有未保存的修改。请先保存，或关闭抽屉并保留草稿。');
+      return false;
+    }
+
+    function resetDrawerEditor() {
+      ++_docPreviewReqSeq;
+      ++_editorSourceReqSeq;
+      if (drawerEditor) clearTimeout(drawerEditor.timer);
+      drawerEditor = null;
+      STATE.editorDirty = false;
+      editorText().value = '';
+      editorName().value = '';
+      editorField('drawerEditorWrap').style.display = 'none';
+      editorField('editorDirtyBadge').style.display = 'none';
+      editorField('editorRecovery').style.display = 'none';
+    }
+
+    function beginDrawerEditor(doc, taskId) {
+      resetDrawerEditor();
+      const workspace = STATE.workspace_root;
+      const prefix = 'wb_autosave_draft:' + JSON.stringify([workspace, STATE.user_id || 'editor']) + ':';
+      drawerEditor = {
+        workspace, prefix, key: prefix + Date.now() + ':' + Math.random().toString(36).slice(2),
+        docId: doc ? doc.id : null, taskId: taskId || null,
+        category: (doc && doc.category) || STATE.libCategoryFilter || getDefaultCategory(),
+        version: 0, pending: false, ready: !doc, revision: null,
+        format: doc ? '' : '新稿 · UTF-8 · LF', notice: '', copyOnly: false
+      };
+      editorName().readOnly = !!doc;
+      editorName().title = doc ? '双击抽屉标题可重命名文件' : '';
+      renderEditorStatus();
+    }
+
+    function renderEditorStatus() {
+      const session = drawerEditor;
+      if (!session) return;
+      editorField('editorDirtyBadge').style.display = STATE.editorDirty ? 'inline-flex' : 'none';
+      const status = editorField('editorSaveStatus');
+      status.textContent = [
+        session.pending ? '正在保存…' : (session.notice || session.format),
+        session.backupFailed ? '浏览器备份失败，请及时保存或下载草稿。' : ''
+      ].filter(Boolean).join(' · ');
+      editorField('editorSave').disabled = editorField('editorExport').disabled =
+        session.pending || session.copyOnly || !session.ready;
+      editorField('editorSaveCopy').style.display = session.docId ? 'inline-flex' : 'none';
+      editorField('editorSaveCopy').disabled = session.pending;
+      editorField('editorRecover').disabled = session.pending || STATE.editorDirty;
+    }
+
+    function flushEditorBackup(session = drawerEditor) {
+      if (!session || session !== drawerEditor || !STATE.editorDirty) return false;
+      clearTimeout(session.timer);
       try {
-        localStorage.setItem('wb_autosave_draft', JSON.stringify({
-          doc_id: STATE.drawerDoc ? STATE.drawerDoc.id : null,
-          task_id: STATE.drawerTaskId || null,
-          filename: document.getElementById('drawerEditorFilename')?.value || '',
-          content: document.getElementById('drawerEditorTextarea')?.value || '',
-          ts: Date.now(),
-          time: new Date().toLocaleTimeString()
+        localStorage.setItem(session.key, JSON.stringify({
+          doc_id: session.docId, task_id: session.taskId, category: session.category,
+          revision: session.revision, copy_only: session.copyOnly,
+          filename: editorName().value, content: editorText().value, ts: Date.now()
         }));
-      } catch (e) {}
-    }, 1200);
+        session.backupFailed = false;
+      } catch (_) { session.backupFailed = true; }
+      renderEditorStatus();
+      return !session.backupFailed;
+    }
 
     function markEditorDirty() {
+      const session = drawerEditor;
+      if (!session || !session.ready) return;
+      ++session.version;
       STATE.editorDirty = true;
-      const badge = document.getElementById('editorDirtyBadge');
-      if (badge) badge.style.display = 'inline-flex';
-      _debouncedAutosaveDraft();
+      if (!session.copyOnly) session.notice = '';
+      clearTimeout(session.timer);
+      session.timer = setTimeout(() => flushEditorBackup(session), 500);
+      renderEditorStatus();
     }
 
-    function clearEditorDirty(clearStorage = false) {
-      STATE.editorDirty = false;
-      const badge = document.getElementById('editorDirtyBadge');
-      if (badge) badge.style.display = 'none';
-      if (clearStorage) {
-        try { localStorage.removeItem('wb_autosave_draft'); } catch (e) {}
-      }
-    }
+    window.addEventListener('pagehide', () => flushEditorBackup());
+    window.addEventListener('beforeunload', event => {
+      if (!STATE.editorDirty && !(drawerEditor && drawerEditor.pending)) return;
+      flushEditorBackup();
+      event.preventDefault();
+      event.returnValue = '';
+    });
 
-    async function checkAndOfferAutosaveRestore(docId, taskId) {
+    function listEditorBackups() {
+      const session = drawerEditor;
+      if (!session || !session.ready || !STATE.can_edit) return;
+      const select = editorField('editorBackupSelect');
+      select.textContent = '';
+      const entries = [];
       try {
-        const raw = localStorage.getItem('wb_autosave_draft');
-        if (!raw) return;
-        const saved = JSON.parse(raw);
-        if (!saved || !saved.content || (Date.now() - (saved.ts || 0) > 24 * 3600 * 1000)) return;
-        const matchDoc = docId && saved.doc_id === docId;
-        const matchTask = !docId && taskId && saved.task_id === taskId;
-        if (!matchDoc && !matchTask) return;
-        const curText = document.getElementById('drawerEditorTextarea')?.value || '';
-        if (saved.content === curText) { localStorage.removeItem('wb_autosave_draft'); return; }
-        const dlg = await showCustomDialog({
-          title: '发现未保存的本地自动备份',
-          message: `检测到 ${saved.time || '刚才'} 对《${saved.filename || '草稿'}》的未保存草稿缓存，是否恢复到编辑器？`
-        });
-        if (dlg && dlg.confirmed) {
-          if (saved.filename) document.getElementById('drawerEditorFilename').value = saved.filename;
-          document.getElementById('drawerEditorTextarea').value = saved.content;
-          updateEditorWordCount();
-          switchDrawerMode('edit');
-          markEditorDirty();
-          showToast('已恢复上次未保存的草稿内容');
-        } else {
-          localStorage.removeItem('wb_autosave_draft');
+        for (let i = 0; i < localStorage.length; i++) {
+          const key = localStorage.key(i);
+          const legacy = key === 'wb_autosave_draft';
+          if (!key || key === session.key || (!legacy && !key.startsWith(session.prefix))) continue;
+          let draft;
+          try { draft = JSON.parse(localStorage.getItem(key)); } catch (_) { continue; }
+          if (!draft || typeof draft.content !== 'string') continue;
+          // “新建独立材料”也能找回原件已被移走的草稿，只能作为新文件保存。
+          if (session.docId ? session.docId !== draft.doc_id :
+              session.taskId && (draft.doc_id || session.taskId !== draft.task_id)) continue;
+          entries.push({ key, ts: draft.ts, title: (legacy ? '旧版 · ' : '') +
+            (draft.filename || '未命名') + ' · ' + new Date(draft.ts).toLocaleString() });
         }
-      } catch (e) {}
+        entries.sort((a, b) => b.ts - a.ts).forEach(item => select.add(new Option(item.title, item.key)));
+      } catch (_) { /* 不可用时在首次备份处提示 */ }
+      editorField('editorRecovery').style.display = entries.length ? 'flex' : 'none';
+    }
+
+    async function recoverEditorBackup(remove = false) {
+      const session = drawerEditor;
+      if (!session || session.pending || !STATE.can_edit || (!remove && STATE.editorDirty)) return;
+      const key = editorField('editorBackupSelect').value;
+      if (!key || (!key.startsWith(session.prefix) && key !== 'wb_autosave_draft')) return;
+      try {
+        const raw = localStorage.getItem(key);
+        const draft = JSON.parse(raw);
+        if (!draft || typeof draft.content !== 'string') {
+          listEditorBackups();
+          showToast('草稿已更新或被移除。');
+          return;
+        }
+        if (remove) {
+          const dlg = await showCustomDialog({ title: '删除这份浏览器草稿？',
+            message: '此操作不能撤销，不影响已保存的文件。', danger: true });
+          if (!dlg || !dlg.confirmed || session !== drawerEditor) return;
+          if (localStorage.getItem(key) === raw) localStorage.removeItem(key);
+          listEditorBackups();
+          return;
+        }
+        session.restored = { key, raw };
+        if (!session.docId || draft.copy_only) editorName().value = draft.filename || editorName().value;
+        editorText().value = draft.content;
+        // 不用刚读取的新版本给旧稿“补签”；缺少基线的旧版草稿也只能另存。
+        if (session.docId && (draft.copy_only || draft.revision !== session.revision)) {
+          session.copyOnly = true;
+          session.notice = '旧稿与当前原件版本不同，请下载原件核对，或另存副本。';
+        }
+        updateEditorWordCount();
+        markEditorDirty();
+        flushEditorBackup();
+        showToast(session.docId ? '草稿已恢复，尚未保存。' : '草稿已恢复，将按当前目录保存为新文件。');
+      } catch (_) { showToast('无法读取浏览器草稿。'); }
+    }
+
+    function acknowledgeEditorBackup(session, savedContent) {
+      clearTimeout(session.timer);
+      try {
+        localStorage.removeItem(session.key);
+        const restored = session.restored;
+        // 不能清掉另一个窗口后续写入的备份，也不能清掉已另行修改的原稿。
+        if (restored && localStorage.getItem(restored.key) === restored.raw &&
+            JSON.parse(restored.raw).content === savedContent) localStorage.removeItem(restored.key);
+      } catch (_) { /* 物理文件已保存 */ }
+      session.restored = null;
+      session.backupFailed = false;
+      STATE.editorDirty = false;
+      listEditorBackups();
+    }
+
+    function downloadEditorDraft() {
+      const blob = new Blob([editorText().value], {type:'text/plain;charset=utf-8'});
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(blob);
+      link.download = (editorName().value || '当前稿') + '.utf8.txt';
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 30000);
     }
 
     function populateSplitRefSelector(taskId) {
@@ -9729,7 +9878,7 @@
       }
     });
 
-    function insertSelectedReferenceToEditor() {
+    async function insertSelectedReferenceToEditor() {
       const sel = window.getSelection();
       let selectedText = sel ? sel.toString().trim() : '';
       if (!selectedText && _CACHED_REF_SELECTION) {
@@ -9739,15 +9888,14 @@
         showToast('请先在左侧参考区用鼠标拖选需要摘抄的句子或段落');
         return;
       }
-      if (STATE.drawerMode !== 'edit') {
-        switchDrawerMode('edit');
-      }
+      if (STATE.drawerMode !== 'edit' && !await switchDrawerMode('edit')) return;
       insertEditorSnippet(selectedText + '\n');
       _CACHED_REF_SELECTION = '';
       showToast('已将选中参考段落插入右侧草稿（支持 Ctrl+Z 撤销）');
     }
 
     function insertEditorSnippet(snippet) {
+      if (!drawerEditor || !drawerEditor.ready) return;
       const ta = document.getElementById('drawerEditorTextarea');
       if (!ta) return;
       ta.focus();
@@ -9808,30 +9956,27 @@
       if (nextId) openDocPreview(nextId);
     }
 
-    let _docPreviewReqSeq = 0;
     async function openDocPreview(docId) {
-      if (STATE.drawerMode === 'task' && STATE.taskDetailId) { STATE.returnToTaskDrawerId = STATE.taskDetailId; }
-      if (STATE.editorDirty && STATE.drawerDoc && STATE.drawerDoc.id !== docId) {
-        const dlg = await showCustomDialog({
-          title: '草稿尚未保存',
-          message: '当前在线编辑的内容尚未保存，切换文件将丢失未保存改动，确定继续吗？',
-          danger: true
-        });
-        if (!dlg || !dlg.confirmed) return;
+      if (!canLeaveEditor()) {
+        renderDrawerSiblingBar(STATE.drawerTaskId, STATE.drawerDoc && STATE.drawerDoc.id);
+        return;
       }
+      if (STATE.drawerMode === 'task' && STATE.taskDetailId) { STATE.returnToTaskDrawerId = STATE.taskDetailId; }
       const reqSeq = ++_docPreviewReqSeq;
       const res = await apiFetch(`/api/docs/${docId}/preview`);
-      if (reqSeq !== _docPreviewReqSeq) return;
+      if (reqSeq !== _docPreviewReqSeq || !canLeaveEditor()) return;
       const d = res.document;
       STATE.drawerDoc = d;
       STATE.drawerTaskId = d.task_id || null;
-      clearEditorDirty();
+      if (STATE.can_edit && d.is_editable_text) beginDrawerEditor(d, STATE.drawerTaskId);
+      else resetDrawerEditor();
 
       document.getElementById('drawerTitle').textContent = d.filename;
       document.getElementById('drawerTitle').title = '双击或按 F2 重命名该文件';
       const renBtn = document.getElementById('btnDrawerRename');
       if (renBtn) renBtn.style.display = STATE.can_edit ? 'inline-flex' : 'none';
       document.getElementById('drawerSubMeta').textContent = `目录：${d.category}${d.sub_folder ? '/' + d.sub_folder : ''} | 类型：${d.file_type || d.doc_role} | 更新：${d.updated_at}`;
+      if (d.edit_block_reason) editorField('drawerSubMeta').textContent += ' | ' + d.edit_block_reason;
       document.getElementById('drawerPathText').textContent = d.abs_path || '';
       document.getElementById('drawerPathText').title = d.abs_path || '';
 
@@ -9849,21 +9994,16 @@
       renderDrawerSiblingBar(STATE.drawerTaskId, d.id);
 
       document.getElementById('drawerEditorFilename').value = d.filename;
-      document.getElementById('drawerEditorTextarea').value = d.extracted_text || '';
-      updateEditorWordCount();
-
       toggleSplitDraftingStudio(false);
-      switchDrawerMode('read');
       setDrawerMode('doc');
+      switchDrawerMode('read');
       document.getElementById('drawerBackdrop').style.display = 'block';
       document.getElementById('previewDrawer').style.display = 'flex';
-      if (STATE.can_edit && d.is_editable_text) {
-        checkAndOfferAutosaveRestore(d.id, STATE.drawerTaskId);
-      }
     }
 
     // v3.2.2 双击抽屉标题直接重命名（本地磁盘一起改名，索引/事项清单同步刷新）
     async function renameCurrentDocPrompt() {
+      if (!canLeaveEditor()) return;
       const d = STATE.drawerDoc;
       if (!d || !d.id || STATE.drawerIsArchive) return;
       if (!STATE.can_edit) {
@@ -9901,6 +10041,10 @@
           ? d.abs_path.slice(0, Math.max(d.abs_path.lastIndexOf('/'), d.abs_path.lastIndexOf('\\')) + 1) + (nd.filename || finalName)
           : '');
 
+        if (STATE.drawerDoc !== d || (drawerEditor && drawerEditor.docId !== d.id)) {
+          await loadBootstrap();
+          return;
+        }
         STATE.drawerDoc = { ...d, ...nd, abs_path: newAbs };
         const fname = STATE.drawerDoc.filename;
         document.getElementById('drawerTitle').textContent = fname;
@@ -9928,9 +10072,11 @@
     function openOnlineEditorForTask(taskId, enableSplit = true) {
       const t = (STATE.tasks || []).find(x => x.id === taskId);
       if (!t) return;
+      if (!STATE.can_edit || !canLeaveEditor()) return;
       STATE.drawerDoc = null;
       STATE.drawerTaskId = taskId;
-      clearEditorDirty();
+      beginDrawerEditor(null, taskId);
+      setDrawerMode('doc');
       const defaultName = `我县${t.title.replace(/^关于/, '').replace(/的通知$/, '')}总结汇报_初稿.md`;
 
       document.getElementById('drawerTitle').textContent = `双栏对照撰稿台 — 关联事项 #${t.id}`;
@@ -9962,17 +10108,19 @@
 
       switchDrawerMode('edit');
       toggleSplitDraftingStudio(enableSplit);
-      setDrawerMode('doc');
       document.getElementById('drawerBackdrop').style.display = 'block';
       document.getElementById('previewDrawer').style.display = 'flex';
-      checkAndOfferAutosaveRestore(null, taskId);
     }
 
     function openOnlineEditorNewStandalone() {
+      if (!STATE.can_edit || !canLeaveEditor()) return;
       STATE.drawerDoc = null;
       STATE.drawerTaskId = null;
-      clearEditorDirty();
-      const cat = STATE.libCategoryFilter || getDefaultCategory();
+      beginDrawerEditor(null, null);
+      setDrawerMode('doc');
+      editorField('btnDrawerRename').style.display = 'none';
+      renderDrawerSiblingBar(null, null);
+      const cat = drawerEditor.category;
       document.getElementById('drawerTitle').textContent = `在线新建独立材料 (${cat})`;
       document.getElementById('drawerTitle').removeAttribute('title');
       document.getElementById('drawerSubMeta').textContent = `保存目录：${cat}`;
@@ -9985,8 +10133,7 @@
       document.getElementById('btnDrawerDelete').style.display = 'none';
       document.getElementById('drawerTabEditBtn').style.display = 'inline-block';
 
-      setDrawerMode('doc');
-      document.getElementById('drawerEditorFilename').value = `新建综合汇报材料_${new Date().toISOString().slice(0,10)}.md`;
+      document.getElementById('drawerEditorFilename').value = `新建综合汇报材料_${_todayIso()}.md`;
       document.getElementById('drawerEditorTextarea').value = `# 综合工作汇报材料\n\n一、基本情况\n\n二、存在问题\n\n三、下一步打算\n`;
       updateEditorWordCount();
       switchDrawerMode('edit');
@@ -9995,7 +10142,30 @@
       document.getElementById('previewDrawer').style.display = 'flex';
     }
 
-    function switchDrawerMode(mode) {
+    async function switchDrawerMode(mode) {
+      const request = ++_editorSourceReqSeq;
+      if (mode === 'edit') {
+        const session = drawerEditor;
+        if (!session || !STATE.can_edit) { showToast('此文件仅供预览，请下载原件。'); return false; }
+        if (!session.ready) {
+          try {
+            const src = await apiFetch('/api/docs/' + session.docId + '/edit-source');
+            if (session !== drawerEditor || request !== _editorSourceReqSeq) return false;
+            if (src.id !== session.docId || !src.revision || typeof src.content !== 'string') {
+              throw new Error('未取得完整原文，请下载原件。');
+            }
+            session.revision = src.revision;
+            session.format = src.encoding + ' · ' + src.eol;
+            editorText().value = src.content;
+            session.ready = true;
+          } catch (err) {
+            if (session === drawerEditor && request === _editorSourceReqSeq) showToast(err.message);
+            return false;
+          }
+        }
+        listEditorBackups();
+        renderEditorStatus();
+      }
       STATE.drawerMode = mode;
       document.getElementById('drawerTabReadBtn').classList.toggle('active', mode === 'read');
       document.getElementById('drawerTabRawBtn').classList.toggle('active', mode === 'raw');
@@ -10003,7 +10173,7 @@
 
       const renderedBox = document.getElementById('drawerRenderedBox');
       const editorWrap = document.getElementById('drawerEditorWrap');
-      const rawText = STATE.drawerDoc && !STATE.editorDirty
+      const rawText = STATE.drawerDoc && !(drawerEditor && drawerEditor.ready)
         ? (STATE.drawerDoc.extracted_text || '')
         : document.getElementById('drawerEditorTextarea').value;
 
@@ -10026,6 +10196,7 @@
           renderedBox.innerHTML = renderSimpleMarkdown(rawText, STATE.searchKeywords);
         }
       }
+      return true;
     }
 
     function adjustDrawerFont(delta) {
@@ -10033,48 +10204,105 @@
       document.getElementById('drawerRenderedBox').style.fontSize = `${STATE.drawerFontSize}px`;
     }
 
-    async function saveDrawerOnlineDraft(alsoExportDocx = false) {
-      const fname = document.getElementById('drawerEditorFilename').value.trim();
-      const content = document.getElementById('drawerEditorTextarea').value;
+    async function saveDrawerOnlineDraft(alsoExportDocx = false, asCopy = false) {
+      const session = drawerEditor;
+      if (!session || !session.ready || session.pending || !STATE.can_edit) return;
+      if (session.copyOnly && !asCopy) { showToast(session.notice); return; }
+      if (session.workspace !== STATE.workspace_root) {
+        showToast('工作区已改变，请先下载当前稿。');
+        return;
+      }
+      const original = STATE.drawerDoc;
+      const enteredName = editorName().value;
+      let fname = enteredName.trim();
+      if (asCopy && original) {
+        const name = original.filename;
+        const dot = name.lastIndexOf('.');
+        const suggested = dot > 0 ? name.slice(0, dot) + '_副本' + name.slice(dot) : name + '_副本.txt';
+        const dlg = await showCustomDialog({
+          title: '另存 UTF-8 副本',
+          message: '另存后将继续编辑副本，已有文件不会被覆盖。位置：' +
+            (session.taskId ? '关联事项 #' + session.taskId : '材料库 / ' + session.category),
+          inputDefault: fname !== name ? fname : suggested
+        });
+        if (!dlg || !dlg.confirmed || session !== drawerEditor || session.pending) return;
+        fname = String(dlg.value || '').trim();
+      }
       if (!fname) { showToast('请输入文件名'); return; }
 
-      const res = await apiFetch('/api/docs/save-text', {
-        method: 'POST',
-        body: JSON.stringify({
-          doc_id: STATE.drawerDoc ? STATE.drawerDoc.id : null,
-          task_id: STATE.drawerTaskId,
-          category: STATE.libCategoryFilter || getDefaultCategory(),
-          filename: fname,
-          content
-        })
-      });
+      const content = editorText().value;
+      const version = session.version;
+      const docId = asCopy ? null : session.docId;
+      const expected = docId ? session.revision : null;
+      if (docId && !expected) { showToast('未取得完整原文，不能直接保存。'); return; }
+      if (STATE.editorDirty) flushEditorBackup(session);
+      session.pending = true;
+      renderEditorStatus();
+      let saved = false;
+      try {
+        const res = await apiFetch('/api/docs/save-text', {
+          method: 'POST',
+          body: JSON.stringify({
+            doc_id: docId, task_id: session.taskId, category: session.category,
+            sub_folder: session.taskId && original ? original.sub_folder : '',
+            filename: fname, content, workspace: session.workspace, expected_revision: expected
+          })
+        });
+        if (session !== drawerEditor) return;
+        const savedDoc = res.document;
+        if (!savedDoc || !savedDoc.id || !res.revision || (docId && docId !== savedDoc.id)) {
+          throw new Error('保存响应不完整，请先核对原件。');
+        }
 
-      clearEditorDirty(true);
-      const savedDoc = res.document || {};
-      STATE.drawerDoc = { ...savedDoc, extracted_text: content };
-      document.getElementById('drawerTitle').textContent = savedDoc.filename || fname;
-      document.getElementById('drawerTitle').title = '双击或按 F2 重命名该文件';
-      if (savedDoc.abs_path) document.getElementById('drawerPathText').textContent = savedDoc.abs_path;
-      const dlLink = document.getElementById('drawerDownloadLink');
-      if (dlLink && savedDoc.id) { dlLink.href = `/api/docs/${savedDoc.id}/download`; dlLink.style.display = 'inline-flex'; }
-      const renBtn = document.getElementById('btnDrawerRename');
-      if (renBtn) renBtn.style.display = STATE.can_edit ? 'inline-flex' : 'none';
-      document.getElementById('btnDrawerDelete').style.display = STATE.can_edit ? 'inline-flex' : 'none';
-      document.getElementById('btnDrawerOpenWps').style.display = STATE.is_localhost ? 'inline-flex' : 'none';
-      document.getElementById('btnDrawerFormatGw').style.display = 'inline-flex';
-      document.getElementById('btnDrawerFormatRedhead').style.display = 'inline-flex';
-      renderDrawerSiblingBar(STATE.drawerTaskId, savedDoc.id);
+        // 即使输入框已有 B，A 的成功响应仍需绑定文件与版本，下一次不能再新建。
+        saved = true;
+        session.docId = savedDoc.id;
+        session.revision = res.revision;
+        session.format = res.encoding + ' · ' + res.eol;
+        session.copyOnly = editorName().value !== enteredName;
+        STATE.drawerDoc = { ...savedDoc, is_editable_text: true, extracted_text: content };
+        if (!session.copyOnly) editorName().value = savedDoc.filename;
+        editorName().readOnly = true;
+        editorName().title = '双击抽屉标题可重命名文件';
+        if (version === session.version && !session.copyOnly && editorText().value === content) {
+          acknowledgeEditorBackup(session, content);
+          session.notice = '已保存 · ' + session.format;
+        } else {
+          STATE.editorDirty = true;
+          session.notice = session.copyOnly ? '文件名已更改，请按新名称另存副本。' : '上一版已保存，仍有未保存修改。';
+          flushEditorBackup(session);
+        }
 
-      if (res.task) {
-        updateSingleTaskInStateAndDOM(res.task);
-      } else {
-        await loadBootstrap();
-      }
+        editorField('drawerTitle').textContent = savedDoc.filename;
+        editorField('drawerTitle').title = '双击或按 F2 重命名该文件';
+        editorField('drawerSubMeta').textContent = '目录：' + savedDoc.category + ' | 更新：' + savedDoc.updated_at;
+        editorField('drawerPathText').textContent = editorField('drawerPathText').title = savedDoc.abs_path || '';
+        const dlLink = editorField('drawerDownloadLink');
+        dlLink.href = '/api/docs/' + savedDoc.id + '/download';
+        dlLink.textContent = '下载原件';
+        dlLink.style.display = 'inline-flex';
+        ['btnDrawerRename', 'btnDrawerDelete', 'btnDrawerFormatGw', 'btnDrawerFormatRedhead']
+          .forEach(id => { editorField(id).style.display = STATE.can_edit ? 'inline-flex' : 'none'; });
+        editorField('btnDrawerOpenWps').style.display = STATE.is_localhost ? 'inline-flex' : 'none';
+        if (res.task) updateSingleTaskInStateAndDOM(res.task);
+        else await loadBootstrap();
+        if (session !== drawerEditor) return;
+        renderDrawerSiblingBar(session.taskId, savedDoc.id);
 
-      if (alsoExportDocx && res.document && res.document.id) {
-        await quickFormatDocToGw(res.document.id, 'report');
-      } else {
-        showToast('已直接写入本地物理文件夹并更新 FTS5 全文检索索引！');
+        if (STATE.editorDirty) {
+          showToast(alsoExportDocx ? '仍有新修改，已暂停导出。请保存最新稿后再导出。' : (session.notice || '仍有未保存修改。'));
+        } else if (alsoExportDocx) {
+          await quickFormatDocToGw(session.docId, 'report');
+        } else showToast('已保存《' + savedDoc.filename + '》。');
+      } catch (err) {
+        if (session !== drawerEditor) return;
+        if (!saved && docId && [404, 409, 413, 428].includes(err.status)) session.copyOnly = true;
+        session.notice = (saved ? '文件已写入，但界面刷新失败：' : '保存失败：') + err.message;
+        if (STATE.editorDirty) flushEditorBackup(session);
+        showToast(session.notice);
+      } finally {
+        session.pending = false;
+        if (session === drawerEditor) renderEditorStatus();
       }
     }
 
@@ -10091,7 +10319,8 @@
     function previewTaskRawNotice(taskId) {
       const t = STATE.tasks.find(x => x.id === taskId);
       if (!t) return;
-      clearEditorDirty();
+      if (!canLeaveEditor()) return;
+      resetDrawerEditor();
       STATE.drawerDoc = { extracted_text: t.raw_notice_text || t.summary || '', abs_path: t.folder_abs_path };
       STATE.drawerTaskId = t.id;
       document.getElementById('drawerTitle').textContent = `【原始通知/来文记录】${t.title}`;
@@ -10102,6 +10331,8 @@
       document.getElementById('btnDrawerFormatGw').style.display = 'none';
       document.getElementById('btnDrawerFormatRedhead').style.display = 'none';
       setDrawerMode('doc');
+      editorField('drawerDownloadLink').style.display = 'none';
+      editorField('btnDrawerRename').style.display = 'none';
       document.getElementById('btnDrawerOpenWps').style.display = 'none';
       document.getElementById('btnDrawerOpenDir').style.display = STATE.is_localhost ? 'inline-flex' : 'none';
       document.getElementById('btnDrawerDelete').style.display = 'none';
@@ -10113,19 +10344,28 @@
     }
 
     async function attemptClosePreviewDrawer() {
-      if (STATE.editorDirty) {
+      const session = drawerEditor;
+      if (session && session.pending) { showToast('正在保存，请稍候。'); return; }
+      if (session && STATE.editorDirty) {
+        const version = session.version;
+        const backedUp = flushEditorBackup(session);
         const dlg = await showCustomDialog({
           title: '尚未保存草稿修改',
-          message: '您当前在编辑器中有未保存的文字修改，确定要直接关闭吗？（点击取消可返回按 Ctrl+S 保存）',
-          danger: true
+          message: backedUp ? '关闭后，未保存的修改将保留在本浏览器，可从“在线写稿”或“新建独立材料”恢复。'
+            : '浏览器备份失败，关闭将丢失当前修改。建议取消并下载当前稿。',
+          checkLabel: backedUp ? '同时删除本次浏览器草稿（不可撤销）' : null,
+          danger: !backedUp
         });
-        if (!dlg || !dlg.confirmed) return;
+        if (!dlg || !dlg.confirmed || session !== drawerEditor || session.pending || version !== session.version) return;
+        if (dlg.checked) {
+          try { localStorage.removeItem(session.key); } catch (_) { showToast('浏览器草稿删除失败。'); }
+        }
       }
       closePreviewDrawerForce();
     }
 
     function closePreviewDrawerForce() {
-      clearEditorDirty(true);
+      resetDrawerEditor();
       document.getElementById('drawerBackdrop').style.display = 'none';
       document.getElementById('previewDrawer').style.display = 'none';
       STATE.returnToTaskDrawerId = null;
@@ -10142,7 +10382,7 @@
     }
 
     function copyDrawerText() {
-      const txt = STATE.drawerDoc && STATE.drawerMode !== 'edit'
+      const txt = STATE.drawerDoc && !(drawerEditor && drawerEditor.ready)
         ? (STATE.drawerDoc.extracted_text || '')
         : document.getElementById('drawerEditorTextarea').value;
       copyText(txt, '已复制正文内容到剪贴板！');

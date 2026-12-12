@@ -69,6 +69,7 @@ from ai_engine import (
     extract_reference_terms,
 )
 from gw_formatter import build_gb9704_docx
+import gw_text_editor as text_editor
 from memory_store import (
     MIRROR_FILENAME as MEMORY_MIRROR_FILENAME,
     approve_memory,
@@ -4397,7 +4398,10 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
             return
         parsed_url = urllib.parse.urlparse(self.path)
         if parsed_url.path.startswith("/api/"):
-            self._run_workspace_api(self.handle_api_post, parsed_url.path)
+            try:
+                self._run_workspace_api(self.handle_api_post, parsed_url.path)
+            except text_editor.EditError as exc:
+                self._send_json({"error": str(exc)}, status=exc.status)
         else:
             self.send_error(404, "Not Found")
 
@@ -4863,9 +4867,13 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
             self._send_json({"recurring_rules": rules})
             return
 
-        m_prev = re.match(r"^/api/docs/(\d+)/preview$", path)
+        m_prev = re.match(r"^/api/docs/(\d+)/(preview|edit-source)$", path)
         if m_prev:
             doc_id = int(m_prev.group(1))
+            for_edit = m_prev.group(2) == "edit-source"
+            if for_edit and not can_edit:
+                self._send_json({"error": "需要编辑权限"}, status=403)
+                return
             ws_root = get_workspace_root(cfg)
             with DB_LOCK:
                 with db_conn() as conn:
@@ -4873,10 +4881,28 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
             if not row:
                 self._send_json({"error": "文件不存在"}, status=404)
                 return
+            file_path = ws_root / row["rel_path"]
+            if not _is_safe_subpath(file_path, ws_root):
+                self._send_json({"error": "非法路径"}, status=403)
+                return
             d = serialize_doc_light(row, ws_root=ws_root)
+            d["is_editable_text"] = False
+            if for_edit or (can_edit and file_path.suffix.lower() in text_editor.TEXT_EXTENSIONS):
+                try:
+                    source = text_editor.read(file_path)
+                except text_editor.EditError as exc:
+                    if for_edit:
+                        self._send_json({"error": str(exc)}, status=exc.status)
+                        return
+                    d["edit_block_reason"] = str(exc)
+                else:
+                    if for_edit:
+                        self._send_json({"id": doc_id, "content": source.content,
+                                         **source.metadata(ws_root, doc_id)})
+                        return
+                    d["is_editable_text"] = True
             d["extracted_text"] = row["extracted_text"] or ""
-            d["is_editable_text"] = Path(row["filename"]).suffix.lower() in (".md", ".txt", ".markdown", ".csv", ".json")
-            d["structured_preview"] = extract_structured_preview(ws_root / row["rel_path"], doc_id=doc_id)
+            d["structured_preview"] = extract_structured_preview(file_path, doc_id=doc_id)
             self._send_json({"document": d})
             return
 
@@ -5702,17 +5728,26 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
             now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             doc_id = body.get("doc_id")
             task_id = body.get("task_id")
-            content = str(body.get("content") or "")
-            content_bytes = content.encode("utf-8")
-            content_sig = _bytes_content_sig(content_bytes)
+            content = body.get("content")
+            if body.get("workspace") is not None and body["workspace"] != str(ws_root):
+                raise text_editor.EditError("工作区已切换，请先备份当前草稿。", 409)
+            if doc_id is not None and (type(doc_id) is not int or doc_id <= 0):
+                raise text_editor.EditError("文档编号无效。", 400)
+            if not doc_id:
+                if body.get("expected_revision") is not None:
+                    raise text_editor.EditError("缺少原文档编号。", 400)
+                source = text_editor.new_source(content)
+                content_sig = _bytes_content_sig(source.raw)
             filename = sanitize_filename(body.get("filename") or "新建材料草稿.md")
-            if not filename.lower().endswith((".md", ".txt", ".markdown")):
+            if Path(filename).suffix.lower() not in text_editor.TEXT_EXTENSIONS:
                 filename += ".md"
             raw_sf = str(body.get("sub_folder") or "").strip()
             sub_folder_clean = sanitize_filename(raw_sf) if raw_sf else ""
 
             with DB_LOCK:
                 with db_conn() as conn:
+                    # 串行化使用同一工作台数据库的写进程；原文件仍需单独校验。
+                    conn.execute("BEGIN IMMEDIATE")
                     if doc_id:
                         d_row = conn.execute("SELECT * FROM documents WHERE id = ?", (int(doc_id),)).fetchone()
                         if not d_row:
@@ -5722,14 +5757,16 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                         if not _is_safe_subpath(dest_path, ws_root):
                             self._send_json({"error": "非法路径"}, status=403)
                             return
-                        if dest_path.suffix.lower() not in (".md", ".txt", ".csv", ".json", ".log", ".yaml", ".yml", ".ini", ""):
-                            self._send_json({"error": f"禁止用纯文本覆写二进制文件 ({dest_path.suffix})"}, status=400)
-                            return
-                        dest_path.write_bytes(content_bytes)
+                        source = text_editor.replace(
+                            dest_path, content, body.get("expected_revision"), ws_root, doc_id,
+                            DATA_DIR / "text-history",
+                        )
+                        content = source.content
+                        content_sig = _bytes_content_sig(source.raw)
                         st = dest_path.stat()
                         conn.execute(
                             "UPDATE documents SET file_size = ?, mtime = ?, extracted_text = ?, content_hash = ?, updated_at = ? WHERE id = ?",
-                            (st.st_size, round(st.st_mtime, 2), content, content_sig, now_str, int(doc_id)),
+                            (st.st_size, st.st_mtime, content, content_sig, now_str, int(doc_id)),
                         )
                         _sync_fts_doc(conn, int(doc_id))
                         u_task = None
@@ -5740,7 +5777,8 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                         u_row = conn.execute("SELECT * FROM documents WHERE id = ?", (int(doc_id),)).fetchone()
                         res_doc = serialize_doc_light(u_row, ws_root=ws_root)
                         res_doc["extracted_text"] = content
-                        self._send_json({"ok": True, "document": res_doc, "task": u_task})
+                        self._send_json({"ok": True, "document": res_doc, "task": u_task,
+                                         **source.metadata(ws_root, doc_id)})
                         return
                     elif task_id:
                         t_row = conn.execute("SELECT * FROM tasks WHERE id = ?", (int(task_id),)).fetchone()
@@ -5749,7 +5787,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                             return
                         task_folder = ws_root / t_row["folder_rel_path"]
                         target_dir = (task_folder / sub_folder_clean) if sub_folder_clean else task_folder
-                        if not _is_safe_subpath(target_dir, task_folder):
+                        if not _is_safe_subpath(task_folder, ws_root) or not _is_safe_subpath(target_dir, task_folder):
                             self._send_json({"error": "非法子文件夹名称"}, status=400)
                             return
                         target_dir.mkdir(parents=True, exist_ok=True)
@@ -5760,8 +5798,8 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                                     gk.write_text("", encoding="utf-8")
                                 except Exception:
                                     pass
-                        dest_path = resolve_unique_dest_path(target_dir, filename, content_bytes)
-                        dest_path.write_bytes(content_bytes)
+                        dest_path = resolve_unique_dest_path(target_dir, filename)
+                        text_editor.create(dest_path, source.raw)
                         st = dest_path.stat()
                         rel_file = str(dest_path.relative_to(ws_root)).replace("\\", "/")
                         conn.execute(
@@ -5778,7 +5816,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                                 content_hash=excluded.content_hash,
                                 updated_at=excluded.updated_at
                             """,
-                            (int(task_id), dest_path.name, rel_file, t_row["category"], sub_folder_clean, st.st_size, round(st.st_mtime, 2), content, now_str, now_str, content_sig),
+                            (int(task_id), dest_path.name, rel_file, t_row["category"], sub_folder_clean, st.st_size, st.st_mtime, content, now_str, now_str, content_sig),
                         )
                         new_doc_id = int(conn.execute("SELECT id FROM documents WHERE rel_path = ?", (rel_file,)).fetchone()["id"])
                         _sync_fts_doc(conn, new_doc_id)
@@ -5787,13 +5825,16 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                         u_task = serialize_task(conn, conn.execute("SELECT * FROM tasks WHERE id = ?", (int(task_id),)).fetchone(), include_refs=False, ws_root=ws_root)
                         u_doc = serialize_doc_light(conn.execute("SELECT * FROM documents WHERE id = ?", (new_doc_id,)).fetchone(), ws_root=ws_root)
                         u_doc["extracted_text"] = content
-                        self._send_json({"ok": True, "document": u_doc, "task": u_task})
+                        self._send_json({"ok": True, "document": u_doc, "task": u_task,
+                                         **source.metadata(ws_root, new_doc_id)})
                         return
                     else:
                         cat = sanitize_filename(body.get("category") or DEFAULT_LIBRARY_CATEGORY)
+                        if not _is_safe_subpath(ws_root / cat, ws_root):
+                            raise text_editor.EditError("非法目录", 403)
                         cat_dir = ensure_category_dir(ws_root, cat, scope="task")
-                        dest_path = resolve_unique_dest_path(cat_dir, filename, content_bytes)
-                        dest_path.write_bytes(content_bytes)
+                        dest_path = resolve_unique_dest_path(cat_dir, filename)
+                        text_editor.create(dest_path, source.raw)
                         st = dest_path.stat()
                         rel_file = str(dest_path.relative_to(ws_root)).replace("\\", "/")
                         conn.execute(
@@ -5810,14 +5851,15 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                                 content_hash=excluded.content_hash,
                                 updated_at=excluded.updated_at
                             """,
-                            (dest_path.name, rel_file, cat, st.st_size, round(st.st_mtime, 2), content, now_str, now_str, content_sig),
+                            (dest_path.name, rel_file, cat, st.st_size, st.st_mtime, content, now_str, now_str, content_sig),
                         )
                         new_doc_id = int(conn.execute("SELECT id FROM documents WHERE rel_path = ?", (rel_file,)).fetchone()["id"])
                         _sync_fts_doc(conn, new_doc_id)
                         conn.commit()
                         u_doc = serialize_doc_light(conn.execute("SELECT * FROM documents WHERE id = ?", (new_doc_id,)).fetchone(), ws_root=ws_root)
                         u_doc["extracted_text"] = content
-                        self._send_json({"ok": True, "document": u_doc})
+                        self._send_json({"ok": True, "document": u_doc,
+                                         **source.metadata(ws_root, new_doc_id)})
                         return
 
         m_fmt = re.match(r"^/api/docs/(\d+)/format-gw$", path)
@@ -5848,26 +5890,45 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                                 break
 
             src_abs = ws_root / d_dict["rel_path"]
+            if not _is_safe_subpath(src_abs, ws_root):
+                raise text_editor.EditError("非法路径", 403)
+            expected = body.get("expected_revision")
+            if src_abs.suffix.lower() in text_editor.TEXT_EXTENSIONS:
+                source = text_editor.read(src_abs, for_export=True)
+                if expected is not None and text_editor.revision(source.raw, ws_root, doc_id) != expected:
+                    raise text_editor.EditError("原件版本已改变，取消导出，请重新核对原件。", 409)
+                raw_text = source.content
+            elif expected is not None:
+                raise text_editor.EditError("原件类型已改变，取消导出。", 409)
+            else:
+                raw_text = d_dict["extracted_text"] or ""
             stem = re.sub(r"^(\[材料\]_|\[来文\]_|【材料】_|【来文】_)+", "", Path(d_dict["filename"]).stem)
             out_name = sanitize_filename(f"{stem}_国标排版.docx")
-            out_abs = resolve_unique_dest_path(src_abs.parent, out_name, b"")
 
             doc_num = custom_doc_num if mode == "redhead" else ""
             if mode == "redhead" and not doc_num:
                 doc_num = t_doc_num
             org_name = custom_org or default_org
-            raw_text = d_dict["extracted_text"] or ""
 
-            build_gb9704_docx(
-                output_path=out_abs,
-                raw_text=raw_text,
-                title=stem,
-                doc_number=doc_num,
-                issuing_org=org_name,
-                mode=mode,
-                xkl_gw_cli=cfg.get("xkl_gw_cli", ""),
-                redhead_profile=redhead_profile,
-            )
+            # 消耗较长的排版不占用数据库锁；只发布已完整生成的文件。
+            with tempfile.TemporaryDirectory(prefix=".gw-format-", dir=str(src_abs.parent)) as tmp:
+                staged_docx = Path(tmp) / "draft.docx"
+                build_gb9704_docx(
+                    output_path=staged_docx,
+                    raw_text=raw_text,
+                    title=stem,
+                    doc_number=doc_num,
+                    issuing_org=org_name,
+                    mode=mode,
+                    xkl_gw_cli=cfg.get("xkl_gw_cli", ""),
+                    redhead_profile=redhead_profile,
+                )
+                if expected is not None:
+                    latest = text_editor.read(src_abs, for_export=True)
+                    if text_editor.revision(latest.raw, ws_root, doc_id) != expected:
+                        raise text_editor.EditError("排版期间原件有变化，已取消导出。", 409)
+                out_abs = resolve_unique_dest_path(src_abs.parent, out_name)
+                text_editor.publish_new(staged_docx, out_abs)
             st = out_abs.stat()
             ext_text, ftype = extract_document_text(out_abs)
             csig = _file_content_sig(out_abs)
