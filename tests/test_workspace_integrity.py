@@ -327,3 +327,33 @@ class WorkspaceTest(unittest.TestCase):
             self.assertGreater(self.sync()["deferred"], 0)
         self.sync()
         self.assertEqual(self.query("SELECT extracted_text FROM documents"), [{"extracted_text": "new text"}])
+
+    def edit_readme(self, path, old, new, preserve_time=False):
+        data = path.read_text(encoding="utf8")
+        self.assertIn(old, data)
+        st = path.stat()
+        path.write_text(data.replace(old, new, 1), encoding="utf8")
+        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + (0 if preserve_time else 2000000000)))
+
+    def test_file_and_web_completion_share_schedule_transitions(self):
+        t = self.new_task()
+        folder = self.ws / t["folder_rel_path"]
+        readme = folder / "00_事项要求与进展.md"
+        for status in ("pending", "done"):
+            self.request("POST", "/api/schedules", {
+                "title": "阶段安排", "start_date": "2028-05-11", "task_id": t["id"], "status": status
+            })
+        self.edit_readme(readme, "🔄 进行中", "✅ 已完成（归档）")
+        self.assertEqual(self.sync()["reverse_synced_tasks"], 1)
+        self.assertEqual([r["status"] for r in self.query("SELECT status FROM schedules ORDER BY id")],
+                         ["done", "done"])
+        self.assertTrue(self.query("SELECT completed_at FROM tasks")[0]["completed_at"])
+        self.edit_readme(readme, "✅ 已完成（归档）", "🔄 进行中")
+        self.sync()
+        self.assertEqual([r["status"] for r in self.query("SELECT status FROM schedules ORDER BY id")],
+                         ["pending", "done"])
+        self.assertFalse(self.query("SELECT completed_at FROM tasks")[0]["completed_at"])
+        folder.rename(self.base / "移出事项")
+        self.sync()
+        self.assertFalse(self.query("SELECT * FROM tasks"))
+        self.assertEqual([r["task_id"] for r in self.query("SELECT task_id FROM schedules")], [None, None])

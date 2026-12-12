@@ -1368,6 +1368,8 @@ def _parse_and_reverse_sync_readme(conn: sqlite3.Connection, task_id: int, readm
         comp_at = row["completed_at"] or ""
         if new_status == "archived" and row["status"] != "archived":
             comp_at = now_str
+        elif new_status != "archived":
+            comp_at = ""
 
         conn.execute(
             """
@@ -1402,6 +1404,7 @@ def _parse_and_reverse_sync_readme(conn: sqlite3.Connection, task_id: int, readm
                 task_id,
             ),
         )
+        sync_schedules_on_task_status_change(conn, task_id, row["status"], new_status)
         return True
     except Exception as e:
         logger.warning("Reverse sync task readme failed (task_id=%s, path=%s): %s", task_id, readme_path, e)
@@ -2170,6 +2173,7 @@ def sync_filesystem(force: bool = False) -> Dict[str, int]:
                 for tid, t_obj in tasks.items():
                     frel = t_obj.get("folder_rel_path") or ""
                     if frel and not (ws_root / frel).exists():
+                        cleanup_schedules_on_task_delete(conn, tid)
                         conn.execute("DELETE FROM tasks WHERE id = ?", (tid,))
                         stats["removed"] += 1
 
