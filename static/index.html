@@ -6341,11 +6341,11 @@
       const progLogs = t.progress_logs || [];
       const progHtml = progLogs.map((p, idx) => `
         <li class="prog-item">
-          <span class="prog-time">[${escapeHtml(p.time)}]</span><span class="prog-text" ${STATE.can_edit ? `ondblclick="startInlineEditProgress(this, ${t.id}, ${idx})" title="双击直接编辑进展"` : ''}>${escapeHtml(p.text)}</span>
+          <span class="prog-time">[${escapeHtml(p.time)}]</span><span class="prog-text" ${STATE.can_edit ? `data-progress-id="${escapeHtml(p.id)}" ondblclick="startInlineEditProgress(this, ${t.id}, this.dataset.progressId)" title="双击直接编辑进展"` : ''}>${escapeHtml(p.text)}</span>
           ${STATE.can_edit ? `
             <span class="prog-ops">
-              <button class="btn btn-xs" style="padding:1px 4px;" onclick="editProgressPrompt(${t.id}, ${idx})" title="编辑此进展">${ico('edit')}</button>
-              <button class="btn btn-xs" style="padding:1px 4px;" onclick="deleteProgressItem(${t.id}, ${idx})" title="直接删除（支持5秒内撤销）">${ico('x')}</button>
+              <button class="btn btn-xs" style="padding:1px 4px;" data-progress-id="${escapeHtml(p.id)}" onclick="editProgressPrompt(${t.id}, this.dataset.progressId)" title="编辑此进展">${ico('edit')}</button>
+              <button class="btn btn-xs" style="padding:1px 4px;" data-progress-id="${escapeHtml(p.id)}" onclick="deleteProgressItem(${t.id}, this.dataset.progressId)" title="直接删除（支持5秒内撤销）">${ico('x')}</button>
             </span>
           ` : ''}
         </li>
@@ -6643,9 +6643,9 @@
       });
     }
 
-    async function editProgressPrompt(taskId, index) {
+    async function editProgressPrompt(taskId, id) {
       const t = (STATE.tasks || []).find(x => x.id === taskId);
-      const item = t && t.progress_logs && t.progress_logs[index];
+      const item = ((t && t.progress_logs) || []).find(row => row.id === id);
       if (!item) return;
       const dlg = await showCustomDialog({
         title: '编辑进展记录',
@@ -6655,16 +6655,16 @@
       if (!dlg || !dlg.confirmed || !dlg.value || !dlg.value.trim()) return;
       const res = await apiFetch(`/api/tasks/${taskId}`, {
         method: 'PUT',
-        body: JSON.stringify({ edit_progress: { index, text: dlg.value.trim() } })
+        body: JSON.stringify({ edit_progress: { id: item.id, revision: item.revision, text: dlg.value.trim() } })
       });
       if (res.task) updateSingleTaskInStateAndDOM(res.task);
       showToast('进展记录已更新');
     }
 
-    function startInlineEditProgress(spanEl, taskId, index) {
+    function startInlineEditProgress(spanEl, taskId, id) {
       if (!STATE.can_edit) return;
       const t = (STATE.tasks || []).find(x => x.id === taskId);
-      const item = t && t.progress_logs && t.progress_logs[index];
+      const item = ((t && t.progress_logs) || []).find(row => row.id === id);
       if (!item) return;
       const orig = item.text || '';
       const inp = document.createElement('input');
@@ -6682,7 +6682,7 @@
         if (save && val && val !== orig) {
           const res = await apiFetch(`/api/tasks/${taskId}`, {
             method: 'PUT',
-            body: JSON.stringify({ edit_progress: { index, text: val } })
+            body: JSON.stringify({ edit_progress: { id: item.id, revision: item.revision, text: val } })
           });
           if (res.task) updateSingleTaskInStateAndDOM(res.task);
           showToast('进展记录已更新');
@@ -6697,44 +6697,48 @@
       });
     }
 
-    async function deleteProgressItem(taskId, index) {
+    async function deleteProgressItem(taskId, id) {
       const t = (STATE.tasks || []).find(x => x.id === taskId);
-      const snapshot = t ? JSON.parse(JSON.stringify(t.progress_logs || [])) : null;
-      const res = await apiFetch(`/api/tasks/${taskId}`, {
+      const logs = t ? t.progress_logs || [] : [];
+      const index = logs.findIndex(row => row.id === id);
+      const item = logs[index];
+      if (!item) return;
+      const restore = {
+        entries: [item],
+        after: index > 0 ? logs[index - 1].id : null,
+        before: index + 1 < logs.length ? logs[index + 1].id : null
+      };
+      const res = await apiFetch('/api/tasks/' + taskId, {
         method: 'PUT',
-        body: JSON.stringify({ delete_progress: index })
+        body: JSON.stringify({ delete_progress: { id: item.id, revision: item.revision } })
       });
       if (res.task) updateSingleTaskInStateAndDOM(res.task);
-      if (snapshot) {
-        showUndoToast('已删除该条进展记录', async () => {
-          const r2 = await apiFetch(`/api/tasks/${taskId}`, {
-            method: 'PUT',
-            body: JSON.stringify({ progress_logs: snapshot })
-          });
-          if (r2.task) updateSingleTaskInStateAndDOM(r2.task);
-          showToast('已撤销删除，进展记录已恢复');
+      showUndoToast('已删除该条进展记录', async () => {
+        const r2 = await apiFetch('/api/tasks/' + taskId, {
+          method: 'PUT',
+          body: JSON.stringify({ restore_progress: restore })
         });
-      } else {
-        showToast('已删除该条进展记录');
-      }
+        if (r2.task) updateSingleTaskInStateAndDOM(r2.task);
+        showToast('已撤销删除，进展记录已恢复');
+      });
     }
 
     async function clearAllProgress(taskId) {
       const t = (STATE.tasks || []).find(x => x.id === taskId);
-      const snapshot = t ? JSON.parse(JSON.stringify(t.progress_logs || [])) : [];
-      if (snapshot.length === 0) return;
-      const res = await apiFetch(`/api/tasks/${taskId}`, {
+      const snapshot = t ? t.progress_logs || [] : [];
+      if (!snapshot.length) return;
+      const res = await apiFetch('/api/tasks/' + taskId, {
         method: 'PUT',
-        body: JSON.stringify({ clear_progress: true })
+        body: JSON.stringify({ clear_progress: true, progress_revision: t.progress_revision })
       });
       if (res.task) updateSingleTaskInStateAndDOM(res.task);
-      showUndoToast(`已清空 ${snapshot.length} 条进展记录`, async () => {
-        const r2 = await apiFetch(`/api/tasks/${taskId}`, {
+      showUndoToast('已清空 ' + snapshot.length + ' 条进展记录', async () => {
+        const r2 = await apiFetch('/api/tasks/' + taskId, {
           method: 'PUT',
-          body: JSON.stringify({ progress_logs: snapshot })
+          body: JSON.stringify({ restore_progress: { entries: snapshot } })
         });
         if (r2.task) updateSingleTaskInStateAndDOM(r2.task);
-        showToast('已撤销清空，全部进展记录已恢复');
+        showToast('已恢复清空前的进展记录，并保留新记录');
       });
     }
 
@@ -7532,11 +7536,11 @@
       const progLogs = t.progress_logs || [];
       const progHtml = progLogs.map((p, idx) => `
         <li class="prog-item">
-          <span class="prog-time">[${escapeHtml(p.time)}]</span><span class="prog-text" ${STATE.can_edit ? `ondblclick="startInlineEditProgress(this, ${t.id}, ${idx})" title="双击直接编辑进展"` : ''}>${escapeHtml(p.text)}</span>
+          <span class="prog-time">[${escapeHtml(p.time)}]</span><span class="prog-text" ${STATE.can_edit ? `data-progress-id="${escapeHtml(p.id)}" ondblclick="startInlineEditProgress(this, ${t.id}, this.dataset.progressId)" title="双击直接编辑进展"` : ''}>${escapeHtml(p.text)}</span>
           ${STATE.can_edit ? `
             <span class="prog-ops">
-              <button class="btn btn-xs" style="padding:1px 4px;" onclick="editProgressPrompt(${t.id}, ${idx})" title="编辑此进展">${ico('edit')}</button>
-              <button class="btn btn-xs" style="padding:1px 4px;" onclick="deleteProgressItem(${t.id}, ${idx})" title="直接删除（支持5秒内撤销）">${ico('x')}</button>
+              <button class="btn btn-xs" style="padding:1px 4px;" data-progress-id="${escapeHtml(p.id)}" onclick="editProgressPrompt(${t.id}, this.dataset.progressId)" title="编辑此进展">${ico('edit')}</button>
+              <button class="btn btn-xs" style="padding:1px 4px;" data-progress-id="${escapeHtml(p.id)}" onclick="deleteProgressItem(${t.id}, this.dataset.progressId)" title="直接删除（支持5秒内撤销）">${ico('x')}</button>
             </span>
           ` : ''}
         </li>

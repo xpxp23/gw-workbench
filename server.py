@@ -45,6 +45,8 @@ import urllib.parse
 import zipfile
 from datetime import datetime, date, timedelta
 from http import cookies
+
+import workbench_progress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Set, Tuple
@@ -938,8 +940,7 @@ def write_task_readme_file(conn: sqlite3.Connection, task_id: int) -> None:
 
     md_lines.extend(["", "## 三、实时进展流水"])
     if progress_list:
-        for p in progress_list:
-            md_lines.append(f"- **`{p.get('time', '')}`**：{p.get('text', '')}")
+        md_lines.extend(workbench_progress.format_markdown(progress_list, task_id))
     else:
         md_lines.append("- （暂无进展记录）")
 
@@ -1153,31 +1154,14 @@ def _parse_and_reverse_sync_readme(conn: sqlite3.Connection, task_id: int, readm
             new_checklist = parsed_chk
 
         old_progress = json.loads(row["progress_json"] or "[]")
-        old_time_by_text = {
-            str(p.get("text") or "").strip(): str(p.get("time") or "").strip()
-            for p in old_progress
-            if isinstance(p, dict) and str(p.get("text") or "").strip()
-        }
         file_mtime_ts = readme_path.stat().st_mtime
         stable_fallback_time = datetime.fromtimestamp(file_mtime_ts).strftime("%m-%d %H:%M")
-
-        new_progress = old_progress
+        new_progress = workbench_progress.normalize(old_progress, task_id)
         m_prog = re.search(r"^## 三、实时进展流水[^\n]*\n+([\s\S]*?)(?=\n+^## 四、|\Z)", raw, flags=re.MULTILINE)
         if m_prog is not None:
-            parsed_prog = []
-            for ln in m_prog.group(1).splitlines():
-                ln_s = ln.strip()
-                if not ln_s.startswith("-") or "暂无进展记录" in ln_s:
-                    continue
-                pm = re.match(r"^-\s*\*\*`?([^`*]+)`?\*\*[：:]\s*(.+)$", ln_s)
-                if pm:
-                    parsed_prog.append({"time": pm.group(1).strip(), "text": pm.group(2).strip()})
-                else:
-                    plain_p = re.sub(r"^-\s*", "", ln_s).strip()
-                    if plain_p:
-                        kept_time = old_time_by_text.get(plain_p, stable_fallback_time)
-                        parsed_prog.append({"time": kept_time, "text": plain_p})
-            new_progress = parsed_prog
+            new_progress = workbench_progress.parse_markdown(
+                m_prog.group(1), old_progress, task_id, stable_fallback_time
+            )
 
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         new_mtime = round(file_mtime_ts, 2)
@@ -2349,7 +2333,9 @@ def serialize_task(
     t = dict(row)
     t.pop("readme_mtime", None)
     t["checklist"] = json.loads(t.pop("checklist_json", "[]") or "[]")
-    t["progress_logs"] = json.loads(t.pop("progress_json", "[]") or "[]")
+    progress = workbench_progress.normalize(json.loads(t.pop("progress_json", "[]") or "[]"), int(t["id"]))
+    t["progress_logs"] = workbench_progress.serialized(progress, int(t["id"]))
+    t["progress_revision"] = workbench_progress.revision(progress)
     t["is_pinned"] = bool(t.get("is_pinned", 0))
     t["is_collapsed"] = bool(t.get("is_collapsed", 0))
     t["deadline_info"] = compute_deadline_badge(t.get("deadline", ""), t.get("status", "in_progress"))
@@ -7107,26 +7093,17 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                     elif new_status != "archived":
                         completed_at = ""
 
-                    progress_list = json.loads(t["progress_json"] or "[]")
-                    if body.get("append_progress"):
-                        progress_list.insert(0, {
-                            "time": datetime.now().strftime("%m-%d %H:%M"),
-                            "text": str(body["append_progress"]).strip(),
-                        })
-                    elif body.get("edit_progress") and isinstance(body["edit_progress"], dict):
-                        ep = body["edit_progress"]
-                        ep_idx = ep.get("index")
-                        ep_txt = str(ep.get("text") or "").strip()
-                        if isinstance(ep_idx, int) and 0 <= ep_idx < len(progress_list) and ep_txt:
-                            progress_list[ep_idx]["text"] = ep_txt
-                    elif body.get("delete_progress") is not None:
-                        dp_idx = body.get("delete_progress")
-                        if isinstance(dp_idx, int) and 0 <= dp_idx < len(progress_list):
-                            progress_list.pop(dp_idx)
-                    elif body.get("clear_progress"):
-                        progress_list = []
-                    elif body.get("progress_logs") is not None:
-                        progress_list = body["progress_logs"]
+                    try:
+                        progress_list = workbench_progress.apply(
+                            json.loads(t["progress_json"] or "[]"),
+                            task_id, body, datetime.now().strftime("%m-%d %H:%M"),
+                        )
+                    except workbench_progress.ProgressConflict as exc:
+                        self._send_json({"error": str(exc)}, status=409)
+                        return
+                    except ValueError as exc:
+                        self._send_json({"error": str(exc)}, status=400)
+                        return
 
                     checklist = json.loads(t["checklist_json"] or "[]")
                     if body.get("toggle_check_id"):
