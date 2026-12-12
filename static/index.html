@@ -3964,6 +3964,22 @@
     </div>
   </div>
 
+  <div class="modal-backdrop" id="workspaceRecovery" style="z-index:480;">
+    <section class="modal" role="alertdialog" aria-modal="true" aria-labelledby="workspaceRecoveryTitle"
+             style="width:min(510px,96vw);">
+      <div class="modal-header" id="workspaceRecoveryTitle">资料库未连接</div>
+      <p>为保留原有资料和记录，已暂停写入及同步。请确认资料盘已挂载。</p>
+      <div id="workspaceRecoveryLocal" class="form-group">
+        <label for="workspaceRecoveryRoot">原资料库路径</label>
+        <input class="form-control" id="workspaceRecoveryRoot" type="text" />
+        <small>若原目录已移动，请填写迁移后的完整路径。请保留隐藏的 .gw-workspace-id 文件。</small>
+      </div>
+      <p id="workspaceRecoveryError" role="status" style="color:var(--danger);"></p>
+      <div class="modal-footer"><button class="btn btn-primary" id="workspaceReconnectBtn"
+        onclick="reconnectWorkspace()">重新连接</button></div>
+    </section>
+  </div>
+
   <!-- 弹窗：系统设置 -->
   <div class="modal-backdrop" id="settingsModalBackdrop">
     <div class="modal" style="width:min(760px,96vw);">
@@ -3973,8 +3989,9 @@
       </div>
       <div class="form-grid">
         <div class="form-group">
-          <label>本地物理资料库根目录路径</label>
+          <label for="cfgWorkspaceRoot">本机资料库路径</label>
           <input type="text" id="cfgWorkspaceRoot" class="form-control" />
+          <small>仅用于重新定位本资料库。先整体迁移原目录（含隐藏文件），不要指向空目录或其他资料库。</small>
         </div>
         <div class="form-group">
           <label>默认本单位落款署名（用于国标排版与写稿落款）</label>
@@ -5019,6 +5036,18 @@
       try {
         const data = await apiFetch('/api/bootstrap');
         if (seq !== _bootstrapSeq) return;
+        const recovery = document.getElementById('workspaceRecovery');
+        if (data.workspace_error) {
+          const local = !!data.is_localhost;
+          document.getElementById('workspaceRecoveryLocal').hidden = !local;
+          const input = document.getElementById('workspaceRecoveryRoot');
+          input.disabled = !local;
+          if (recovery.style.display !== 'flex') input.value = data.workspace_root || '';
+          document.getElementById('workspaceRecoveryError').textContent = local ? '' : '请联系主机管理员重新连接资料库，再点击重试。';
+          recovery.style.display = 'flex';
+          return;
+        }
+        recovery.style.display = 'none';
         STATE = { ...STATE, ...data };
         _LAST_BOOTSTRAP_AT = Date.now();
         apiFetch('/api/state-hash').then(r => { if (r && r.hash) window._LAST_STATE_HASH = r.hash; }).catch(() => {});
@@ -10163,7 +10192,27 @@
       }
     }
 
+    async function reconnectWorkspace() {
+      const input = document.getElementById('workspaceRecoveryRoot');
+      const btn = document.getElementById('workspaceReconnectBtn');
+      if (btn.disabled) return;
+      btn.disabled = true;
+      try {
+        if (!input.disabled) {
+          const root = input.value.trim();
+          if (!root) throw new Error('请填写原资料库路径。');
+          await apiFetch('/api/settings', { method: 'POST', body: JSON.stringify({workspace_root: root}) });
+        }
+        await loadBootstrap();
+      } catch (e) {
+        document.getElementById('workspaceRecoveryError').textContent = e.message;
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
     function openSettingsModal() {
+      document.getElementById('cfgWorkspaceRoot').disabled = !STATE.is_localhost;
       document.getElementById('cfgWorkspaceRoot').value = STATE.workspace_root || '';
       document.getElementById('cfgDefaultOrg').value = STATE.default_org_name || '县应急管理局';
       document.getElementById('cfgViewPwd').value = '';
@@ -10242,6 +10291,13 @@
         ip_whitelist: wlVal,
         prefix_archived_folder: document.getElementById('cfgPrefixArchived').checked
       };
+      if (!STATE.is_localhost) {
+        delete payload.workspace_root;
+        delete payload.xkl_gw_cli;
+      } else if (!payload.workspace_root) {
+        showToast('资料库路径不能为空。');
+        return;
+      }
       await apiFetch('/api/settings', { method: 'POST', body: JSON.stringify(payload) });
       document.getElementById('settingsModalBackdrop').style.display = 'none';
       await loadBootstrap();

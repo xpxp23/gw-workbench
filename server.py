@@ -425,28 +425,107 @@ def get_access_log(limit: int = 100) -> List[Dict[str, Any]]:
     return items[-max(1, min(limit, _ACCESS_LOG_MAX)):][::-1]
 
 
-def get_workspace_root(cfg: Optional[Dict[str, Any]] = None) -> Path:
-    c = cfg or load_config()
-    raw = str(c.get("workspace_root") or "").strip()
-    fallback = (BASE_DIR / "workspace_files").resolve()
-    if not raw:
-        p = fallback
-    else:
-        p = Path(raw).expanduser()
-        if not p.is_absolute():
-            p = (BASE_DIR / p).resolve()
-        else:
-            try:
-                p = p.resolve()
-            except Exception:
-                pass
+WORKSPACE_MARKER = ".gw-workspace-id"
+_WORKSPACE_BINDING = None  # (数据库绝对路径，资料根目录，标识)。仅在初始化/重新定位时切换。
+
+
+class WorkspaceUnavailable(RuntimeError):
+    """不能确认资料库身份时保留原始资料及数据库，不切换到回退目录。"""
+
+
+def _workspace_path(cfg: Dict[str, Any]) -> Path:
+    raw = str(cfg.get("workspace_root") or "").strip() or "workspace_files"
     try:
-        p.mkdir(parents=True, exist_ok=True)
-        return p
-    except OSError as e:
-        logger.warning("Configured workspace_root %s is unusable (%s), falling back to %s", p, e, fallback)
-        fallback.mkdir(parents=True, exist_ok=True)
-        return fallback
+        root = Path(raw).expanduser()
+        return (root if root.is_absolute() else BASE_DIR / root).resolve()
+    except (OSError, RuntimeError, ValueError) as e:
+        raise WorkspaceUnavailable("无法读取资料库路径，请检查挂载点。") from e
+
+
+def _workspace_marker(root: Path) -> str:
+    marker = root / WORKSPACE_MARKER
+    try:
+        if marker.is_symlink():
+            raise WorkspaceUnavailable("资料库标识不是普通文件。")
+        with marker.open("r", encoding="ascii") as stream:
+            return stream.read(80).strip()
+    except (OSError, UnicodeError):
+        return ""
+
+
+def _check_workspace_contents(conn: sqlite3.Connection, root: Path) -> None:
+    # 仅首次旧库绑定、显式迁移时执行。仅带走标识而漏掉资料不能触发清理。
+    for table in ("tasks", "archives", "important_records"):
+        for row in conn.execute(f"SELECT folder_rel_path FROM {table} WHERE folder_rel_path != ''"):
+            if not (root / row[0]).is_dir():
+                raise WorkspaceUnavailable("原事项或存档目录不完整，请确认已挂载或完整还原资料库。")
+    for row in conn.execute("SELECT rel_path FROM documents WHERE rel_path != ''"):
+        if not (root / row[0]).is_file():
+            raise WorkspaceUnavailable("资料库缺少已登记的原件，未切换路径。请核对完整备份。")
+
+
+def _bind_workspace(conn: sqlite3.Connection, cfg: Dict[str, Any]) -> Tuple[Path, Path, str]:
+    root = _workspace_path(cfg)
+    conn.execute("CREATE TABLE IF NOT EXISTS workspace_identity ("
+                 "singleton INTEGER PRIMARY KEY CHECK(singleton=1), workspace_id TEXT NOT NULL, root_path TEXT NOT NULL)")
+    row = conn.execute("SELECT workspace_id, root_path FROM workspace_identity WHERE singleton=1").fetchone()
+    if row:
+        identity = row["workspace_id"]
+        if not identity or _workspace_marker(root) != identity:
+            raise WorkspaceUnavailable("资料库离线或标识不匹配，已暂停写入与同步。请重新挂载或定位原资料库（含 .gw-workspace-id）。")
+        if Path(row["root_path"]) != root:
+            _check_workspace_contents(conn, root)
+            conn.execute("UPDATE workspace_identity SET root_path=? WHERE singleton=1", (str(root),))
+    else:
+        _check_workspace_contents(conn, root)
+        root.mkdir(parents=True, exist_ok=True)
+        marker = root / WORKSPACE_MARKER
+        identity = os.urandom(16).hex()
+        try:
+            with marker.open("x", encoding="ascii") as stream:
+                stream.write(identity + "\n")
+        except FileExistsError as e:
+            raise WorkspaceUnavailable("该目录已属于另一数据库，请恢复配套数据库和资料库，不要删除标识文件。") from e
+        conn.execute("INSERT INTO workspace_identity VALUES (1,?,?)", (identity, str(root)))
+    return (DB_PATH.resolve(), root, identity)
+
+
+def get_workspace_root(cfg: Optional[Dict[str, Any]] = None) -> Path:
+    root = _workspace_path(cfg or load_config())
+    binding = _WORKSPACE_BINDING
+    if not binding or binding[:2] != (DB_PATH.resolve(), root) or _workspace_marker(root) != binding[2]:
+        raise WorkspaceUnavailable("资料库未连接，已暂停写入和同步。请在本机重新挂载或定位完整资料库。")
+    return root
+
+
+def workspace_is_available() -> bool:
+    try:
+        get_workspace_root()
+        return True
+    except WorkspaceUnavailable:
+        return False
+
+
+def _save_settings_with_workspace(cfg: Dict[str, Any]) -> None:
+    global _WORKSPACE_BINDING, _FILE_STAT_SNAPSHOT, _LAST_SYNC_TIME
+    # 与同步保持相同锁顺序。先校验，失败时配置、数据库和旧的绑定均不变。
+    with _SYNC_RUNNING_LOCK, DB_LOCK:
+        previous = load_config()
+        with db_conn() as conn:
+            binding = _bind_workspace(conn, cfg)
+            try:
+                save_config(cfg)
+                conn.commit()
+            except Exception:
+                save_config(previous)
+                raise
+        if binding != _WORKSPACE_BINDING:
+            _WORKSPACE_BINDING = binding
+            with _SYNC_STATE_LOCK:
+                _FILE_STAT_SNAPSHOT = {}
+                _LAST_SYNC_TIME = 0.0
+            with _STATIC_DIR_SNAP_LOCK:
+                _STATIC_DIR_SNAP_CACHE.clear()
 
 
 def ensure_category_dir(ws_root: Path, cat_name: str, scope: str = "task") -> Path:
@@ -714,6 +793,7 @@ def _upgrade_base_schema(cur: sqlite3.Cursor) -> None:
 
 
 def init_db() -> None:
+    global _WORKSPACE_BINDING
     if sqlite3.sqlite_version_info < (3, 24, 0):
         raise RuntimeError("需要 SQLite 3.24.0 或更高版本（含 UPSERT 支持），当前为 " + sqlite3.sqlite_version)
     cfg = load_config()
@@ -895,7 +975,16 @@ def init_db() -> None:
         cfg["fts_version"] = 3
         save_config(cfg)
 
-    ws_root = get_workspace_root()
+    try:
+        with DB_LOCK, db_conn() as conn:
+            binding = _bind_workspace(conn, cfg)
+            conn.commit()
+            _WORKSPACE_BINDING = binding
+        ws_root = get_workspace_root(cfg)
+    except (WorkspaceUnavailable, OSError) as e:
+        _WORKSPACE_BINDING = None
+        logger.error("工作区未连接，保留数据库，等待本机重新定位：%s", e)
+        return
     for cat in DEFAULT_CATEGORIES:
         ensure_category_dir(ws_root, cat, scope="task")
     for acat in DEFAULT_ARCHIVE_CATEGORIES:
@@ -1661,7 +1750,11 @@ def sync_filesystem(force: bool = False) -> Dict[str, int]:
     """
     global _LAST_SYNC_TIME, _FILE_STAT_SNAPSHOT, _LAST_SYNC_STATS
     stats = {"added": 0, "updated": 0, "removed": 0, "moved_tasks": 0, "reverse_synced_tasks": 0, "renamed": 0, "skipped": 0}
-    ws_root = get_workspace_root()
+    try:
+        ws_root = get_workspace_root()
+    except WorkspaceUnavailable:
+        stats.update(skipped=1, workspace_offline=1)
+        return stats
     now_ts = time.time()
 
     with _SYNC_STATE_LOCK:
@@ -1676,6 +1769,8 @@ def sync_filesystem(force: bool = False) -> Dict[str, int]:
         return stats
 
     try:
+        # 排队期间根目录可能已被重新定位；只允许同步当前绑定。
+        ws_root = get_workspace_root()
         current_snap = _collect_fast_file_snapshot(ws_root, force=force)
         with _SYNC_STATE_LOCK:
             if not force and _FILE_STAT_SNAPSHOT and current_snap == _FILE_STAT_SNAPSHOT:
@@ -2062,7 +2157,10 @@ def sync_filesystem(force: bool = False) -> Dict[str, int]:
                                     write_record_readme_file(conn, rid)
 
                 # ---------- D. 清理磁盘上已移除的文件索引及孤儿目录记录（带空盘熔断保护，防止挂载盘掉线清空数据库） ----------
-                _total_known = len(existing_docs) + len(tasks)
+                # 长时间扫描途中发生卸载时，回滚本轮索引更新，尤其不能执行删除。
+                if get_workspace_root() != ws_root:
+                    raise WorkspaceUnavailable("扫描期间资料库发生变化，本次同步已取消。")
+                _total_known = len(existing_docs) + len(tasks) + len(archives_by_id) + len(records_by_id)
                 _disk_has_any = bool(seen_rel_paths) or any(
                     (ws_root / t_o["folder_rel_path"]).exists()
                     for t_o in list(tasks.values())[:20]
@@ -2119,6 +2217,9 @@ def sync_filesystem(force: bool = False) -> Dict[str, int]:
             _FILE_STAT_SNAPSHOT = new_snap
             _LAST_SYNC_STATS = dict(stats)
         return stats
+    except WorkspaceUnavailable:
+        stats.update(skipped=1, workspace_offline=1)
+        return stats
     finally:
         _SYNC_RUNNING_LOCK.release()
 
@@ -2128,6 +2229,8 @@ def start_background_sync_thread(interval: float = 15.0) -> threading.Thread:
     def _worker():
         last_recurring_check = time.time()
         while not _BG_SYNC_STOP.wait(interval):
+            if not workspace_is_available():
+                continue
             try:
                 sync_filesystem(force=False)
             except Exception as e:
@@ -4309,6 +4412,16 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(content)
 
+    def _run_workspace_api(self, handler, path: str, *args) -> None:
+        try:
+            if not path.startswith("/api/auth/") and path not in (
+                "/api/bootstrap", "/api/settings", "/api/state-hash", "/api/access-log", "/api/demo/status"
+            ):
+                get_workspace_root()
+            handler(path, *args)
+        except WorkspaceUnavailable as e:
+            self._send_json({"error": str(e), "code": "workspace_offline"}, status=409)
+
     def do_GET(self) -> None:
         if not self._guard_ip():
             return
@@ -4317,7 +4430,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
         qs = urllib.parse.parse_qs(parsed_url.query)
 
         if path.startswith("/api/"):
-            self.handle_api_get(path, qs)
+            self._run_workspace_api(self.handle_api_get, path, qs)
             return
 
         if path == "/" or path == "/index.html":
@@ -4340,7 +4453,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
             return
         parsed_url = urllib.parse.urlparse(self.path)
         if parsed_url.path.startswith("/api/"):
-            self.handle_api_post(parsed_url.path)
+            self._run_workspace_api(self.handle_api_post, parsed_url.path)
         else:
             self.send_error(404, "Not Found")
 
@@ -4349,7 +4462,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
             return
         parsed_url = urllib.parse.urlparse(self.path)
         if parsed_url.path.startswith("/api/"):
-            self.handle_api_put(parsed_url.path)
+            self._run_workspace_api(self.handle_api_put, parsed_url.path)
         else:
             self.send_error(404, "Not Found")
 
@@ -4358,7 +4471,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
             return
         parsed_url = urllib.parse.urlparse(self.path)
         if parsed_url.path.startswith("/api/"):
-            self.handle_api_delete(parsed_url.path)
+            self._run_workspace_api(self.handle_api_delete, parsed_url.path)
         else:
             self.send_error(404, "Not Found")
 
@@ -4466,6 +4579,14 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/bootstrap":
+            if not workspace_is_available():
+                local = self._is_localhost()
+                self._send_json({
+                    "workspace_error": "资料库未连接。写入和同步已暂停，原有记录不会被清空。",
+                    "workspace_root": str(cfg.get("workspace_root") or "") if local else "",
+                    "is_localhost": local,
+                })
+                return
             # v3.4.1 性能优化：WAL 读并发不抢写锁；默认只下发关联附件与置顶文件，4000+ 历史公文库改走 /api/docs 服务端分页
             include_all_docs = (qs.get("include_all_docs") or [""])[0] == "1"
             with _SYNC_STATE_LOCK:
@@ -5566,6 +5687,8 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/sync":
             stats = sync_filesystem(force=True)
+            if stats.get("workspace_offline"):
+                raise WorkspaceUnavailable("同步期间资料库已断开，未清理原有记录。")
             spawned = check_and_spawn_all_recurring()
             stats["spawned_recurring"] = spawned
             self._send_json({"ok": True, "stats": stats})
@@ -6785,8 +6908,11 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                 val = str(body.get(pwd_key) or "").strip()
                 if val:
                     cfg[pwd_key] = val
-            save_config(cfg)
-            init_db()
+            try:
+                _save_settings_with_workspace(cfg)
+            except OSError:
+                self._send_json({"error": "资料库或配置文件不可用，设置未生效。请检查路径和权限。"}, status=409)
+                return
             self._send_json({"ok": True})
             return
 

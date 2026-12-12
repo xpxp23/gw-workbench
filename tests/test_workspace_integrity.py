@@ -150,3 +150,69 @@ class WorkspaceTest(unittest.TestCase):
         self.assertEqual(self.query("SELECT id,task_id,rel_path FROM documents"), [
             {"id": old_id, "task_id": obj["id"], "rel_path": (a / "正文.txt").relative_to(self.ws).as_posix()}
         ])
+
+    def test_unrelated_workspace_cannot_clear_or_reassign_existing_items(self):
+        task = self.new_task()
+        archive = app.create_archive_record({"title": "材料存档", "notes_md": "原纪要"})
+        record = app.upsert_important_record({"title": "重要事项", "content_md": "原正文"})
+        f = self.ws / task["folder_rel_path"] / "附件.txt"
+        f.write_bytes(b"data")
+        self.sync()
+        for target in (self.base / "空目录", self.base / "另一资料库"):
+            if target.name == "另一资料库":
+                target.mkdir()
+                (target / app.WORKSPACE_MARKER).write_text("other", encoding="ascii")
+                (target / "other.txt").write_bytes(b"other")
+            self.request("POST", "/api/settings", {"workspace_root": str(target)}, status=409)
+            self.assertEqual(app.get_workspace_root(), self.ws)
+            self.sync()
+            self.assertEqual(self.query("SELECT id FROM tasks"), [{"id": task["id"]}])
+            self.assertEqual(self.query("SELECT id, notes_md FROM archives"), [{"id": archive["id"], "notes_md": "原纪要"}])
+            self.assertEqual(self.query("SELECT id, content_md FROM important_records"),
+                             [{"id": record["id"], "content_md": "原正文"}])
+            self.assertEqual(f.read_bytes(), b"data")
+        self.assertFalse((self.base / "空目录").exists())
+
+    def test_detached_mount_and_relocated_workspace(self):
+        t = self.new_task()
+        (self.ws / t["folder_rel_path"] / "file.txt").write_bytes(b"file")
+        self.sync()
+        files = self.query("SELECT id,task_id,rel_path FROM documents")
+        moved = self.base / "迁移后的位置"
+        self.ws.rename(moved)
+        self.assertFalse(app.workspace_is_available())
+        app.init_db()  # 模拟资料盘离线时启动；不能自动创建同名空目录
+        self.assertFalse(self.ws.exists())
+        self.assertEqual(self.request("GET", "/api/bootstrap")["is_localhost"], True)
+        self.assertEqual(app.sync_filesystem(force=True)["workspace_offline"], 1)
+        self.request("PUT", "/api/tasks/%d" % t["id"], {"title": "不应生效"}, status=409)
+        self.request("POST", "/api/sync", {}, status=409)
+        self.assertEqual(self.query("SELECT id,task_id,rel_path FROM documents"), files)
+        partial = self.base / "不完整"
+        partial.mkdir()
+        shutil.copy2(moved / app.WORKSPACE_MARKER, partial / app.WORKSPACE_MARKER)
+        self.request("POST", "/api/settings", {"workspace_root": str(partial)}, status=409)
+        self.request("POST", "/api/settings", {"workspace_root": str(moved)})
+        self.assertEqual(app.get_workspace_root(), moved)
+        self.sync()
+        app.init_db()
+        self.assertEqual(self.query("SELECT id,task_id,rel_path FROM documents"), files)
+        self.assertEqual(self.query("SELECT title FROM tasks"), [{"title": t["title"]}])
+
+    def test_old_database_upgrade_binds_once_without_replacing_files(self):
+        t = self.new_task()
+        folder = self.ws / t["folder_rel_path"]
+        with app.db_conn() as conn:
+            conn.execute("DROP TABLE workspace_identity")
+            conn.commit()
+        (self.ws / app.WORKSPACE_MARKER).unlink()
+        folder.rename(self.base / "暂时移出")
+        app.init_db()
+        self.assertFalse(app.workspace_is_available())
+        self.assertFalse((self.ws / app.WORKSPACE_MARKER).exists())
+        (self.base / "暂时移出").rename(folder)
+        app.init_db()
+        marker = (self.ws / app.WORKSPACE_MARKER).read_bytes()
+        app.init_db()
+        self.assertEqual(marker, (self.ws / app.WORKSPACE_MARKER).read_bytes())
+        self.assertTrue(app.workspace_is_available())
