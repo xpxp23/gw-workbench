@@ -11,6 +11,7 @@ import shutil
 import sys
 import tempfile
 import threading
+import time
 import wave
 from contextlib import contextmanager
 from pathlib import Path
@@ -51,9 +52,12 @@ def sandbox():
 def hold_first(page, pattern, method):
     """Let the actual local server finish the operation but delay its response."""
     queue = []
+    taken = False
 
     def intercept(route):
-        if route.request.method == method and not queue:
+        nonlocal taken
+        if route.request.method == method and not taken:
+            taken = True
             queue.append((route, route.fetch()))
         else:
             route.fallback()
@@ -61,6 +65,11 @@ def hold_first(page, pattern, method):
     page.route(pattern, intercept)
 
     def release():
+        # Seeing the outgoing request does not imply its loopback response has
+        # been captured yet. Advance Playwright's event loop until it arrives.
+        timeout = time.monotonic() + 4
+        while not queue and time.monotonic() < timeout:
+            page.wait_for_timeout(20)
         assert queue and queue[0][1].status == 200
         route, result = queue[0]
         route.fulfill(response=result)
