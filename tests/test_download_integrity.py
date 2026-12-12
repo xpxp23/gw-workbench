@@ -96,6 +96,24 @@ class DownloadIntegrity(unittest.TestCase):
         self.get(f"/api/tasks/{task['id']}/zip")
         self.assertFalse(readme.exists())
 
+    def test_archive_download_preserves_an_external_note_and_nested_original(self):
+        archive = server.create_archive_record({"title":"合成归档包", "notes_md":"数据库内说明"})
+        with server.db_conn() as db:
+            found = db.execute("SELECT folder_rel_path FROM archives WHERE id=?", (archive["id"],)).fetchone()[0]
+        base = self.workspace / found
+        (base / "子文件夹").mkdir()
+        original = b"archived synthetic reference"
+        (base / "子文件夹" / "演示资料.txt").write_bytes(original)
+        filename = "00_存档说明与纪要.md"
+        edited = "本地尚未入库的说明".encode("utf-8")
+        (base / filename).write_bytes(edited)
+        stamp = (base / filename).stat().st_mtime_ns
+        _, _, data = self.get(f"/api/archives/{archive['id']}/zip")
+        with zipfile.ZipFile(io.BytesIO(data)) as bundle:
+            self.assertEqual(bundle.read(filename), edited)
+            self.assertEqual(bundle.read("子文件夹/演示资料.txt"), original)
+        self.assertEqual((base / filename).stat().st_mtime_ns, stamp)
+
     def test_media_ranges_agree_with_requested_and_current_representation(self):
         payload = bytes(range(256)) * 21000
         doc_id, _ = self.add_doc("听读/合成音频.mp3", payload)
