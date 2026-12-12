@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>公文与材料智能工作台 (GW-Workbench v3.4.1)</title>
+  <title>公文与材料智能工作台 (GW-Workbench)</title>
   <style>
     :root {
       --bg: #f1f5f9;
@@ -2880,7 +2880,7 @@
           <svg class="ico ico-lg" style="color:#60a5fa;"><use href="#ico-gov"/></svg>
           <div class="sb-brand-titles">
             <span class="sb-text">公文智能工作台</span>
-            <span class="sb-ver" id="verBadge">v3.4.1</span>
+            <span class="sb-ver" id="verBadge"></span>
           </div>
         </div>
         <button class="sb-collapse-btn" onclick="toggleSidebar()" title="收起/展开侧边栏">
@@ -4290,7 +4290,7 @@
 
   <script>
     let STATE = {
-      version: '3.4.0',
+      version: '',
       can_view: true,
       can_edit: false,
       is_localhost: false,
@@ -5171,7 +5171,9 @@
     }
 
     function renderHeaderAndAuth() {
-      document.getElementById('verBadge').textContent = `v${STATE.version || '3.4.1'}`;
+      const version = STATE.version ? 'v' + STATE.version : '';
+      document.getElementById('verBadge').textContent = version;
+      document.title = '公文与材料智能工作台 (GW-Workbench' + (version ? ' ' + version : '') + ')';
       const lanEl = document.getElementById('lanUrlBadge');
       if (lanEl) lanEl.innerHTML = `${ico('globe')}<span class="sb-foot-label">${escapeHtml(STATE.lan_url || '')}</span>`;
       const dirEl = document.getElementById('localDirBadge');
@@ -8505,7 +8507,7 @@
           body: JSON.stringify({ type, rel_path: relPath })
         });
         if (res.launched) {
-          showToast(`已在银河麒麟桌面调起: ${res.command}`);
+          showToast('已请求在本机打开。若没有响应，请检查默认应用。');
         } else {
           copyText(res.abs_path, `已复制本机绝对路径 (${res.abs_path})`);
         }
@@ -10409,22 +10411,59 @@
     }
 
     function _fallbackExecCopy(text, msg) {
+      const previous = document.activeElement;
       const ta = document.createElement('textarea');
       ta.value = text;
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
+      ta.readOnly = true;
+      ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0;pointer-events:none';
       document.body.appendChild(ta);
+      let copied = false;
+      try {
+        ta.focus();
+        ta.select();
+        copied = typeof document.execCommand === 'function' && document.execCommand('copy') === true;
+      } catch (_) {
+        // 不支持或浏览器拒绝权限时，让用户直接选择原文。
+      } finally {
+        ta.remove();
+        if (previous && previous.focus) previous.focus();
+      }
+      if (copied) {
+        showToast(msg);
+        return true;
+      }
+      if (_dialogResolver) {
+        showToast('浏览器不允许自动复制，请关闭当前对话框后重试。');
+        return false;
+      }
+      const closed = showCustomDialog({
+        title: '请手动复制',
+        message: '浏览器未允许自动复制。请按 Ctrl+C、⌘C 或长按下方文字复制。'
+      });
+      ta.style.cssText = 'display:block;width:100%;margin-top:10px;min-height:8em;resize:vertical';
+      ta.setAttribute('aria-label', '待复制内容');
+      document.getElementById('customDialogMessage').appendChild(ta);
+      ta.focus();
       ta.select();
-      try { document.execCommand('copy'); showToast(msg); } catch (_) { showToast('复制失败，请手动复制'); }
-      document.body.removeChild(ta);
+      closed.then(() => {
+        ta.remove();
+        if (previous && previous.focus) previous.focus();
+      });
+      return false;
     }
 
-    function copyText(text, msg = '已复制到剪贴板') {
-      if (navigator.clipboard && navigator.clipboard.writeText && window.isSecureContext) {
-        navigator.clipboard.writeText(text).then(() => showToast(msg)).catch(() => _fallbackExecCopy(text, msg));
-      } else {
-        _fallbackExecCopy(text, msg);
+    async function copyText(text, msg = '已复制到剪贴板') {
+      if (!text) { showToast('暂无可复制的内容'); return false; }
+      try {
+        if (window.isSecureContext && navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(text);
+          showToast(msg);
+          return true;
+        }
+      } catch (_) {
+        // 内网 HTTP 或权限受限时继续尝试兼容路径。
       }
+      return _fallbackExecCopy(text, msg);
     }
 
     function copyLanUrl() {
@@ -11583,18 +11622,7 @@
       const res = await apiFetch(`/api/schedules/digest?range=${rng}&include_weak=${STATE.schShowWeak ? 1 : 0}`);
       const txt = (res && res.text) || '';
       if (!txt) { showToast('暂无可复制的日程内容'); return; }
-      try {
-        await navigator.clipboard.writeText(txt);
-        showToast('已复制纯文本日程速览，可直接粘贴到微信/手机');
-      } catch (e) {
-        const ta = document.createElement('textarea');
-        ta.value = txt;
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand('copy');
-        document.body.removeChild(ta);
-        showToast('已复制纯文本日程速览');
-      }
+      return copyText(txt, '已复制纯文本日程速览，可直接粘贴到微信/手机');
     }
 
   </script>

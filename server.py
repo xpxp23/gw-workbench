@@ -5761,7 +5761,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
             self._send_json({
                 "ok": True,
                 "launched": bool(launched_cmd),
-                "command": launched_cmd or "未检测到桌面图形启动器，已为您复制本地绝对路径",
+                "command": launched_cmd or "未检测到桌面图形启动器，可手动复制本机路径",
                 "abs_path": str(target_abs),
             })
             return
