@@ -403,6 +403,26 @@ def archive_keyboard_flows(page):
     print("PASS: keyboard archive group, download, pin, append, lightbox, nested focus return")
 
 
+def archive_chooser_batch(page):
+    title = "一次选择多份资料"
+    names = ["资料一.txt", "资料二.txt"]
+    if not page.locator("#archTitleInput").is_visible():
+        page.locator("#btnToggleArchIntake").click()
+    page.locator("#archTitleInput").fill(title)
+    with page.expect_file_chooser() as picker:
+        page.locator("#archiveIntakeBox label").filter(has=page.locator("#archFilesInput")).click()
+    picker.value.set_files([
+        {"name": n, "mimeType": "text/plain", "buffer": n.encode()} for n in names
+    ])
+    expect(page.locator("#archPendingFilesBar .file-pill")).to_have_count(2)
+    with page.expect_response(lambda r: r.url.endswith("/api/archives") and r.request.method == "POST") as result:
+        page.get_by_role("button", name="立即存入本包").click()
+    assert result.value.ok, result.value.text()
+    saved = result.value.json()["archive"]
+    assert saved["title"] == title and sorted(f["filename"] for f in saved["files"]) == sorted(names), saved
+    print("PASS: archive chooser preserves both files when resetting the input")
+
+
 def layout_flows(page):
     for width, height in [(1920, 1080), (1366, 768), (1024, 768), (1093, 614), (390, 844)]:
         page.set_viewport_size({"width": width, "height": height})
@@ -464,6 +484,7 @@ def main():
         search_and_keyboard(page)
         remove_attachment_flows(page, server.get_workspace_root())
         archive_keyboard_flows(page)
+        archive_chooser_batch(page)
         layout_flows(page)
         assert not errors, errors
         browser.close()

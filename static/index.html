@@ -7637,12 +7637,13 @@
     }
 
     async function handleArchiveFilesSelect(fileList) {
-      for (const f of fileList) {
-        STATE.archPendingFiles.push({
-          filename: f.name,
-          content_base64: await fileToBase64(f)
-        });
+      // The chooser is reset immediately, so its FileList cannot be used across awaits.
+      const files = Array.from(fileList || []);
+      const pending = [];
+      for (const f of files) {
+        pending.push({ filename: f.name, content_base64: await fileToBase64(f) });
       }
+      STATE.archPendingFiles.push(...pending);
       renderArchivePendingFiles();
     }
 
@@ -7657,17 +7658,17 @@
     async function handleArchiveIntakePaste(ev) {
       if (!ev.clipboardData || !ev.clipboardData.files || ev.clipboardData.files.length === 0) return;
       const ts = new Date().toISOString().replace(/[:T\-]/g, '').slice(0, 14);
-      for (const f of ev.clipboardData.files) {
+      const files = Array.from(ev.clipboardData.files);
+      const pending = [];
+      for (const f of files) {
         let name = f.name;
         if (!name || name === 'image.png') {
           const ext = (f.type && f.type.split('/')[1]) || 'png';
           name = `现场照片_${ts}.${ext}`;
         }
-        STATE.archPendingFiles.push({
-          filename: name,
-          content_base64: await fileToBase64(f)
-        });
+        pending.push({ filename: name, content_base64: await fileToBase64(f) });
       }
+      STATE.archPendingFiles.push(...pending);
       renderArchivePendingFiles();
       showToast('已粘贴图片至待存档列表');
     }
