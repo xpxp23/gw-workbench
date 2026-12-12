@@ -650,7 +650,44 @@ def _sync_fts_doc(conn: sqlite3.Connection, doc_id: int) -> None:
         pass
 
 
+# 只补可根据固定默认值无损还原的旧版字段；不可推断的主键、路径和正文不做重建。
+_LEGACY_COLUMNS = {
+    "tasks": {
+        "is_pinned": "INTEGER DEFAULT 0", "is_collapsed": "INTEGER DEFAULT 0",
+        "completed_at": "TEXT DEFAULT ''", "recurring_id": "INTEGER DEFAULT NULL",
+        "folder_rel_path": "TEXT DEFAULT ''", "readme_mtime": "REAL DEFAULT 0",
+    },
+    "documents": {
+        "archive_id": "INTEGER DEFAULT NULL REFERENCES archives(id) ON DELETE SET NULL",
+        "record_id": "INTEGER DEFAULT NULL REFERENCES important_records(id) ON DELETE SET NULL",
+        "content_hash": "TEXT DEFAULT ''", "role_locked": "INTEGER DEFAULT 0",
+        "sub_folder": "TEXT DEFAULT ''", "is_starred": "INTEGER DEFAULT 0",
+        "is_pinned": "INTEGER DEFAULT 0", "tags_json": "TEXT DEFAULT '[]'",
+    },
+    "archives": {
+        "is_pinned": "INTEGER DEFAULT 0", "readme_mtime": "REAL DEFAULT 0",
+        "tags_json": "TEXT DEFAULT '[]'",
+    },
+    "important_records": {
+        "is_pinned": "INTEGER DEFAULT 0", "sort_order": "INTEGER DEFAULT 0",
+        "primary_doc_id": "INTEGER DEFAULT NULL", "readme_mtime": "REAL DEFAULT 0",
+        "tags_json": "TEXT DEFAULT '[]'",
+    },
+}
+
+
+def _upgrade_base_schema(cur: sqlite3.Cursor) -> None:
+    # DDL 标识符和声明仅来自上方固定映射，不接受用户输入。
+    for table, columns in _LEGACY_COLUMNS.items():
+        present = {row[1] for row in cur.execute(f"PRAGMA table_info({table})")}
+        for name, definition in columns.items():
+            if name not in present:
+                cur.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
+
+
 def init_db() -> None:
+    if sqlite3.sqlite_version_info < (3, 24, 0):
+        raise RuntimeError("需要 SQLite 3.24.0 或更高版本（含 UPSERT 支持），当前为 " + sqlite3.sqlite_version)
     cfg = load_config()
     need_save_fts_ver = False
     with DB_LOCK:
@@ -659,6 +696,7 @@ def init_db() -> None:
             cur = conn.cursor()
             cur.executescript(
                 """
+                BEGIN IMMEDIATE;
                 CREATE TABLE IF NOT EXISTS tasks (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     title TEXT NOT NULL,
@@ -764,47 +802,26 @@ def init_db() -> None:
                     last_spawned_at TEXT DEFAULT '',
                     created_at TEXT NOT NULL
                 );
-
-                CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
-                CREATE INDEX IF NOT EXISTS idx_tasks_category ON tasks(category);
-                CREATE INDEX IF NOT EXISTS idx_tasks_pinned_id ON tasks(is_pinned DESC, id DESC);
-                CREATE INDEX IF NOT EXISTS idx_tasks_recurring ON tasks(recurring_id);
-                CREATE INDEX IF NOT EXISTS idx_tasks_folder ON tasks(folder_rel_path);
-                CREATE INDEX IF NOT EXISTS idx_docs_task_id ON documents(task_id);
-                CREATE INDEX IF NOT EXISTS idx_docs_category ON documents(category);
-                CREATE INDEX IF NOT EXISTS idx_docs_role ON documents(doc_role);
-                CREATE INDEX IF NOT EXISTS idx_docs_task_role ON documents(task_id, doc_role);
-                CREATE INDEX IF NOT EXISTS idx_docs_mtime ON documents(mtime);
-                CREATE INDEX IF NOT EXISTS idx_archives_cat ON archives(category);
-                CREATE INDEX IF NOT EXISTS idx_archives_pinned_date ON archives(is_pinned DESC, archive_date DESC, id DESC);
-                CREATE INDEX IF NOT EXISTS idx_records_cat ON important_records(category);
-                CREATE INDEX IF NOT EXISTS idx_records_title ON important_records(title);
-                CREATE INDEX IF NOT EXISTS idx_records_pinned_sort ON important_records(is_pinned DESC, sort_order ASC, id DESC);
                 """
             )
-
-            task_cols = {r["name"] for r in cur.execute("PRAGMA table_info(tasks)").fetchall()}
-            if "completed_at" not in task_cols:
-                cur.execute("ALTER TABLE tasks ADD COLUMN completed_at TEXT DEFAULT ''")
-            if "is_collapsed" not in task_cols:
-                cur.execute("ALTER TABLE tasks ADD COLUMN is_collapsed INTEGER DEFAULT 0")
-            if "recurring_id" not in task_cols:
-                cur.execute("ALTER TABLE tasks ADD COLUMN recurring_id INTEGER DEFAULT NULL")
-            if "readme_mtime" not in task_cols:
-                cur.execute("ALTER TABLE tasks ADD COLUMN readme_mtime REAL DEFAULT 0")
-
-            doc_cols = {r["name"] for r in cur.execute("PRAGMA table_info(documents)").fetchall()}
-            if "archive_id" not in doc_cols:
-                cur.execute("ALTER TABLE documents ADD COLUMN archive_id INTEGER DEFAULT NULL")
-            if "record_id" not in doc_cols:
-                cur.execute("ALTER TABLE documents ADD COLUMN record_id INTEGER DEFAULT NULL")
-            if "content_hash" not in doc_cols:
-                cur.execute("ALTER TABLE documents ADD COLUMN content_hash TEXT DEFAULT ''")
-            if "role_locked" not in doc_cols:
-                cur.execute("ALTER TABLE documents ADD COLUMN role_locked INTEGER DEFAULT 0")
-            if "sub_folder" not in doc_cols:
-                cur.execute("ALTER TABLE documents ADD COLUMN sub_folder TEXT DEFAULT ''")
-
+            # executescript 会隐式提交已有事务。先补列，再逐条建索引；
+            # 任一失败由 db_conn 回滚整个基础表迁移，避免留下半升级状态。
+            _upgrade_base_schema(cur)
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status)")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_tasks_category ON tasks(category)")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_tasks_pinned_id ON tasks(is_pinned DESC, id DESC)")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_tasks_recurring ON tasks(recurring_id)")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_tasks_folder ON tasks(folder_rel_path)")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_docs_task_id ON documents(task_id)")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_docs_category ON documents(category)")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_docs_role ON documents(doc_role)")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_docs_task_role ON documents(task_id, doc_role)")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_docs_mtime ON documents(mtime)")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_archives_cat ON archives(category)")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_archives_pinned_date ON archives(is_pinned DESC, archive_date DESC, id DESC)")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_records_cat ON important_records(category)")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_records_title ON important_records(title)")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_records_pinned_sort ON important_records(is_pinned DESC, sort_order ASC, id DESC)")
             cur.execute("CREATE INDEX IF NOT EXISTS idx_docs_archive_id ON documents(archive_id)")
             cur.execute("CREATE INDEX IF NOT EXISTS idx_docs_record_id ON documents(record_id)")
             cur.execute("CREATE INDEX IF NOT EXISTS idx_docs_starred_id ON documents(is_starred DESC, id DESC)")
@@ -812,6 +829,9 @@ def init_db() -> None:
             cur.execute("CREATE INDEX IF NOT EXISTS idx_docs_task_subfolder ON documents(task_id, sub_folder)")
             cur.execute("CREATE INDEX IF NOT EXISTS idx_tasks_status_deadline ON tasks(status, deadline)")
             cur.execute("CREATE INDEX IF NOT EXISTS idx_tasks_created_at ON tasks(created_at DESC)")
+            if cur.execute("PRAGMA user_version").fetchone()[0] == 0:
+                cur.execute("PRAGMA user_version = 1")
+            conn.commit()
             init_memory_tables(conn)
             init_schedule_tables(conn)
 
