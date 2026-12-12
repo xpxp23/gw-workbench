@@ -793,6 +793,82 @@
     }
     .cat-item:hover .cat-ops { display: inline-flex; }
 
+    /* 材料库：给文件名留出弹性列，次要动作收进同一行的菜单。 */
+    #tabLibrary .library-layout { grid-template-columns: 235px minmax(0, 1fr); gap: 14px; }
+    #tabLibrary .library-layout > * { min-width: 0; }
+    #tabLibrary .cat-sidebar { max-height: calc(100vh - 80px); overflow: auto; }
+    #tabLibrary .cat-item { gap: 5px; }
+    #tabLibrary .cat-item:focus-within .cat-ops { display: inline-flex; }
+    #libCatToggle { display: none; max-width: 75%; }
+    #libCatCurrent, #tabLibrary .lib-clip {
+      min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    #tabLibrary .lib-clip { display: block; max-width: 100%; }
+    #tabLibrary .ledger-table-wrap { overflow: visible; }
+    #tabLibrary .ledger-table { table-layout: fixed; }
+    #tabLibrary .ledger-table th, #tabLibrary .ledger-table td { padding: 7px 8px; }
+    #tabLibrary .ledger-table th:first-child { border-top-left-radius: var(--radius); }
+    #tabLibrary .ledger-table th:last-child { border-top-right-radius: var(--radius); }
+    #tabLibrary .lib-type { width: 106px; }
+    #tabLibrary .lib-category { width: 132px; }
+    #tabLibrary .lib-tags { width: 122px; }
+    #tabLibrary .lib-time { width: 98px; }
+    #tabLibrary .lib-action { width: 136px; }
+    #tabLibrary .lib-file-line { display: flex; align-items: center; gap: 5px; }
+    #tabLibrary .lib-file-line button {
+      background: transparent; border: 0; font: inherit; color: var(--primary); font-weight: 600;
+      text-align: left; padding: 0; cursor: pointer;
+    }
+    #tabLibrary .lib-file-line button:hover { text-decoration: underline; }
+    #tabLibrary .lib-sub, #tabLibrary td.lib-time { color: var(--text-muted); font-size: 12px; }
+    #tabLibrary .lib-sub { margin-top: 2px; }
+    #tabLibrary .lib-narrow { display: none; }
+    #tabLibrary .lib-type .badge { white-space: nowrap; }
+    #tabLibrary .lib-actions { display: flex; gap: 6px; align-items: center; }
+    #tabLibrary .lib-actions .btn { padding: 4px 8px; font-size: 12px; }
+    .lib-more { position: relative; }
+    .lib-more summary { list-style: none; }
+    .lib-more summary::-webkit-details-marker { display: none; }
+    .lib-more[open] summary { background: var(--primary-soft); color: var(--primary); }
+    .lib-more-panel {
+      position: absolute; right: 0; top: calc(100% + 4px); z-index: 20;
+      display: grid; width: 140px; padding: 4px; gap: 2px; border-radius: 8px;
+      background: var(--surface); border: 1px solid var(--border-strong); box-shadow: var(--shadow-hover);
+    }
+    #tabLibrary .lib-more-panel .btn { border-color: transparent; text-align: left; padding: 7px 9px; }
+    #tabLibrary .pagination-bar, #tabLibrary .pagination-bar > div { flex-wrap: wrap; gap: 6px; }
+    #libBatchBar select { max-width: 100%; }
+    @media (max-width: 1450px) {
+      #tabLibrary .lib-tags { display: none; }
+      #tabLibrary .lib-narrow { display: inline; }
+      #tabLibrary .lib-type { width: 102px; }
+      #tabLibrary .lib-category { width: 120px; }
+      #tabLibrary .lib-action { width: 132px; }
+      #tabLibrary .filter-pill { padding: 4px 8px; }
+    }
+    @media (max-width: 1200px) {
+      #tabLibrary .library-layout { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+      #tabLibrary .cat-sidebar { position: static; padding: 7px 12px; max-height: 42vh; }
+      #tabLibrary .cat-sidebar:not(.is-open) .cat-list, #tabLibrary .cat-sidebar > p,
+      #tabLibrary .cat-sidebar strong { display: none; }
+      #libCatToggle { display: inline-flex; }
+    }
+    @media (max-width: 760px) {
+      #tabLibrary .lib-category, #tabLibrary .lib-time { display: none; }
+      #tabLibrary .lib-action { width: 120px; }
+      #tabLibrary .lib-actions .btn { padding: 4px 6px; }
+      #tabLibrary .lib-folder-inline { display: inline; }
+      #tabLibrary .filter-bar { padding: 8px !important; }
+    }
+    @media (min-width: 761px) { #tabLibrary .lib-folder-inline { display: none; } }
+    @media (max-width: 570px) {
+      #tabLibrary .lib-type { display: none; }
+      #tabLibrary .ledger-table th, #tabLibrary .ledger-table td { padding: 8px 4px; }
+      #tabLibrary .lib-action { width: 103px; }
+      #tabLibrary .lib-actions { gap: 2px; }
+      #tabLibrary .lib-actions .btn { padding: 4px; }
+    }
+
     /* ==================== 新增栏目 5：资料存档 (Archive Bundles) 样式 ==================== */
     .archive-intake-box {
       background: var(--surface);
@@ -2681,15 +2757,69 @@
       .min-grid-cols { flex-direction: column; }
     }
 
-    /* 极简清单行：悬停显隐快捷操作，平时把宽度让给标题 */
-    .min-list-head .min-quick-ops {
-      opacity: 0.45;
-      transition: opacity 0.15s;
+    /* 两行工具栏：状态与视图在前，当前筛选与排序在后。 */
+    #tabWorkbench > .filter-bar { padding: 0; margin: 0 0 7px; gap: 6px; }
+    #wbStatusPills .filter-pill { padding: 4px 8px; }
+    #wbStatusPills [data-status="urgent"]:not(.active) { color: var(--danger); }
+    .wb-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+    .wb-tools .min-quick-bar { flex: 1; margin: 0; padding: 0; border: 0; background: none; box-shadow: none; }
+    .wb-tools .min-quick-search { max-width: none; }
+    .wb-tools .min-quick-search input { background: var(--surface); }
+    .min-bar { margin-bottom: 6px; }
+    .min-list-head { padding: 6px 10px; }
+    .min-list-head .min-quick-ops .btn-primary { color: var(--primary); background: var(--primary-soft); border-color: transparent; }
+    .min-list-head .min-quick-ops .btn-primary:hover { color: white; background: var(--primary); }
+    .min-list-sub { flex-shrink: 1; min-width: 0; }
+    .min-list-sub > span { overflow: hidden; text-overflow: ellipsis; }
+    .min-list-head .badge, .min-list-head .min-quick-ops { flex-shrink: 0; }
+    .rec-inline-editor { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .record-reader-canvas, .record-reader-body, .record-reader-header > *, .rec-inline-editor > * { min-width: 0; overflow-wrap: anywhere; }
+    .record-att-tab { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+    button:focus-visible, a:focus-visible, summary:focus-visible, [tabindex="0"]:focus-visible {
+      outline: 2px solid var(--primary); outline-offset: 2px;
     }
-    .min-list-item:hover .min-quick-ops,
-    .min-list-item:focus-within .min-quick-ops,
-    .min-list-item:not(.is-folded) .min-quick-ops {
-      opacity: 1;
+    @media (max-width: 1320px) {
+      .min-bar .min-bar-hint { display: none; }
+      .min-list-sub { display: none; }
+      .rec-inline-editor { grid-template-columns: minmax(0, 1fr); }
+      .record-reader-body { padding: 12px; }
+      .records-split-layout { grid-template-columns: 280px minmax(0, 1fr); gap: 10px; }
+    }
+    @media (min-width: 901px) and (max-width: 1200px) {
+      .app-sidebar { width: 184px; }
+      .sb-brand { padding: 6px 10px; gap: 4px; }
+      .sb-brand-left { gap: 5px; font-size: 14px; }
+      .sb-nav { padding: 12px 8px; }
+      .sb-nav-btn { padding: 9px 8px; gap: 5px; }
+      .sb-nav-btn-main { gap: 7px; font-size: 13px; white-space: nowrap; }
+      .wb-tools .min-quick-search { min-width: 150px; }
+      .app-main .container { padding: 12px; }
+      #wbStatusPills .filter-pill { padding: 4px 6px; }
+      #wbStatusPills .ico { display: none; }
+      .browse-mode-switch button { padding: 5px 8px; }
+      .min-ext-pill { padding: 3px 6px; }
+      #wbCatFilter, #wbSortSelect { max-width: 150px; }
+    }
+    @media (max-width: 900px) {
+      .app-main .container { padding: 10px; }
+      .records-split-layout { grid-template-columns: minmax(0, 1fr); }
+      .records-nav-panel { position: static; max-height: 42vh; }
+      .sb-brand { padding: 8px; flex-direction: column; }
+      .app-main .topbar { height: auto; flex-wrap: wrap; padding: 8px 10px; }
+      .topbar-search-zone { min-width: min(100%, 362px); max-width: none; flex-wrap: wrap; }
+      .top-actions { flex-wrap: wrap; }
+      .wb-tools .min-quick-bar { flex-basis: 100%; }
+    }
+    @media (max-width: 740px) {
+      .min-list-head { flex-wrap: wrap; gap: 5px; }
+      .min-list-title { order: -1; flex: 1 0 100%; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+      .min-list-head .min-quick-ops { flex-wrap: wrap; margin-left: 0; }
+      .min-quick-bar { min-width: 100%; }
+      #wbCatFilter, #wbSortSelect { max-width: 100%; }
+      .search-res-item { flex-wrap: wrap; }
+      .search-res-item > * { min-width: 0; overflow-wrap: anywhere; }
+      .drawer-header { flex-wrap: wrap; }
+      .drawer-header > div { flex-wrap: wrap; }
     }
 
     /* 文件夹整块拖拽落点 + 极简文件区拖拽高亮（零闪烁） */
@@ -2893,34 +3023,34 @@
       </div>
 
       <nav class="sb-nav" title="支持快捷键 Alt+1 ~ Alt+8 极速切换栏目">
-        <button class="sb-nav-btn active" id="tabBtnWorkbench" onclick="switchMainTab('workbench')">
+        <button class="sb-nav-btn active" id="tabBtnWorkbench" title="工作台待办 (Alt+1)" aria-label="工作台待办" onclick="switchMainTab('workbench')">
           <span class="sb-nav-btn-main"><svg class="ico"><use href="#ico-clipboard"/></svg><span class="sb-text">工作台待办</span></span>
           <span class="sb-badge" id="navCntActive">0</span>
         </button>
-        <button class="sb-nav-btn" id="tabBtnSchedule" onclick="switchMainTab('schedule')">
+        <button class="sb-nav-btn" id="tabBtnSchedule" title="日程安排 (Alt+2)" aria-label="日程安排" onclick="switchMainTab('schedule')">
           <span class="sb-nav-btn-main"><svg class="ico"><use href="#ico-calendar"/></svg><span class="sb-text">日程安排</span></span>
           <span class="sb-badge" id="navCntScheduleToday" style="display:none;">0</span>
         </button>
-        <button class="sb-nav-btn" id="tabBtnArchives" onclick="switchMainTab('archives')">
+        <button class="sb-nav-btn" id="tabBtnArchives" title="资料存档 (Alt+3)" aria-label="资料存档" onclick="switchMainTab('archives')">
           <span class="sb-nav-btn-main"><svg class="ico"><use href="#ico-box"/></svg><span class="sb-text">资料存档</span></span>
           <span class="sb-badge" id="archCountBadge">0</span>
         </button>
-        <button class="sb-nav-btn" id="tabBtnRecords" onclick="switchMainTab('records')">
+        <button class="sb-nav-btn" id="tabBtnRecords" title="重要事项记录 (Alt+4)" aria-label="重要事项记录" onclick="switchMainTab('records')">
           <span class="sb-nav-btn-main"><svg class="ico"><use href="#ico-pin"/></svg><span class="sb-text">重要事项记录</span></span>
           <span class="sb-badge" id="recKbCountBadge">0</span>
         </button>
-        <button class="sb-nav-btn" id="tabBtnLibrary" onclick="switchMainTab('library')">
+        <button class="sb-nav-btn" id="tabBtnLibrary" title="公文与材料库 (Alt+5)" aria-label="公文与材料库" onclick="switchMainTab('library')">
           <span class="sb-nav-btn-main"><svg class="ico"><use href="#ico-library"/></svg><span class="sb-text">公文与材料库</span></span>
           <span class="sb-badge" id="libCountBadge">0</span>
         </button>
-        <button class="sb-nav-btn" id="tabBtnRecurring" onclick="switchMainTab('recurring')">
+        <button class="sb-nav-btn" id="tabBtnRecurring" title="周期性派生 (Alt+6)" aria-label="周期性派生" onclick="switchMainTab('recurring')">
           <span class="sb-nav-btn-main"><svg class="ico"><use href="#ico-repeat"/></svg><span class="sb-text">周期性派生</span></span>
           <span class="sb-badge" id="recCountBadge">0</span>
         </button>
-        <button class="sb-nav-btn" id="tabBtnSummary" onclick="switchMainTab('summary')">
+        <button class="sb-nav-btn" id="tabBtnSummary" title="台账导出与总结 (Alt+7)" aria-label="台账导出与总结" onclick="switchMainTab('summary')">
           <span class="sb-nav-btn-main"><svg class="ico"><use href="#ico-chart"/></svg><span class="sb-text">台账导出与总结</span></span>
         </button>
-        <button class="sb-nav-btn" id="tabBtnMemories" onclick="switchMainTab('memories')">
+        <button class="sb-nav-btn" id="tabBtnMemories" title="记忆与规则 (Alt+8)" aria-label="记忆与规则" onclick="switchMainTab('memories')">
           <span class="sb-nav-btn-main"><svg class="ico"><use href="#ico-spark"/></svg><span class="sb-text">记忆与规则</span></span>
           <span class="sb-badge" id="memCountBadge" style="display:none;">0</span>
         </button>
@@ -2973,9 +3103,9 @@
           <button class="btn btn-sm" onclick="toggleTheme()" id="themeBtn" title="切换政务浅色 / 护眼深色模式">
             <svg class="ico ico-sm"><use href="#ico-moon"/></svg> 护眼
           </button>
-          <span class="mode-pill mode-view" id="modeBadge" onclick="toggleEditMode()">
+          <button type="button" class="mode-pill mode-view" id="modeBadge" onclick="toggleEditMode()">
             <svg class="ico ico-sm"><use href="#ico-lock"/></svg> 浏览模式
-          </span>
+          </button>
           <button class="btn btn-sm" onclick="openShortcutModal()" title="快捷键速查 (?)">
             <svg class="ico ico-sm"><use href="#ico-keyboard"/></svg>
           </button>
@@ -3046,22 +3176,11 @@
         </div>
 
         <div class="pill-group">
-          <select id="wbCatFilter" class="form-control" style="padding:4px 10px;font-size:12.5px;" onchange="renderTasks()">
-            <option value="">所有业务分类</option>
-          </select>
-          <select id="wbSortSelect" class="form-control" style="padding:4px 8px;font-size:12.5px;" title="排序方式：极简浏览与完整视图共用，选择会被记住" onchange="setTaskSort(this.value)">
-            <option value="received_desc">排序 · 收文时间 新→旧</option>
-            <option value="received_asc">排序 · 收文时间 旧→新</option>
-            <option value="deadline_asc">排序 · 截止日期 最近优先</option>
-            <option value="updated_desc">排序 · 最近更新</option>
-            <option value="title_asc">排序 · 事项名称</option>
-          </select>
-          <button class="btn btn-xs" onclick="openMobileDigestModal()" title="按手机竖屏/汇报模板一键预览并复制待办摘要（不生成文件）">📱 待办摘要</button>
           <div class="browse-mode-switch" title="极简版只列来文原件与我写的材料，适合领导同事快速找文件">
             <button id="browseModeMinBtn" onclick="setBrowseMode('minimal')">极简浏览</button>
             <button id="browseModeFullBtn" onclick="setBrowseMode('full')">完整视图</button>
           </div>
-          <div class="browse-mode-switch wb-min-only" title="极简浏览布局：速查清单（一屏15~20条）或整齐双栏">
+          <div class="browse-mode-switch wb-min-only" title="极简浏览布局：速查清单或双栏">
             <button id="minLayoutListBtn" onclick="setMinLayout('list')"><svg class="ico ico-sm"><use href="#ico-list"/></svg> 清单</button>
             <button id="minLayoutGridBtn" onclick="setMinLayout('grid')"><svg class="ico ico-sm"><use href="#ico-grid"/></svg> 双栏</button>
           </div>
@@ -3074,18 +3193,31 @@
         </div>
       </div>
 
-      <div class="min-quick-bar wb-min-only" id="minQuickBar">
-        <div class="min-quick-search">
-          <svg class="ico ico-sm"><use href="#ico-search"/></svg>
-          <input type="text" id="minQuickFilterInput" placeholder="极简速滤：输入事项名、文件名或文号即时筛选..." oninput="handleMinQuickFilter()" />
-        </div>
-        <div class="min-ext-pills" id="minExtPills">
-          <button class="min-ext-pill active" data-ext="" onclick="setMinExtFilter('', this)">全部</button>
-          <button class="min-ext-pill" data-ext="pdf" onclick="setMinExtFilter('pdf', this)">PDF</button>
-          <button class="min-ext-pill" data-ext="doc" onclick="setMinExtFilter('doc', this)">DOCX</button>
-          <button class="min-ext-pill" data-ext="xls" onclick="setMinExtFilter('xls', this)">XLS</button>
-          <button class="min-ext-pill" data-ext="ofd" onclick="setMinExtFilter('ofd', this)">OFD</button>
-          <button class="min-ext-pill" data-ext="img" onclick="setMinExtFilter('img', this)">图片</button>
+      <div class="wb-tools">
+        <select id="wbCatFilter" aria-label="待办分类" class="form-control" style="padding:4px 10px;font-size:12.5px;" onchange="renderTasks()">
+          <option value="">所有业务分类</option>
+        </select>
+        <select id="wbSortSelect" aria-label="待办排序" class="form-control" style="padding:4px 8px;font-size:12.5px;" title="排序方式：极简浏览与完整视图共用，选择会被记住" onchange="setTaskSort(this.value)">
+          <option value="received_desc">排序 · 收文 新→旧</option>
+          <option value="received_asc">排序 · 收文 旧→新</option>
+          <option value="deadline_asc">排序 · 临期优先</option>
+          <option value="updated_desc">排序 · 最近更新</option>
+          <option value="title_asc">排序 · 事项名称</option>
+        </select>
+        <button class="btn btn-xs" onclick="openMobileDigestModal()" title="按手机竖屏/汇报模板一键预览并复制待办摘要（不生成文件）">📱 待办摘要</button>
+        <div class="min-quick-bar wb-min-only" id="minQuickBar">
+          <div class="min-quick-search">
+            <svg class="ico ico-sm"><use href="#ico-search"/></svg>
+            <input type="text" id="minQuickFilterInput" aria-label="筛选当前待办" placeholder="筛选事项、文件名或文号" oninput="handleMinQuickFilter()" />
+          </div>
+          <div class="min-ext-pills" id="minExtPills">
+            <button class="min-ext-pill active" data-ext="" onclick="setMinExtFilter('', this)">全部</button>
+            <button class="min-ext-pill" data-ext="pdf" onclick="setMinExtFilter('pdf', this)">PDF</button>
+            <button class="min-ext-pill" data-ext="doc" onclick="setMinExtFilter('doc', this)">DOCX</button>
+            <button class="min-ext-pill" data-ext="xls" onclick="setMinExtFilter('xls', this)">XLS</button>
+            <button class="min-ext-pill" data-ext="ofd" onclick="setMinExtFilter('ofd', this)">OFD</button>
+            <button class="min-ext-pill" data-ext="img" onclick="setMinExtFilter('img', this)">图片</button>
+          </div>
         </div>
       </div>
 
@@ -3215,7 +3347,7 @@
         <!-- 左侧：分类管理 + 重要事项快速切换树 -->
         <aside class="records-nav-panel">
           <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
-            <strong style="font-size:14px;">重要事项与底数预案库</strong>
+            <strong style="font-size:14px;" title="重要事项与底数预案库">重要事项记录</strong>
             <div style="display:flex;gap:4px;">
               <button class="btn btn-xs" onclick="createScopeCategoryPrompt('record')" id="btnNewRecCat" title="新建自定义分类">+分类</button>
               <button class="btn btn-xs btn-primary" onclick="openRecordModal(null)" id="btnNewRecord">+ 新建事项</button>
@@ -3242,19 +3374,23 @@
     <!-- ==================== TAB 4: 公文与材料库（分类归纳中心） ==================== -->
     <section id="tabLibrary" style="display:none;">
       <div class="library-layout">
-        <aside class="cat-sidebar">
+        <aside class="cat-sidebar" id="libCatPanel">
           <div style="display:flex;align-items:center;justify-content:space-between;">
-            <strong style="font-size:13.5px;">本地物理分类目录</strong>
+            <strong style="font-size:13.5px;">文件分类</strong>
+            <button class="btn btn-xs" id="libCatToggle" aria-controls="libCategoryList" aria-expanded="false"
+                onclick="this.setAttribute('aria-expanded', document.getElementById('libCatPanel').classList.toggle('is-open'))">
+              目录：<span id="libCatCurrent">全部</span> ▾
+            </button>
             <button class="btn btn-xs btn-primary" onclick="createScopeCategoryPrompt('task')" id="btnNewCat">+ 新建</button>
           </div>
           <p style="font-size:11.5px;color:var(--text-muted);margin-top:4px;">
-            可直接将右侧文件行拖拽到下方目录完成本地物理移动；点击目录右侧 可重命名或合并分类。
+            拖动文件到目录可移动文件。
           </p>
           <ul class="cat-list" id="libCategoryList"></ul>
         </aside>
 
         <div>
-          <div class="filter-bar" style="background:var(--surface);padding:10px 14px;border-radius:var(--radius);border:1px solid var(--border);">
+          <div class="filter-bar" style="background:var(--surface);padding:9px 12px;border-radius:var(--radius);border:1px solid var(--border);">
             <div class="pill-group" id="libRolePills">
               <button class="filter-pill active" onclick="setLibRoleFilter('', this)">全部文件</button>
               <button class="filter-pill" onclick="setLibRoleFilter('starred', this)">⭐ 常用范文/模板</button>
@@ -3266,7 +3402,7 @@
             </div>
             <div class="pill-group">
               <input type="text" id="libQuickFilterInput" class="form-control" style="padding:4px 10px;width:170px;font-size:12.5px;"
-                     placeholder="过滤当前库文件名/标签..." oninput="debouncedRenderLibrary()" />
+                     placeholder="筛选文件名或标签" aria-label="筛选材料库" oninput="debouncedRenderLibrary()" />
               <div id="libEditActions" style="display:inline-flex;gap:6px;flex-wrap:wrap;">
                 <button class="btn btn-xs btn-success" onclick="openOnlineEditorNewStandalone()">在线新建材料</button>
                 <button class="btn btn-primary btn-xs" onclick="openUploadLibraryModal()">上传文件</button>
@@ -3298,12 +3434,12 @@
                   <th style="width:34px;">
                     <input type="checkbox" id="libSelectAllChk" aria-label="全选本页文件" title="仅选择或取消本页文件" onchange="toggleLibSelectAll(this.checked)" />
                   </th>
-                  <th>文件名称（点击直接预览 / 可拖拽至左侧分类目录）</th>
-                  <th>性质分类</th>
-                  <th>所属物理目录</th>
-                  <th>标签归纳 (Tags)</th>
-                  <th>更新时间</th>
-                  <th>整理、国标排版与下载</th>
+                  <th title="点击文件名预览，拖动行可分类">文件名</th>
+                  <th class="lib-type">类型</th>
+                  <th class="lib-category">目录</th>
+                  <th class="lib-tags">标签</th>
+                  <th class="lib-time">更新日期</th>
+                  <th class="lib-action">操作</th>
                 </tr>
               </thead>
               <tbody id="libraryTableBody"></tbody>
@@ -8724,7 +8860,7 @@
       const catCounts = STATE.documents_category_counts || {};
       let catHtml = `
         <li class="cat-item ${STATE.libCategoryFilter === '' ? 'active' : ''}" onclick="selectLibCategory('')">
-          <span>全部物理分类目录</span>
+          <span>全部目录</span>
           <span class="badge badge-routine">${totalAll}</span>
         </li>
       `;
@@ -8750,8 +8886,19 @@
         `;
       });
       catListEl.innerHTML = catHtml;
+      catListEl.querySelectorAll('.cat-item').forEach(item => {
+        item.tabIndex = 0;
+        item.title = item.firstElementChild.textContent.trim();
+        item.addEventListener('keydown', event => {
+          if (event.target === item && (event.key === ' ' || event.key === 'Enter')) {
+            event.preventDefault();
+            item.click();
+          }
+        });
+      });
 
-      document.getElementById('libPageInfo').textContent = `当前筛选共 ${total} 份文件（服务端秒级分页 · 支持拖拽行至左侧目录归类）`;
+      document.getElementById('libCatCurrent').textContent = STATE.libCategoryFilter || '全部';
+      document.getElementById('libPageInfo').textContent = `共 ${total} 份文件`;
       document.getElementById('libPageNumText').textContent = `${STATE.libPage} / ${totalPages}`;
       document.getElementById('libBatchBar').classList.toggle('read-only', !STATE.can_edit);
       document.getElementById('libPrevPage').disabled = STATE.libPage <= 1;
@@ -8782,39 +8929,57 @@
                    onchange="toggleLibDocSelect(${d.id}, this.checked)" />
           </td>
           <td>
-            <div style="display:flex;align-items:center;gap:6px;">
+            <div class="lib-file-line">
               ${d.is_starred ? '<span title="常用参考范文">⭐</span>' : ''}
-              ${d.is_pinned ? `<span title="局域网置顶共享" style="color:var(--primary);display:inline-flex;">${ico('pin', 'ico-xs')}</span>` : ''}
-              <span class="file-name-link" style="max-width:340px;font-weight:600;" onclick="openDocPreview(${d.id})">
-                ${escapeHtml(d.filename)}
-              </span>
+              ${d.is_pinned ? `<span title="局域网置顶共享">${ico('pin', 'ico-xs')}</span>` : ''}
+              <button type="button" class="file-name-link lib-clip" title="预览：${escapeHtml(d.filename)}"
+                      onclick="openDocPreview(${d.id})">${escapeHtml(d.filename)}</button>
             </div>
-            <div style="font-size:11.5px;color:var(--text-muted);margin-top:2px;">
-              ${escapeHtml((d.content_preview || '').slice(0, 72))}
+            <div class="lib-sub lib-clip" title="${escapeHtml((d.tags || []).join(' · '))}">
+              <span class="lib-folder-inline">${escapeHtml(d.category)} · </span>
+              <span class="lib-narrow">${escapeHtml(libraryTagLabel(d.tags))} </span>${escapeHtml((d.content_preview || '').slice(0, 72))}
             </div>
           </td>
-          <td>${roleLabelMap[d.doc_role] || escapeHtml(d.doc_role)}</td>
-          <td><span class="badge badge-routine">${escapeHtml(d.category)}</span></td>
-          <td>
-            ${(d.tags || []).map(tag => `<span class="badge badge-routine" style="margin-right:4px;">#${escapeHtml(tag)}</span>`).join('') || '<span style="color:var(--text-muted);font-size:12px;">-</span>'}
-          </td>
-          <td style="font-size:12px;color:var(--text-muted);white-space:nowrap;">${escapeHtml(d.updated_at)}</td>
-          <td>
-            <div style="display:flex;gap:4px;flex-wrap:wrap;">
-              <button class="btn btn-xs" onclick="openDocPreview(${d.id})">预览/直读</button>
-              ${STATE.can_edit ? `<button class="btn btn-xs" onclick="quickFormatDocToGw(${d.id})" title="一键排版导出为 GB/T 9704 国标公文 .docx">国标.docx</button>` : ''}
-              ${STATE.is_localhost ? `<button class="btn btn-xs" onclick="openLocalPath('file', ${d.id})">WPS</button>` : ''}
-              <a class="btn btn-xs" href="/api/docs/${d.id}/download">⬇下载</a>
-              ${STATE.can_edit ? `
-                <button class="btn btn-xs" onclick="openDocEditModal(${d.id})">归纳</button>
-                <button class="btn btn-xs" onclick="convertDocToTask(${d.id})" title="基于此公文一键用 AI 解析并生成工作台待办事项">转待办</button>
-              ` : ''}
+          <td class="lib-type">${roleLabelMap[d.doc_role] || escapeHtml(d.doc_role)}</td>
+          <td class="lib-category"><span class="lib-clip" title="${escapeHtml(d.category)}">${escapeHtml(d.category)}</span></td>
+          <td class="lib-tags"><span class="lib-clip" title="${escapeHtml((d.tags || []).join(' · '))}">${escapeHtml(libraryTagLabel(d.tags) || '—')}</span></td>
+          <td class="lib-time" title="${escapeHtml(d.updated_at)}">${escapeHtml((d.updated_at || '').slice(0, 10))}</td>
+          <td class="lib-action">
+            <div class="lib-actions">
+              <a class="btn btn-xs" href="/api/docs/${d.id}/download" aria-label="下载 ${escapeHtml(d.filename)}">下载</a>
+              ${STATE.can_edit || STATE.is_localhost ? `
+                <details class="lib-more">
+                  <summary class="btn btn-xs" aria-label="更多操作：${escapeHtml(d.filename)}">更多 ▾</summary>
+                  <div class="lib-more-panel">
+                    ${STATE.is_localhost ? `<button class="btn" onclick="openLocalPath('file', ${d.id})">用 WPS 打开</button>` : ''}
+                    ${STATE.can_edit ? `
+                      <button class="btn" onclick="quickFormatDocToGw(${d.id})">导出国标 .docx</button>
+                      <button class="btn" onclick="openDocEditModal(${d.id})">分类与标签</button>
+                      <button class="btn" onclick="convertDocToTask(${d.id})" title="用 AI 解析该公文并生成待办">转为待办</button>
+                    ` : ''}
+                  </div>
+                </details>` : ''}
             </div>
           </td>
         </tr>
       `).join('');
       renderBatchBar();
     }
+
+    function libraryTagLabel(tags) {
+      if (!Array.isArray(tags) || !tags.length) return '';
+      return tags.slice(0, 2).map(t => '#' + t).join(' ') + (tags.length > 2 ? ` +${tags.length - 2}` : '');
+    }
+
+    document.addEventListener('click', ev => {
+      document.querySelectorAll('.lib-more[open]').forEach(menu => {
+        if (!menu.contains(ev.target)) menu.open = false;
+        else if (ev.target.closest('button')) {
+          menu.open = false;
+          menu.querySelector('summary').focus({ preventScroll: true });
+        }
+      });
+    });
 
     function clearLibraryFilters() {
       STATE.libCategoryFilter = '';
@@ -8830,6 +8995,8 @@
 
     function selectLibCategory(cat) {
       STATE.libCategoryFilter = cat;
+      document.getElementById('libCatPanel').classList.remove('is-open');
+      document.getElementById('libCatToggle').setAttribute('aria-expanded', 'false');
       STATE.libPage = 1;
       renderLibrary();
     }
@@ -11027,6 +11194,11 @@
         if (ctx?.style.display === 'block') { closeContextMenu(); return; }
         if (_hasModalOpen) { ev.preventDefault(); tryCloseModalByBackdrop(top.id); return; }
         if (_drawerOpen) { ev.preventDefault(); attemptClosePreviewDrawer(); return; }
+        const more = document.querySelector('#tabLibrary .lib-more[open]');
+        if (more && !searchOpen && STATE.activeMainTab === 'library') {
+          ev.preventDefault();
+          more.open = false; more.querySelector('summary').focus(); return;
+        }
         if (searchOpen || window._searchTimer || active?.id === 'globalSearchInput') {
           ev.preventDefault(); clearSearch(); return;
         }

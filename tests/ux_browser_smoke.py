@@ -286,6 +286,45 @@ def search_and_keyboard(page):
     print("PASS: search cancellation, Enter, IME, failure/retry, keyboard focus and filename save")
 
 
+def layout_flows(page):
+    for width, height in [(1920, 1080), (1366, 768), (1024, 768), (1093, 614), (390, 844)]:
+        page.set_viewport_size({"width": width, "height": height})
+        page.wait_for_timeout(250)  # Finish the sidebar width transition.
+        page.locator("#tabBtnLibrary").click()
+        expect(page.locator("#libraryTableBody .file-name-link").first).to_be_visible()
+        page.evaluate("window.scrollTo(0,0)")
+        metrics = page.evaluate("""() => {
+          const rows = [...document.querySelectorAll('#libraryTableBody tr')];
+          return {
+            width: document.documentElement.scrollWidth,
+            visible: rows.filter(row => row.getBoundingClientRect().bottom <= innerHeight).length,
+            actions: [...rows[0].querySelectorAll('.lib-actions a, summary')].every(el =>
+              el.getBoundingClientRect().right <= innerWidth && el.offsetWidth > 0)
+          };
+        }""")
+        assert metrics["width"] <= width and metrics["actions"], (width, metrics)
+        if height >= 768 and width >= 1024:
+            assert metrics["visible"] >= 8, (width, metrics)
+        if width == 1024:
+            page.locator("#libCatToggle").click()
+            expect(page.locator("#libCategoryList")).to_be_visible()
+            page.locator("#libCatToggle").click()
+            expect(page.locator("#libCategoryList")).not_to_be_visible()
+        menu = page.locator("#libraryTableBody summary").first
+        menu.click()
+        expect(page.locator(".lib-more[open] .lib-more-panel")).to_be_visible()
+        page.keyboard.press("Escape")
+        expect(menu).to_be_focused()
+        page.locator("#tabBtnWorkbench").click()
+        first = page.locator(".min-list-item").first
+        expect(first).to_be_visible()
+        page.evaluate("window.scrollTo(0,0)")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        if width == 1366:
+            assert first.bounding_box()["y"] < 220
+        print("PASS: viewport", width, height, metrics)
+
+
 def main():
     with sandbox() as (server, base), sync_playwright() as pw:
         for title in ("记录甲", "记录乙"):
@@ -306,6 +345,7 @@ def main():
         record_flows(page, base)
         library_flows(page)
         search_and_keyboard(page)
+        layout_flows(page)
         assert not errors, errors
         browser.close()
 
