@@ -2535,6 +2535,54 @@ def compute_deadline_badge(deadline_str: str, status: str) -> Dict[str, Any]:
         return {"level": "routine", "label": deadline_str, "days_left": 999}
 
 
+_REFERENCE_ROLES = ("draft", "template", "historical", "record")
+_REFERENCE_SKIP = ("image", "audio", "video")
+
+
+def _reference_pool(conn: sqlite3.Connection, task_id: int) -> List[Dict[str, Any]]:
+    """只读轻字段，不因最新来文/本事项附件的数量而挤掉真正的旧稿。"""
+    rows = conn.execute(
+        "SELECT id,task_id,filename,rel_path,category,doc_role,is_starred,"
+        "substr(extracted_text,1,240) AS content_preview FROM documents "
+        "WHERE doc_role IN (?,?,?,?) AND (task_id IS NULL OR task_id<>?)",
+        (*_REFERENCE_ROLES, task_id))
+    result = []
+    for row in rows:
+        if _get_media_kind(row["filename"]) not in _REFERENCE_SKIP:
+            doc = dict(row)
+            doc["is_starred"] = bool(doc["is_starred"])
+            result.append(doc)
+    return result
+
+
+def _task_references(conn: sqlite3.Connection, task: sqlite3.Row, query: str) -> List[Dict[str, Any]]:
+    """推荐先评分再截取；主动查找则按文件名、正文、分类、标签逐字匹配。"""
+    task_id = int(task["id"])
+    if not query:
+        return find_similar_library_docs_fast(
+            _reference_pool(conn, task_id), task["title"], task["summary"] or "",
+            exclude_task_id=task_id, category=task["category"] or "", conn=conn)
+
+    words = list(dict.fromkeys(query.casefold().split()))
+
+    def score(filename, category, tags, content):
+        if _get_media_kind(filename) in _REFERENCE_SKIP:
+            return 0
+        fields = [(field or "").casefold() for field in (filename, category, tags, content)]
+        if not all(any(word in field for field in fields) for word in words):
+            return 0
+        return 1 + sum(word in fields[0] for word in words)
+
+    conn.create_function("gw_ref_score", 4, score)
+    rows = conn.execute(
+        "SELECT id,task_id,filename,rel_path,category,doc_role,is_starred,"
+        "gw_ref_score(filename,category,tags_json,extracted_text) AS score "
+        "FROM documents WHERE doc_role IN (?,?,?,?) AND (task_id IS NULL OR task_id<>?) "
+        "AND score>0 ORDER BY score DESC,is_starred DESC,id DESC LIMIT 20",
+        (*_REFERENCE_ROLES, task_id))
+    return [dict(row) for row in rows]
+
+
 def find_similar_library_docs_fast(
     light_docs: List[Dict[str, Any]],
     title: str,
@@ -2548,13 +2596,11 @@ def find_similar_library_docs_fast(
     if not term_weights:
         return []
 
-    eligible_roles = {"draft", "template", "historical", "record"}
-    skip_media = {"image", "audio", "video"}
     candidates = [
         d for d in light_docs
         if (exclude_task_id is None or d.get("task_id") != exclude_task_id)
-        and d.get("doc_role") in eligible_roles
-        and d.get("media_kind") not in skip_media
+        and d.get("doc_role") in _REFERENCE_ROLES
+        and d.get("media_kind") not in _REFERENCE_SKIP
     ]
     if not candidates:
         return []
@@ -2572,8 +2618,10 @@ def find_similar_library_docs_fast(
             try:
                 rows_fts = conn.execute(
                     "SELECT doc_id, bm25(documents_fts, 0, 5.0, 1.5, 2.5, 1.0) AS rank "
-                    "FROM documents_fts WHERE documents_fts MATCH ? ORDER BY rank LIMIT 25",
-                    (fts_q,),
+                    "FROM documents_fts JOIN documents AS d ON d.id = documents_fts.rowid "
+                    "WHERE documents_fts MATCH ? AND d.doc_role IN (?,?,?,?) "
+                    "AND (? IS NULL OR d.task_id IS NULL OR d.task_id<>?) ORDER BY rank LIMIT 25",
+                    (fts_q, *_REFERENCE_ROLES, exclude_task_id, exclude_task_id),
                 ).fetchall()
                 for idx_r, rf in enumerate(rows_fts):
                     fts_bonus[int(rf["doc_id"])] = max(1.0, 6.0 - idx_r * 0.25)
@@ -2759,10 +2807,7 @@ def serialize_task(
         ).fetchall()
         task_docs = [serialize_doc_light(r, ws_root=root) for r in doc_rows]
         if include_refs and t.get("status") != "archived":
-            all_rows = conn.execute(
-                f"SELECT {DOC_LIGHT_COLS} FROM documents ORDER BY is_starred DESC, id DESC LIMIT 200"
-            ).fetchall()
-            all_light_docs = [serialize_doc_light(r, ws_root=root) for r in all_rows]
+            all_light_docs = _reference_pool(conn, t["id"])
         else:
             all_light_docs = []
 
@@ -5602,26 +5647,18 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
         m_task_refs = re.match(r"^/api/tasks/(\d+)/references$", path)
         if m_task_refs:
             task_id = int(m_task_refs.group(1))
-            ws_root = get_workspace_root(cfg)
-            with DB_LOCK:
-                with db_conn() as conn:
-                    t_row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
-                    if not t_row:
-                        self._send_json({"error": "事项不存在"}, status=404)
-                        return
-                    all_rows = conn.execute(
-                        f"SELECT {DOC_LIGHT_COLS} FROM documents ORDER BY is_starred DESC, id DESC LIMIT 400"
-                    ).fetchall()
-                    all_light_docs = [serialize_doc_light(r, ws_root=ws_root) for r in all_rows]
-                    refs = find_similar_library_docs_fast(
-                        all_light_docs,
-                        t_row["title"],
-                        t_row["summary"] or "",
-                        exclude_task_id=task_id,
-                        limit=4,
-                        category=t_row["category"] or "",
-                        conn=conn,
-                    )
+            query = (qs.get("q") or [""])[0].strip()
+            if len(query) > 256:
+                self._send_json({"error": "查找旧稿的关键词请控制在 256 字以内"}, status=400)
+                return
+            # 与全库检索一样，在同一读快照中筛选、打分，不占用应用写锁。
+            with db_conn() as conn:
+                conn.execute("BEGIN")
+                t_row = conn.execute("SELECT id,title,summary,category FROM tasks WHERE id=?", (task_id,)).fetchone()
+                if not t_row:
+                    self._send_json({"error": "事项不存在"}, status=404)
+                    return
+                refs = _task_references(conn, t_row, query)
             self._send_json({"ok": True, "task_id": task_id, "reference_docs": refs})
             return
 
@@ -6864,7 +6901,23 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                             except Exception:
                                 pass
                     raw_bytes = src_abs.read_bytes()
-                    dest_path = resolve_unique_dest_path(target_dir, src_row["filename"], raw_bytes)
+                    # 同名同内容的来文不能被改成旧稿；再次引用已存在的副本也不另建一份。
+                    counter = 1
+                    while True:
+                        dest_path = _safe_destination(target_dir, src_row["filename"], counter if counter > 1 else None)
+                        if not dest_path.exists():
+                            break
+                        counter += 1
+                        rel = dest_path.relative_to(ws_root).as_posix()
+                        prior = conn.execute(
+                            f"SELECT {DOC_LIGHT_COLS} FROM documents WHERE rel_path=?", (rel,)).fetchone()
+                        if (prior and prior["task_id"] == task_id and prior["doc_role"] == target_role
+                                and dest_path.is_file() and dest_path.stat().st_size == len(raw_bytes)
+                                and dest_path.read_bytes() == raw_bytes):
+                            self._send_json({"ok": True, "already_present": True,
+                                             "document": serialize_doc_light(prior, ws_root=ws_root),
+                                             "task": serialize_task(conn, t_row, include_refs=False, ws_root=ws_root)})
+                            return
                     shutil.copy2(str(src_abs), str(dest_path))
                     st = dest_path.stat()
                     csig = _bytes_content_sig(raw_bytes)
