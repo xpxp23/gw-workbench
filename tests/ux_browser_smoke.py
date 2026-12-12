@@ -211,6 +211,81 @@ def library_flows(page):
     print("PASS: server-paged selection, scopes, upload and tag reset")
 
 
+def search_and_keyboard(page):
+    box = page.locator("#searchResultsBox")
+    query = page.locator("#globalSearchInput")
+    drawer = page.locator("#previewDrawer")
+    pattern = "**/api/search?*"
+    page.locator("#scopeTitleBtn").click()
+    release = hold_first(page, pattern, "GET")
+    with page.expect_request(pattern):
+        query.fill("新上传")
+    query.fill("")
+    release()
+    expect(box).not_to_be_visible()
+    expect(query).to_have_value("")
+
+    searches = []
+    page.on("request", lambda req: searches.append(req.url) if "/api/search?" in req.url else None)
+    query.fill("新上传")
+    query.press("Enter")
+    expect(box.locator(".search-res-item")).to_have_count(1)
+    # Synthetic composition key: an IME's selection must not navigate search results.
+    query.dispatch_event("keydown", {"key": "ArrowDown", "isComposing": True})
+    expect(box.locator(".is-kbd-active")).to_have_count(0)
+    query.press("ArrowDown")
+    expect(box.locator(".is-kbd-active")).to_have_count(1)
+    query.press("Enter")
+    expect(drawer).to_be_visible()
+    page.wait_for_timeout(350)  # Longer than the search debounce.
+    expect(box).not_to_be_visible()
+    assert len(searches) == 1, searches
+    page.keyboard.press("Escape")
+    expect(drawer).not_to_be_visible()
+    expect(box).not_to_be_visible()
+
+    def unavailable(route):
+        route.abort()
+
+    page.route(pattern, unavailable)
+    query.fill("归档文件")
+    expect(box.locator('[role="alert"]')).to_contain_text("搜索失败")
+    page.unroute(pattern, unavailable)
+    box.get_by_role("button", name="重试").click()
+    expect(box.locator(".search-res-item").first).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(box).not_to_be_visible()
+
+    page.locator("#tabBtnRecords").click()
+    page.locator("#btnNewRecord").click()
+    expect(page.locator("#editRecordTitle")).to_be_focused()
+    page.keyboard.press("Control+k")
+    expect(page.locator("#editRecordTitle")).to_be_focused()
+    page.locator("#recordModalBackdrop .btn-primary").focus()
+    page.keyboard.press("Tab")
+    assert page.evaluate("document.activeElement.closest('#recordModalBackdrop') !== null")
+    page.keyboard.press("Escape")
+    expect(page.locator("#btnNewRecord")).to_be_focused()
+    page.locator("#tabBtnWorkbench").click()
+    page.locator('#tabWorkbench button[onclick="openMobileDigestModal()"]').click()
+    expect(page.locator("#digestModalBackdrop")).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(page.locator("#digestModalBackdrop")).not_to_be_visible()
+
+    page.locator("#tabBtnLibrary").click()
+    page.locator('button[onclick="openOnlineEditorNewStandalone()"]').click()
+    page.locator("#drawerEditorTextarea").fill("仅供回归验证")
+    name = page.locator("#drawerEditorFilename")
+    name.fill("快捷保存.md")
+    with page.expect_response("**/api/docs/save-text") as save:
+        name.press("Control+s")
+    assert save.value.ok
+    expect(page.locator("#editorDirtyBadge")).not_to_be_visible()
+    page.keyboard.press("Escape")
+    expect(drawer).not_to_be_visible()
+    print("PASS: search cancellation, Enter, IME, failure/retry, keyboard focus and filename save")
+
+
 def main():
     with sandbox() as (server, base), sync_playwright() as pw:
         for title in ("记录甲", "记录乙"):
@@ -230,6 +305,7 @@ def main():
         page.wait_for_function("typeof STATE !== 'undefined' && STATE.can_edit === true")
         record_flows(page, base)
         library_flows(page)
+        search_and_keyboard(page)
         assert not errors, errors
         browser.close()
 

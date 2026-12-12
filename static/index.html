@@ -2577,6 +2577,7 @@
     }
 
     /* 全局搜索升级为居中悬浮命令面板（脱离页面滚动位置） */
+    body.search-open .app-main .topbar { z-index: 258; }
     .search-palette-backdrop {
       position: fixed;
       inset: 0;
@@ -2943,12 +2944,11 @@
           <div class="topbar-search-box">
             <svg class="ico ico-search-pos"><use href="#ico-search"/></svg>
             <input type="text" id="globalSearchInput" class="search-input"
-              placeholder="五维全库秒搜 (Ctrl+K)：搜待办、日程、会议记录、底数、公文正文..."
-              oncompositionstart="window._searchComposing=true;"
+              placeholder="搜索待办、文件或日程 (Ctrl+K)" aria-label="全库搜索" aria-controls="searchResultsBox"
+              oncompositionstart="window._searchComposing=true;closeSearchPaletteOnly();"
               oncompositionend="window._searchComposing=false;handleSearchDebounce();"
               oninput="handleSearchDebounce()"
-              onfocus="if(this.value.trim() && document.getElementById('searchMatchedContent').innerHTML.trim()){openSearchPalette();}"
-              onkeydown="if(event.key==='Enter' && !event.isComposing) runUserSearch()" />
+              onfocus="if(!_restoringLayerFocus && this.value.trim() && _LAST_SEARCH_PAYLOAD){openSearchPalette();}" />
           </div>
           <div class="scope-group">
             <button class="scope-btn" id="scopeTitleBtn" onclick="setSearchScope('title')">仅标题</button>
@@ -2990,7 +2990,7 @@
 
     <!-- 搜索结果悬浮命令面板（position:fixed 脱离滚动位置） -->
     <div class="search-palette-backdrop" id="searchPaletteBackdrop" onclick="closeSearchPaletteOnly()"></div>
-    <section class="search-results-box" id="searchResultsBox">
+    <section class="search-results-box" id="searchResultsBox" aria-label="全库搜索结果">
       <div id="aiSearchAnswerWrap"></div>
       <div id="searchMatchedContent"></div>
     </section>
@@ -4276,7 +4276,7 @@
         <button class="btn btn-sm" onclick="hideBackdrop('shortcutModalBackdrop')" title="关闭" aria-label="关闭"><svg class="ico ico-sm"><use href="#ico-x"/></svg></button>
       </div>
       <div class="shortcut-grid">
-        <div class="shortcut-row"><span>全局四维秒搜</span><span><span class="kbd-key">/</span> 或 <span class="kbd-key">Ctrl+K</span></span></div>
+        <div class="shortcut-row"><span>全库搜索</span><span><span class="kbd-key">/</span> 或 <span class="kbd-key">Ctrl+K</span></span></div>
         <div class="shortcut-row"><span>搜索结果上下选择</span><span><span class="kbd-key">↑</span> <span class="kbd-key">↓</span> + <span class="kbd-key">Enter</span></span></div>
         <div class="shortcut-row"><span>打开极速建档台</span><span class="kbd-key">N</span></div>
         <div class="shortcut-row"><span>切换极简 / 完整视图</span><span class="kbd-key">M</span></div>
@@ -4290,7 +4290,7 @@
     </div>
   </div>
 
-  <div class="toast" id="toastBox"></div>
+  <div class="toast" role="status" id="toastBox"></div>
 
   <script>
     let STATE = {
@@ -4392,7 +4392,7 @@
           inpEl.type = inputType;
           inpEl.value = inputDefault;
           inpEl.placeholder = inputPlaceholder;
-          setTimeout(() => inpEl.focus(), 40);
+          // 统一由弹窗焦点管理器处理，不让延迟任务抢走下一层焦点。
         } else {
           inpWrap.style.display = 'none';
         }
@@ -4439,7 +4439,7 @@
     /* ===== v3.1.1 弹窗：点外部 / Esc 关闭（带未保存改动确认、忙碌保护）===== */
     // 有未保存改动的弹窗：关闭前先问一句
     const _MODAL_DIRTY_WATCH = {
-      taskModalBackdrop: 1, docEditModalBackdrop: 1,
+      taskModalBackdrop: 1, docEditModalBackdrop: 1, memoryModalBackdrop: 1,
       recordModalBackdrop: 1, archiveModalBackdrop: 1, recurringModalBackdrop: 1, scheduleModalBackdrop: 1
     };
     const _modalSnapshots = {};
@@ -4448,8 +4448,10 @@
       const box = document.getElementById(backdropId);
       if (!box) return '';
       return Array.from(box.querySelectorAll('input,textarea,select'))
-        .filter(el => el.type !== 'file')
-        .map(el => (el.type === 'checkbox' || el.type === 'radio') ? (el.checked ? '1' : '0') : String(el.value))
+        .map(el => {
+          if (el.type === 'file') return Array.from(el.files || []).map(f => [f.name, f.size, f.lastModified].join(':')).join('|');
+          return (el.type === 'checkbox' || el.type === 'radio') ? (el.checked ? '1' : '0') : String(el.value);
+        })
         .join('\u0001');
     }
     function markModalClean(backdropId) { _modalSnapshots[backdropId] = _modalValueSig(backdropId); }
@@ -4506,18 +4508,82 @@
       tryCloseModalByBackdrop(t.id);
     });
 
+    // 按实际层级和 DOM 顺序确定当前窗口，新增弹窗不必再维护 ID 白名单。
+    const _dialogLayers = Array.from(document.querySelectorAll('.modal-backdrop'));
+    const _drawerLayer = document.getElementById('previewDrawer');
+    const _layerReturnFocus = new WeakMap();
+    let _restoringLayerFocus = false;
+
     function _topOpenBackdropId() {
-      const order = [
-        'customDialogBackdrop', 'shortcutModalBackdrop', 'imageLightboxBackdrop', 'taskModalBackdrop',
-        'archiveModalBackdrop', 'recordModalBackdrop', 'docEditModalBackdrop',
-        'scheduleModalBackdrop', 'recurringModalBackdrop', 'settingsModalBackdrop',
-        'libUploadModalBackdrop', 'scanDirModalBackdrop'
-      ];
-      for (const id of order) {
-        const el = document.getElementById(id);
-        if (el && el.style.display === 'flex') return id;
+      let top = null, z = -1;
+      for (const el of _dialogLayers) {
+        if (el.style.display !== 'flex') continue;
+        const current = Number(getComputedStyle(el).zIndex) || 0;
+        if (current >= z) { top = el; z = current; }
       }
-      return null;
+      return top?.id || null;
+    }
+
+    function activeLayer() {
+      const id = _topOpenBackdropId();
+      return id ? document.getElementById(id) : (_drawerLayer.style.display === 'flex' ? _drawerLayer : null);
+    }
+
+    function layerControls(el) {
+      return Array.from(el.querySelectorAll('input:not([type="hidden"]),textarea,select,button,a[href],[tabindex]'))
+        .filter(item => !item.disabled && item.tabIndex >= 0 && item.getClientRects().length &&
+          getComputedStyle(item).visibility !== 'hidden');
+    }
+
+    function focusLayer(el) {
+      const controls = layerControls(el);
+      const entry = controls.find(x => x.hasAttribute('autofocus')) ||
+        controls.find(x => x.matches('input:not([type="checkbox"]):not([type="file"]),textarea')) ||
+        controls.find(x => x.id === 'customDialogCancelBtn') || controls[0] || el;
+      entry.focus({ preventScroll: true });
+    }
+
+    function trapLayerTab(ev, el) {
+      const items = layerControls(el);
+      const current = items.indexOf(document.activeElement);
+      if (!items.length) { ev.preventDefault(); el.focus(); return; }
+      if (current < 0 || (ev.shiftKey ? current === 0 : current === items.length - 1)) {
+        ev.preventDefault();
+        items[ev.shiftKey ? items.length - 1 : 0].focus();
+      }
+    }
+
+    // 页面现有窗口均通过 display 开关。只监听顶层容器，不扫描正文变化。
+    const layerObserver = new MutationObserver(mutations => {
+      const top = activeLayer();
+      let target = null;
+      for (const el of new Set(mutations.map(m => m.target))) {
+        if (el.style.display === 'flex') {
+          if (_layerReturnFocus.has(el)) continue;
+          _layerReturnFocus.set(el, document.activeElement);
+          if (document.body.classList.contains('search-open') || window._searchTimer) closeSearchPaletteOnly();
+        } else if (_layerReturnFocus.has(el)) {
+          target = _layerReturnFocus.get(el);
+          _layerReturnFocus.delete(el);
+        }
+      }
+      if (target?.isConnected && target.getClientRects().length && (!top || top.contains(target))) {
+        _restoringLayerFocus = true;
+        try { target.focus({ preventScroll: true }); }
+        finally { _restoringLayerFocus = false; }
+      }
+      if (top && !top.contains(document.activeElement)) focusLayer(top);
+    });
+    for (const el of [..._dialogLayers, _drawerLayer]) {
+      const label = el.querySelector('.modal-header span') || (el === _drawerLayer ? document.getElementById('drawerTitle') : null);
+      el.setAttribute('role', 'dialog');
+      el.setAttribute('aria-modal', 'true');
+      el.tabIndex = -1;
+      if (label) {
+        if (!label.id) label.id = el.id + 'Title';
+        el.setAttribute('aria-labelledby', label.id);
+      } else el.setAttribute('aria-label', '图片预览');
+      layerObserver.observe(el, { attributes: true, attributeFilter: ['style'] });
     }
 
     function showToast(msg, duration = 2600) {      const el = document.getElementById('toastBox');
@@ -9143,12 +9209,31 @@
       await loadBootstrap();
     }
 
-    // ==================== 四维全库搜索（待办+公文+资料存档+重要事项记录） ====================
+    // ==================== 全库搜索（待办、公文、存档、重要事项、日程） ====================
     let _searchReqSeq = 0;
     let _searchKbdIdx = -1;
     let _searchAbortCtrl = null;
     let _LAST_SEARCH_PAYLOAD = null;
     let _SEARCH_ACTIVE_TAB = 'all';
+
+    function cancelSearchWork() {
+      ++_searchReqSeq;
+      clearTimeout(window._searchTimer);
+      window._searchTimer = null;
+      if (_searchAbortCtrl) _searchAbortCtrl.abort();
+      _searchAbortCtrl = null;
+      _searchKbdIdx = -1;
+      document.querySelector('#searchMatchedContent .is-kbd-active')?.classList.remove('is-kbd-active');
+    }
+
+    function positionSearchPalette() {
+      const box = document.getElementById('searchResultsBox');
+      if (box.style.display !== 'block') return;
+      const top = document.querySelector('.topbar').getBoundingClientRect().bottom + 8;
+      box.style.top = top + 'px';
+      box.style.maxHeight = `calc(100vh - ${top + 16}px)`;
+    }
+    window.addEventListener('resize', positionSearchPalette);
 
     function openSearchPalette() {
       const box = document.getElementById('searchResultsBox');
@@ -9157,13 +9242,16 @@
       if (box) box.style.display = 'block';
       if (bd) bd.style.display = 'block';
       if (clr) clr.style.display = 'inline-flex';
+      document.body.classList.add('search-open');
+      positionSearchPalette();
     }
 
     function closeSearchPaletteOnly() {
-      const box = document.getElementById('searchResultsBox');
-      const bd = document.getElementById('searchPaletteBackdrop');
-      if (box) box.style.display = 'none';
-      if (bd) bd.style.display = 'none';
+      cancelSearchWork();
+      document.body.classList.remove('search-open');
+      document.getElementById('searchResultsBox').style.display = 'none';
+      document.getElementById('searchPaletteBackdrop').style.display = 'none';
+      document.getElementById('clearSearchBtn').style.display = 'none';
     }
 
     function setSearchPaletteTab(tab) {
@@ -9174,15 +9262,20 @@
       }
     }
 
+    function prepareSearch() {
+      cancelSearchWork();
+      _LAST_SEARCH_PAYLOAD = null;
+      document.getElementById('aiSearchAnswerWrap').textContent = '';
+      document.getElementById('searchMatchedContent').innerHTML =
+        '<div role="status" style="padding:14px;">正在搜索…</div>';
+    }
+
     function handleSearchDebounce() {
       if (window._searchComposing) return;
-      clearTimeout(window._searchTimer);
-      const q = document.getElementById('globalSearchInput').value.trim();
-      if (!q) {
-        clearSearch();
-        return;
-      }
-      window._searchTimer = setTimeout(() => { runUserSearch(); }, 280);
+      if (!document.getElementById('globalSearchInput').value.trim()) { clearSearch(); return; }
+      // 新字符输入时立即废弃上一轮，不等 280ms 的防抖结束。
+      prepareSearch();
+      window._searchTimer = setTimeout(runUserSearch, 280);
     }
 
     function setSearchScope(scope) {
@@ -9194,38 +9287,44 @@
       }
     }
 
-    async function runUserSearch() {
-      const q = document.getElementById('globalSearchInput').value.trim();
-      if (!q) {
-        clearSearch();
-        return;
-      }
-      if (_searchAbortCtrl) {
-        try { _searchAbortCtrl.abort(); } catch (_) {}
-      }
-      _searchAbortCtrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
-      const mySeq = ++_searchReqSeq;
-      STATE.searchKeywords = q.split(/\s+/).filter(Boolean);
-      let res;
+    async function requestSearch(q, ai = false) {
+      prepareSearch();
+      const mySeq = _searchReqSeq;
+      const ctrl = _searchAbortCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = ctrl ? setTimeout(() => ctrl.abort(), ai ? 120000 : 30000) : null;
+      const options = ctrl ? { signal: ctrl.signal } : {};
+      openSearchPalette();
+      if (ai) document.getElementById('searchMatchedContent').textContent = '正在整理检索结果…';
       try {
-        res = await apiFetch(`/api/search?q=${encodeURIComponent(q)}&scope=${STATE.searchScope}`, {
-          signal: _searchAbortCtrl ? _searchAbortCtrl.signal : undefined
-        });
+        const res = ai
+          ? await apiFetch('/api/ai/search', { ...options, method: 'POST', body: JSON.stringify({ query: q }) })
+          : await apiFetch(`/api/search?q=${encodeURIComponent(q)}&scope=${STATE.searchScope}&compact=1`, options);
+        if (mySeq === _searchReqSeq) return res;
       } catch (err) {
         if (mySeq !== _searchReqSeq) return;
-        if (err && String(err.message || '').includes('超时')) showToast(err.message);
-        return;
+        document.getElementById('searchMatchedContent').innerHTML =
+          `<div role="alert" style="padding:14px;">搜索失败：${escapeHtml(err.message || '服务不可用')}
+            <button class="btn btn-xs" onclick="${ai ? 'runAiSemanticSearch' : 'runUserSearch'}()">重试</button></div>`;
+      } finally {
+        if (timer) clearTimeout(timer);
+        if (mySeq === _searchReqSeq) _searchAbortCtrl = null;
       }
-      if (mySeq !== _searchReqSeq) return;
+    }
+
+    async function runUserSearch() {
+      if (window._searchComposing) return;
+      const q = document.getElementById('globalSearchInput').value.trim();
+      if (!q) { clearSearch(); return; }
+      STATE.searchKeywords = q.split(/\s+/).filter(Boolean);
+      const res = await requestSearch(q);
+      if (!res) return;
       _SEARCH_ACTIVE_TAB = 'all';
-      openSearchPalette();
-      document.getElementById('aiSearchAnswerWrap').innerHTML = '';
       renderSearchResultsList(
         res.tasks || [],
         res.documents || [],
         res.archives || [],
         res.important_records || [],
-        `五维检索（${STATE.searchScope === 'title' ? '仅标题/文号' : '标题 + 全文 FTS5'}）`,
+        STATE.searchScope === 'title' ? '标题与文号' : '全文搜索',
         STATE.searchKeywords,
         res.schedules || []
       );
@@ -9237,15 +9336,9 @@
         showToast('请先在搜索框输入要查询的问题或关键词');
         return;
       }
-      const mySeq = ++_searchReqSeq;
+      const res = await requestSearch(q, true);
+      if (!res) return;
       _SEARCH_ACTIVE_TAB = 'all';
-      openSearchPalette();
-      document.getElementById('aiSearchAnswerWrap').innerHTML = `<div class="ai-answer-card">正在执行五维 FTS5 初筛与 AI 智能语义汇总...</div>`;
-      const res = await apiFetch('/api/ai/search', {
-        method: 'POST',
-        body: JSON.stringify({ query: q })
-      });
-      if (mySeq !== _searchReqSeq) return;
       STATE.searchKeywords = res.keywords || [q];
       document.getElementById('aiSearchAnswerWrap').innerHTML = `
         <div class="ai-answer-card">
@@ -9364,7 +9457,7 @@
             <div style="min-width:0;">
               <strong>[资料存档包] ${highlightKeywordsHtml(a.title, kws)}</strong>
               <span class="badge badge-teal" style="margin-left:6px;">${escapeHtml(a.archive_date)}</span>
-              <span class="badge badge-routine">${escapeHtml(a.category)} (${(a.files||[]).length}份附件)</span>
+              <span class="badge badge-routine">${escapeHtml(a.category)} (${typeof a.file_count === 'number' ? a.file_count : (a.files || []).length}份附件)</span>
               <div style="font-size:12px;color:var(--text-secondary);margin-top:2px;">${highlightKeywordsHtml(a.match_snippet || (a.notes_md || '').slice(0, 140), kws)}</div>
             </div>
             <button class="btn btn-xs btn-teal" onclick="event.stopPropagation();locateArchiveCard(${a.id});closeSearchPaletteOnly();">定位</button>
@@ -9395,7 +9488,8 @@
       const items = Array.from(document.querySelectorAll('#searchMatchedContent .search-res-item'));
       if (!items.length) return false;
       items.forEach(el => el.classList.remove('is-kbd-active'));
-      _searchKbdIdx = (_searchKbdIdx + delta + items.length) % items.length;
+      _searchKbdIdx = _searchKbdIdx === -1 ? (delta > 0 ? 0 : items.length - 1)
+        : (_searchKbdIdx + delta + items.length) % items.length;
       const cur = items[_searchKbdIdx];
       cur.classList.add('is-kbd-active');
       cur.scrollIntoView({ block: 'nearest' });
@@ -9478,17 +9572,12 @@
     }
 
     function clearSearch() {
-      const inp = document.getElementById('globalSearchInput');
-      if (inp) inp.value = '';
+      closeSearchPaletteOnly();
+      document.getElementById('globalSearchInput').value = '';
+      document.getElementById('searchMatchedContent').textContent = '';
+      document.getElementById('aiSearchAnswerWrap').textContent = '';
       STATE.searchKeywords = [];
-      _searchKbdIdx = -1;
       _LAST_SEARCH_PAYLOAD = null;
-      const box = document.getElementById('searchResultsBox');
-      if (box) box.style.display = 'none';
-      const bd = document.getElementById('searchPaletteBackdrop');
-      if (bd) bd.style.display = 'none';
-      const clr = document.getElementById('clearSearchBtn');
-      if (clr) clr.style.display = 'none';
     }
 
     // ==================== 双栏对照撰稿工作台 & 多格式预览抽屉（含防误触与自动恢复） ====================
@@ -10632,37 +10721,69 @@
       const tag = (active && active.tagName || '').toUpperCase();
       const inInput = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (active && active.isContentEditable);
 
-      // 搜索浮层 ↑/↓ + Enter 导航
+      if (ev.defaultPrevented || ev.isComposing || ev.keyCode === 229 ||
+          (active?.id === 'globalSearchInput' && window._searchComposing)) return;
+      const top = activeLayer();
+      const _hasModalOpen = top && top !== _drawerLayer;
+      const _drawerOpen = top === _drawerLayer;
+      const mod = ev.ctrlKey || ev.metaKey;
       const searchBox = document.getElementById('searchResultsBox');
-      if (searchBox && searchBox.style.display === 'block') {
-        if (ev.key === 'ArrowDown') { ev.preventDefault(); stepSearchResultKbd(1); return; }
-        if (ev.key === 'ArrowUp') { ev.preventDefault(); stepSearchResultKbd(-1); return; }
-        if (ev.key === 'Enter' && _searchKbdIdx >= 0 && !ev.isComposing) {
-          ev.preventDefault();
-          activateSearchResultKbd();
-          return;
+      const searchOpen = searchBox.style.display === 'block';
+      if (top && ev.key === 'Tab') { trapLayerTab(ev, top); return; }
+      if (ev.key === 'Escape') {
+        const ctx = document.getElementById('gwContextMenu');
+        if (ctx?.style.display === 'block') { closeContextMenu(); return; }
+        if (_hasModalOpen) { ev.preventDefault(); tryCloseModalByBackdrop(top.id); return; }
+        if (_drawerOpen) { ev.preventDefault(); attemptClosePreviewDrawer(); return; }
+        if (searchOpen || window._searchTimer || active?.id === 'globalSearchInput') {
+          ev.preventDefault(); clearSearch(); return;
         }
       }
-
-      if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 's') {
-        const dr = document.getElementById('previewDrawer');
-        const edBox = document.getElementById('drawerEditorBox');
-        if (dr && dr.style.display === 'flex' && edBox && edBox.style.display !== 'none' && STATE.can_edit) {
+      if (_hasModalOpen) {
+        if (mod && ['s', 'k'].includes(ev.key.toLowerCase())) ev.preventDefault();
+        if (top.id === 'imageLightboxBackdrop') {
+          if (ev.key === 'ArrowLeft') stepLightbox(-1);
+          if (ev.key === 'ArrowRight') stepLightbox(1);
+        }
+        return;
+      }
+      if (_drawerOpen) {
+        if (mod && ev.key.toLowerCase() === 'k') { ev.preventDefault(); return; }
+        if (mod && ev.key.toLowerCase() === 's') {
           ev.preventDefault();
-          if (typeof saveDrawerOnlineDraft === 'function') saveDrawerOnlineDraft();
+          const editor = document.getElementById('drawerEditorWrap');
+          if (STATE.can_edit && editor?.getClientRects().length) saveDrawerOnlineDraft();
           return;
         }
-      }
-
-      if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'k') {
-        ev.preventDefault();
-        const inp = document.getElementById('globalSearchInput');
-        if (inp) { inp.focus(); inp.select(); }
+        if (ev.key === 'F2' && STATE.can_edit && STATE.drawerDoc?.id && !STATE.drawerIsArchive) {
+          ev.preventDefault();
+          renameCurrentDocPrompt();
+        }
         return;
       }
 
-      const _hasModalOpen = (typeof _topOpenBackdropId === 'function' && !!_topOpenBackdropId());
-      const _drawerOpen = (document.getElementById('previewDrawer')?.style.display === 'flex');
+      if (active?.id === 'globalSearchInput') {
+        if (searchOpen && (ev.key === 'ArrowDown' || ev.key === 'ArrowUp')) {
+          ev.preventDefault(); stepSearchResultKbd(ev.key === 'ArrowDown' ? 1 : -1); return;
+        }
+        if (ev.key === 'Enter') {
+          ev.preventDefault();
+          if (!searchOpen || !activateSearchResultKbd()) runUserSearch();
+          return;
+        }
+      }
+      if (mod && ev.key.toLowerCase() === 'k') {
+        ev.preventDefault();
+        const inp = document.getElementById('globalSearchInput');
+        inp.focus(); inp.select();
+        return;
+      }
+      if (searchOpen) return;
+      if (mod && ev.key.toLowerCase() === 's' && _recordEditor && STATE.activeMainTab === 'records') {
+        ev.preventDefault();
+        saveRecordInlineEdit();
+        return;
+      }
 
       if (!inInput && !_hasModalOpen && !_drawerOpen && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
         if (ev.key === '/') {
@@ -10693,15 +10814,6 @@
         }
       }
 
-      if (ev.key === 'F2') {
-        const dr = document.getElementById('previewDrawer');
-        if (dr && dr.style.display === 'flex' && STATE.drawerDoc && STATE.drawerDoc.id && !STATE.drawerIsArchive) {
-          ev.preventDefault();
-          renameCurrentDocPrompt();
-          return;
-        }
-      }
-
       if (ev.altKey && !ev.ctrlKey && !ev.metaKey && !inInput && !_hasModalOpen) {
         const tabOrder = ['workbench', 'schedule', 'archives', 'records', 'library', 'recurring', 'summary', 'memories'];
         const num = parseInt(ev.key);
@@ -10712,24 +10824,6 @@
         }
       }
 
-      if (ev.key === 'Escape') {
-        // 分层关闭：1. 右键菜单 -> 2. 灯箱/弹窗 -> 3. 右侧抽屉 -> 4. 搜索浮层
-        const ctx = document.getElementById('gwContextMenu');
-        if (ctx && ctx.style.display === 'block') { closeContextMenu(); return; }
-        const lb = document.getElementById('imageLightboxBackdrop');
-        if (lb && lb.style.display === 'flex') { closeImageLightbox(); return; }
-        const topId = _topOpenBackdropId();
-        if (topId) { tryCloseModalByBackdrop(topId); return; }
-        const dr = document.getElementById('previewDrawer');
-        if (dr && dr.style.display === 'flex') { attemptClosePreviewDrawer(); return; }
-        if (searchBox && searchBox.style.display === 'block') { clearSearch(); return; }
-      }
-
-      const lb = document.getElementById('imageLightboxBackdrop');
-      if (lb && lb.style.display === 'flex') {
-        if (ev.key === 'ArrowLeft') stepLightbox(-1);
-        if (ev.key === 'ArrowRight') stepLightbox(1);
-      }
     });
 
     let _dragDepth = 0;
@@ -10951,10 +11045,11 @@
       document.getElementById('memRhIssuer').value = meta.issuer_name || '';
       toggleMemoryRedheadFields();
       document.getElementById('memoryModalBackdrop').style.display = 'flex';
+      markModalClean('memoryModalBackdrop');
     }
 
     function closeMemoryModal() {
-      document.getElementById('memoryModalBackdrop').style.display = 'none';
+      tryCloseModalByBackdrop('memoryModalBackdrop');
     }
 
     async function saveMemoryModal() {
@@ -10990,7 +11085,7 @@
           method: id ? 'PUT' : 'POST',
           body: JSON.stringify(payload)
         });
-        closeMemoryModal();
+        hideBackdrop('memoryModalBackdrop');
         await loadAndRenderMemories();
         showToast('业务记忆已保存并实时同步！');
       } finally {
