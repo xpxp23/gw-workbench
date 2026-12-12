@@ -200,3 +200,53 @@ class IntakeTests(unittest.TestCase):
         self.assertIn("无法安全回退", res["error"])
         self.assertEqual(path.read_bytes(), b"local edit")
         self.assertEqual(self.rows(), [])
+
+    def test_task_operation_concurrent_retry_replays_once_across_restart(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        data = {"operation_id": "fixture-concurrent-0001", "raw_notice_text": "合成通知",
+                "files": [self.file("附件.txt")], "deadline": "2030-04-01"}
+        with patch.object(app, "parse_incoming_content", return_value={"title": "合成通知"}) as parser:
+            with ThreadPoolExecutor(max_workers=5) as pool:
+                responses = list(pool.map(lambda _: self.post("tasks", data), range(5)))
+            ids = [r["task"]["id"] for r in responses]
+            self.assertEqual(ids, [ids[0]] * 5)
+            self.assertEqual(parser.call_count, 1)
+            app.init_db()
+            retry = self.post("tasks", dict(reversed(list(data.items()))))
+            self.assertEqual(retry["task"]["id"], ids[0])
+            self.assertEqual(parser.call_count, 1)
+        self.assertEqual(len(self.rows("tasks")), 1)
+        self.assertEqual(len(self.rows()), 1)
+        self.assertEqual(len(list(self.ws.rglob("附件.txt"))), 1)
+        with app.db_conn() as conn:
+            self.assertEqual(conn.execute("SELECT count(*) FROM task_create_receipts").fetchone()[0], 1)
+            self.assertEqual(conn.execute("SELECT count(*) FROM schedules WHERE task_id=?", (ids[0],)).fetchone()[0], 1)
+
+    def test_task_operation_not_reused_for_different_files_or_deleted_task(self):
+        data = {"operation_id": "fixture-unique-0000001", "title": "只创建一次", "auto_ai": False,
+                "files": [self.file("附件.txt")]}
+        created = self.post("tasks", data)["task"]
+        self.post("tasks", dict(data, title="不同内容"), 409)
+        self.post("tasks", dict(data, files=[self.file("附件.txt", b"other")]), 409)
+        self.post("tasks", dict(data, operation_id=""), 400)
+        with app.db_conn() as conn:
+            conn.execute("DELETE FROM tasks WHERE id=?", (created["id"],))
+            conn.commit()
+        self.post("tasks", data, 409)
+        self.assertEqual(self.rows("tasks"), [])
+        other = self.post("tasks", dict(data, operation_id="fixture-unique-0000002"))["task"]
+        self.assertNotEqual(created["id"], other["id"])
+
+    def test_failed_task_operation_can_retry_without_duplicate(self):
+        data = {"operation_id": "fixture-failure-0000001", "title": "故障重试", "auto_ai": False,
+                "files": [self.file("附件.txt")]}
+        with patch.object(app, "_remember_readme", side_effect=OSError("fixture")):
+            self.post("tasks", data, 409)
+        self.assertEqual(self.rows("tasks"), [])
+        with app.db_conn() as conn:
+            self.assertEqual(conn.execute("SELECT count(*) FROM task_create_receipts").fetchone()[0], 0)
+        first = self.post("tasks", data)["task"]
+        retry = self.post("tasks", data)["task"]
+        self.assertEqual(first["id"], retry["id"])
+        self.assertEqual(len(list(self.ws.rglob("附件.txt"))), 1)

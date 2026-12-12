@@ -925,6 +925,13 @@ def init_db() -> None:
                     updated_at TEXT NOT NULL
                 );
 
+                -- 回执与事项同时提交；删除事项仍保留已使用的操作号，防止旧请求将其复活。
+                CREATE TABLE IF NOT EXISTS task_create_receipts (
+                    operation_id TEXT PRIMARY KEY,
+                    payload_hash TEXT NOT NULL,
+                    task_id INTEGER REFERENCES tasks(id) ON DELETE SET NULL
+                );
+
                 CREATE TABLE IF NOT EXISTS archives (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     title TEXT NOT NULL,
@@ -3344,9 +3351,55 @@ class DeadlineReviewRequired(ValueError):
                          " 请指定 deadline（空字符串表示不设截止日期）。")
 
 
+# 一次 HTTP 提交可以因超时而并发重试。不持有数据库写锁等待解析，锁数有上限。
+_TASK_CREATE_LOCKS = [threading.Lock() for _ in range(64)]
+
+
+def _task_receipt_result(conn: sqlite3.Connection, receipt: Tuple[str, str],
+                         ws_root: Path) -> Optional[Dict[str, Any]]:
+    operation_id, fingerprint = receipt
+    saved = conn.execute(
+        "SELECT payload_hash, task_id FROM task_create_receipts WHERE operation_id = ?",
+        (operation_id,),
+    ).fetchone()
+    if not saved:
+        return None
+    if saved["payload_hash"] != fingerprint:
+        raise IntakeError("此操作号已用于另一份内容，请核对原事项后再新建。", 409)
+    task = conn.execute("SELECT * FROM tasks WHERE id = ?", (saved["task_id"],)).fetchone()
+    if not task:
+        raise IntakeError("该次提交已完成，但原事项已被删除；未重复建档。", 409)
+    return serialize_task(conn, task, include_refs=False, ws_root=ws_root)
+
+
+def _create_task_from_request(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """老客户端可不传操作号。只存请求摘要和事项 ID，不复制正文或附件。"""
+    if "operation_id" not in payload:
+        return create_task_record(payload)
+    operation_id = payload["operation_id"]
+    if not isinstance(operation_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", operation_id):
+        raise IntakeError("建档操作号无效，请刷新后重试。")
+    digest = hashlib.sha256()
+    encoder = json.JSONEncoder(
+        ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+        # multipart 附件在请求解析后是字节；其余值均来自 JSON 或表单字符串。
+        default=lambda raw: {"bytes_sha256": hashlib.sha256(raw).hexdigest()},
+    )
+    for part in encoder.iterencode(payload):
+        digest.update(part.encode("utf-8"))
+    receipt = (operation_id, digest.hexdigest())
+    with _TASK_CREATE_LOCKS[hash(operation_id) % len(_TASK_CREATE_LOCKS)]:
+        with DB_LOCK, db_conn() as conn:
+            result = _task_receipt_result(conn, receipt, get_workspace_root())
+        if result is not None:
+            return result
+        return create_task_record(payload, _receipt=receipt)
+
+
 def create_task_record(
     payload: Dict[str, Any], *,
     _spawn: Optional[Tuple[sqlite3.Connection, contextlib.ExitStack]] = None,
+    _receipt: Optional[Tuple[str, str]] = None,
 ) -> Dict[str, Any]:
     cfg = load_config()
     ws_root = get_workspace_root(cfg)
@@ -3443,20 +3496,26 @@ def create_task_record(
 
     # 目录查重创建放入 DB_LOCK 内避免 TOCTOU 竞态
     with DB_LOCK, _IntakeBatch() as batch:
-        cat_dir = ensure_category_dir(ws_root, category, scope="task")
-        folder_base_name = sanitize_filename(f"{date_prefix}_{title}")
-        task_folder = cat_dir / _bounded_component(folder_base_name, dest_dir=cat_dir)
-        counter = 2
-        while task_folder.exists():
-            task_folder = cat_dir / _bounded_component(folder_base_name, counter=counter, dest_dir=cat_dir)
-            counter += 1
-        batch.directory(task_folder, new=True)
-        if _spawn is not None:
-            _spawn[1].callback(_remove_failed_spawn_dir, task_folder)
-        folder_rel_path = str(task_folder.relative_to(ws_root)).replace("\\", "/")
-
         # 周期派生复用占位事务，不在中途提交；普通建档仍自行管理连接。
         with (contextlib.nullcontext(_spawn[0]) if _spawn is not None else db_conn()) as conn:
+            if _receipt:
+                # 跨进程也要先取得写事务，再复核回执，最后才创建工作目录。
+                conn.execute("BEGIN IMMEDIATE")
+                prior = _task_receipt_result(conn, _receipt, ws_root)
+                if prior is not None:
+                    return prior
+            cat_dir = ensure_category_dir(ws_root, category, scope="task")
+            folder_base_name = sanitize_filename(f"{date_prefix}_{title}")
+            task_folder = cat_dir / _bounded_component(folder_base_name, dest_dir=cat_dir)
+            counter = 2
+            while task_folder.exists():
+                task_folder = cat_dir / _bounded_component(folder_base_name, counter=counter, dest_dir=cat_dir)
+                counter += 1
+            batch.directory(task_folder, new=True)
+            if _spawn is not None:
+                _spawn[1].callback(_remove_failed_spawn_dir, task_folder)
+            folder_rel_path = str(task_folder.relative_to(ws_root)).replace("\\", "/")
+
             cur = conn.cursor()
             cur.execute(
                 """
@@ -3489,6 +3548,11 @@ def create_task_record(
                 ),
             )
             task_id = int(cur.lastrowid)
+            if _receipt:
+                conn.execute(
+                    "INSERT INTO task_create_receipts(operation_id, payload_hash, task_id) VALUES(?,?,?)",
+                    (_receipt[0], _receipt[1], task_id),
+                )
 
             if reuse_doc_id:
                 old_doc = conn.execute("SELECT * FROM documents WHERE id = ?", (int(reuse_doc_id),)).fetchone()
@@ -6585,7 +6649,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
         if path == "/api/tasks":
             body["_allow_local_path"] = self._is_localhost()
             try:
-                created = create_task_record(body)
+                created = _create_task_from_request(body)
             except DeadlineReviewRequired as exc:
                 if body.get("review_before_create") is True:
                     self._send_json({"ok": True, "requires_confirmation": True, "parsed": exc.parsed})
@@ -6593,6 +6657,8 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                     self._send_json({"error": str(exc), "requires_confirmation": True,
                                      "deadline_candidates": exc.parsed["deadline_candidates"]}, status=400)
                 return
+            except IntakeError:
+                raise
             except ValueError as exc:
                 self._send_json({"error": str(exc)}, status=400)
                 return
