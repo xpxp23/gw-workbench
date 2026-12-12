@@ -557,121 +557,114 @@ def _clean_checklist_items(raw_items: List[Any], max_items: int = 3, max_len: in
     return cleaned
 
 
+_FYI_RE = re.compile(r"仅供(?:阅知|参阅|参考|知悉)|供阅知|请阅知|阅知即可|无需(?:反馈|报送|办理|回复|参会|参加)|无须(?:反馈|报送|办理|回复)")
+_DELIVERY_RE = re.compile(r"报送|上报|提交|填报|报回|交回|报备|反馈|完成|答复|回复|报(?:送)?(?:名|回执)|整改|办结|交齐|汇总|交付|上传|报至|报我")
+_NEGATIVE_RE = re.compile(r"无需|无须|不必|不再|不用|不需|不得|取消|作废|已于|原定|已报送|已提交|已完成|历史回顾|历史材料")
+
+
 def _detect_doc_kind(title: str, text: str) -> str:
-    """粗粒度判定公文类型：meeting | feedback | fyi | action"""
-    head = f"{title} {(text or '')[:400]}"
+    """阅知件优先于正文中提及的会议、回顾材料；有独立明确要求时保留动作。"""
+    raw = text or ""
+    head = f"{title} {raw[:400]}"
+    if _FYI_RE.search(raw) or "阅知" in head or "现印发给你们，请认真贯彻" in head or "转发给你们，请结合实际" in head:
+        clauses = re.split(r"[。；;！!\n，,]", raw)
+        if not any(
+            not _NEGATIVE_RE.search(s) and
+            re.search(r"请|须|务必|要求|前(?:报送|提交|反馈|完成)|截止", s) and
+            (_DELIVERY_RE.search(s) or re.search(r"参会|参加", s))
+            for s in clauses
+        ):
+            return "fyi"
     if any(k in head for k in ("征求意见", "反馈意见", "修改意见")):
         return "feedback"
     if any(k in head for k in ("召开", "会议的通知", "培训的通知", "视频会", "调度会", "参会名单")):
         return "meeting"
-    if any(k in head for k in ("阅知", "现印发给你们，请认真贯彻", "转发给你们，请结合实际")) and not any(
-        k in (text or "") for k in ("报送", "上报", "提交", "填报", "反馈", "前报", "回执")
-    ):
-        return "fyi"
     return "action"
 
 
-def _safe_date_for_year(y: int, month: int, day: int) -> datetime:
-    """构造日期，平年遇到 2 月 29 日时安全回退至 2 月 28 日或寻找下个闰年"""
-    try:
-        return datetime(y, month, day)
-    except ValueError:
-        if month == 2 and day == 29:
-            return datetime(y, 2, 28)
-        raise
-
-
 def _resolve_inferred_date(year: Optional[int], month: int, day: int, now: datetime) -> Optional[str]:
-    """根据提取到的年月日构建 YYYY-MM-DD；缺省年份时若早于当前日期超过 60 天，自动推算为下一年（修复闰年 2 月 29 日崩溃）"""
-    today = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    """只接受真实日历日期。无年份时沿用跨年规则，绝不把 2 月 29 日改成 28 日。"""
     try:
-        if year is not None:
-            dt = _safe_date_for_year(year, month, day)
-        else:
-            y = today.year
-            dt = _safe_date_for_year(y, month, day)
-            if (today - dt).days > 60:
-                dt = _safe_date_for_year(dt.year + 1, month, day)
-        return dt.strftime("%Y-%m-%d")
-    except ValueError:
+        y = year if year is not None else now.year
+        if year is None:
+            # 用当月首日估计相差天数，避免下一年为闰年时被本年的 2 月 29 日绊住。
+            elapsed = (now.date() - datetime(y, month, 1).date()).days - (day - 1)
+            if elapsed > 60:
+                y += 1
+        return datetime(y, month, day).date().isoformat()
+    except (ValueError, OverflowError):
         return None
 
 
+# 完整日期和缺年日期必须在同一次扫描中处理，避免把“2027年2月29日”
+# 的非法年份丢弃后又匹配成另一年的“2月29日”。
+_DEADLINE_DATE = re.compile(
+    r"(?<![\d年./-])(?:"
+    r"(?:(?P<cy>\d{4})\s*年\s*)?(?P<cm>\d{1,2})\s*月\s*(?P<cd>\d{1,2})\s*日"
+    r"|(?P<ny>\d{4})\s*(?P<sep>[-/.])\s*(?P<nm>\d{1,2})\s*(?P=sep)\s*(?P<nd>\d{1,2})(?!\d)日?"
+    r"|(?P<rel>今天|今日|明天|明日|大后天|后天|立即))"
+    r"(?:\s*[（(](?:星期|周)[一二三四五六日天][）)])?"
+    r"(?:\s*(?:上午|下午|中午|晚上|晚)?\s*(?P<hour>\d{1,2})\s*(?P<unit>[时点:：])\s*(?P<minute>\d{0,2})(?!\d)\s*分?)?"
+)
+_DEADLINE_PREFIX = re.compile(r"(?:截止(?:时间|日期|期限)?(?:为|至)?|限期(?:至)?|不晚于|最迟于?|最晚于?|报送时间(?:为|至)?|提交时间(?:为|至)?)[：:\s]*$")
+_DEADLINE_SUFFIX = re.compile(r"^(?:下班|上午|下午|中午|晚上)?(?:之?前|以前|内|截止|为止)")
+_RELATIVE_DAYS = {"今天": 0, "今日": 0, "立即": 0, "明天": 1, "明日": 1, "后天": 2, "大后天": 3}
+
+
+def _deadline_details(clean_text: str, now: Optional[datetime] = None, doc_kind: str = "") -> Dict[str, Any]:
+    """只在同一分句内关联交付动作和期限；多阶段或非法日期交人确认。"""
+    now = now or datetime.now()
+    candidates: Dict[str, str] = {}
+    warnings: List[str] = []
+    if (doc_kind or _detect_doc_kind("", clean_text)) != "fyi":
+        for clause in re.split(r"[。；;！!？?\n，,]+", clean_text or ""):
+            if not clause or _NEGATIVE_RE.search(clause):
+                continue
+            for match in _DEADLINE_DATE.finditer(clause):
+                before = clause[max(0, match.start() - 28):match.start()].strip()
+                after = clause[match.end():match.end() + 40].strip()
+                rel = match["rel"]
+                # 一个日期只能绑定自己的谓语，不能借用下一日期后的“报送”。
+                other = _DEADLINE_DATE.search(after)
+                if other:
+                    after = after[:other.start()].strip()
+                suffix = _DEADLINE_SUFFIX.match(after)
+                action = _DELIVERY_RE.search(after) or _DELIVERY_RE.search(before)
+                if not (_DEADLINE_PREFIX.search(before) or after.startswith("截止") or
+                        (suffix and (action or re.search(r"请于|务必于|要求于|须于|限定在", before))) or
+                        (action and (rel or re.search(r"(?:请|务必|须|需|要求)(?:于|在)?$", before)))):
+                    continue
+                if rel and not (action or _DEADLINE_PREFIX.search(before) or after.startswith("截止")):
+                    continue
+                if rel:
+                    resolved = (now + timedelta(days=_RELATIVE_DAYS[rel])).date().isoformat()
+                else:
+                    year = match["cy"] or match["ny"]
+                    resolved = _resolve_inferred_date(
+                        int(year) if year else None, int(match["cm"] or match["nm"]),
+                        int(match["cd"] or match["nd"]), now,
+                    )
+                if (not resolved or (match["hour"] and (
+                        int(match["hour"]) > 23 or int(match["minute"] or 0) > 59
+                        or (match["unit"] in (":", "：") and not match["minute"])))):
+                    warnings.append(f"日期或时间无效：{match[0].strip()}，请核对原文。")
+                    continue
+                candidates.setdefault(resolved, clause[max(0, match.start()-24):match.end()+34].strip())
+    options = [{"date": d, "evidence": candidates[d]} for d in sorted(candidates)]
+    if len(options) > 1:
+        warnings.insert(0, "识别到多个办理节点，请选择本事项的主截止日期。")
+    return {
+        "deadline": options[0]["date"] if len(options) == 1 and not warnings else "",
+        "deadline_candidates": options,
+        "deadline_warnings": list(dict.fromkeys(warnings)),
+        "deadline_needs_confirmation": bool(warnings),
+    }
+
+
 def _extract_rule_deadline(clean_text: str, now: Optional[datetime] = None) -> str:
-    """
-    规则引擎截止日期提取：
-    1. 优先抓取靠近“前报送/截止/之前/限期”等强触发词的日期，避免误抓文末成文日期
-    2. 缺省年份时若推断日期早于当前日期超过 60 天（如 12 月收到“1 月 5 日前”），自动推算为下一年
-    """
-    ref_now = now or datetime.now()
-    if not clean_text:
-        return ""
-
-    time_opt = r"(?:\s*(?:上午|下午|中午|晚上)?\s*\d{1,2}\s*[时点:：]\s*\d{0,2}\s*分?)?"
-    strong_suffix = r"(?:前报送|前上报|前提交|前反馈|前完成|前报|之前|以前|下班前|前|截止|限期)"
-    strong_prefix = r"(?:截止(?:时间|日期)?(?:为|至)?|截至|限期|不晚于|最迟(?:于)?|最晚(?:于)?)"
-
-    # Tier 1: 带强截止触发词的日期（优先后置“前报送/之前/截止”或前置“截止/限期/不晚于”）
-    tier1_patterns: List[Tuple[str, bool]] = [
-        (rf"(?:请于|务必于|于|在|{strong_prefix})?\s*(\d{{4}})\s*[年\-/\.]\s*(\d{{1,2}})\s*[月\-/\.]\s*(\d{{1,2}})\s*日?{time_opt}\s*{strong_suffix}", True),
-        (rf"{strong_prefix}[：:\s]*(\d{{4}})\s*[年\-/\.]\s*(\d{{1,2}})\s*[月\-/\.]\s*(\d{{1,2}})\s*日?", True),
-        (rf"(?:请于|务必于|于|在|{strong_prefix})?\s*(\d{{1,2}})\s*月\s*(\d{{1,2}})\s*日{time_opt}\s*{strong_suffix}", False),
-        (rf"{strong_prefix}[：:\s]*(\d{{1,2}})\s*月\s*(\d{{1,2}})\s*日", False),
-    ]
-    for pat, has_year in tier1_patterns:
-        for m in re.finditer(pat, clean_text):
-            groups = m.groups()
-            if has_year:
-                res = _resolve_inferred_date(int(groups[0]), int(groups[1]), int(groups[2]), ref_now)
-            else:
-                res = _resolve_inferred_date(None, int(groups[0]), int(groups[1]), ref_now)
-            if res:
-                return res
-
-    # Tier 2: 次强触发词（请于/务必于 ... 内/报送/提交/反馈/完成）
-    tier2_patterns: List[Tuple[str, bool]] = [
-        (rf"(?:请于|务必于)\s*(\d{{4}})\s*[年\-/\.]\s*(\d{{1,2}})\s*[月\-/\.]\s*(\d{{1,2}})\s*日?{time_opt}\s*(?:内|报送|提交|反馈|完成)", True),
-        (rf"(?:请于|务必于)\s*(\d{{1,2}})\s*月\s*(\d{{1,2}})\s*日{time_opt}\s*(?:内|报送|提交|反馈|完成)", False),
-    ]
-    for pat, has_year in tier2_patterns:
-        for m in re.finditer(pat, clean_text):
-            groups = m.groups()
-            if has_year:
-                res = _resolve_inferred_date(int(groups[0]), int(groups[1]), int(groups[2]), ref_now)
-            else:
-                res = _resolve_inferred_date(None, int(groups[0]), int(groups[1]), ref_now)
-            if res:
-                return res
-
-    # Tier 3: 相对时间词（今日/明日/后天）优先于裸成文日期
-    if any(k in clean_text for k in ("今日下班前", "今天下班前", "今日内", "今天内", "立即报送")):
-        return ref_now.strftime("%Y-%m-%d")
-    if any(k in clean_text for k in ("明日", "明天")):
-        return (ref_now + timedelta(days=1)).strftime("%Y-%m-%d")
-    if "后天" in clean_text:
-        return (ref_now + timedelta(days=2)).strftime("%Y-%m-%d")
-
-    # Tier 4: 兜底扫描非落款成文日期的普通日期（剔除文末独立成行的成文日期）
-    lines = [ln.strip() for ln in clean_text.splitlines() if ln.strip()]
-    body_lines = list(lines)
-    while body_lines and re.fullmatch(r"\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日", body_lines[-1]):
-        body_lines.pop()
-    fallback_text = "\n".join(body_lines)
-
-    for pat, has_year in (
-        (r"(\d{4})\s*[年\-]\s*(\d{1,2})\s*[月\-]\s*(\d{1,2})\s*日", True),
-        (r"(\d{1,2})\s*月\s*(\d{1,2})\s*日", False),
-    ):
-        for m in re.finditer(pat, fallback_text):
-            groups = m.groups()
-            if has_year:
-                res = _resolve_inferred_date(int(groups[0]), int(groups[1]), int(groups[2]), ref_now)
-            else:
-                res = _resolve_inferred_date(None, int(groups[0]), int(groups[1]), ref_now)
-            if res:
-                return res
-
-    return ""
+    """兼容单值接口：多节点时返回最早的候选；实际建档不据此擅自选定主期限。"""
+    candidates = _deadline_details(clean_text, now)["deadline_candidates"]
+    return candidates[0]["date"] if candidates else ""
 
 
 def _sample_long_document(clean_body: str, max_len: int = 4000) -> str:
@@ -808,15 +801,15 @@ def _rule_based_parse_document(
                 issuing_org = ln
                 break
 
-    deadline = _extract_rule_deadline(clean_text, now)
+    doc_kind = _detect_doc_kind(title, clean_text)
+    dates = _deadline_details(clean_text, now, doc_kind)
+    deadline = dates["deadline"]
 
     priority = "普通"
     if any(k in clean_text for k in ("特急", "加急", "立即", "务必于今日", "今日下班前", "马上", "主要领导批示", "迎检", "督查", "紧急")):
         priority = "紧急"
     elif any(k in clean_text for k in ("重要", "专项行动", "实施方案", "汇报", "总结")) or deadline:
         priority = "重要"
-
-    doc_kind = _detect_doc_kind(title, clean_text)
 
     # 精简规则提取：仅抓取含明确强指令动词的实质交付句子，排除标题行与 @所有人 原文，最多 3 条
     strong_verbs = ("报送", "上报", "提交", "反馈", "填报", "汇总", "参会", "参加", "报回执", "报名单", "核实", "整改")
@@ -850,6 +843,9 @@ def _rule_based_parse_document(
     scored_sents.sort(key=lambda x: -x[0])
     checklist_formatted = _clean_checklist_items([s for _, s in scored_sents], max_items=3, max_len=36)
 
+    if doc_kind == "fyi":
+        checklist_formatted = []
+
     # 仅在特定文种下提供 1 条极简提示；纯阅知件允许为空，不再硬塞机械流水账
     if not checklist_formatted:
         if doc_kind == "meeting":
@@ -882,7 +878,7 @@ def _rule_based_parse_document(
         "doc_number": doc_number,
         "issuing_org": issuing_org,
         "priority": priority,
-        "deadline": deadline,
+        **dates,
         "category": selected_cat,
         "summary": summary,
         "checklist": checklist_formatted,
@@ -923,7 +919,7 @@ def parse_incoming_content(
         "- doc_number: 发文字号（无则空字符串）\n"
         "- issuing_org: 来文或通知单位（无则空字符串）\n"
         "- priority: '普通' | '重要' | '紧急'\n"
-        "- deadline: 截止日期 YYYY-MM-DD（无则空字符串）\n"
+        "- deadline: 仅明确交付时限，YYYY-MM-DD；会议时间、成文日期、纯阅知、多阶段或不确定均留空\n"
         f"- category: 从 {json.dumps(cats, ensure_ascii=False)} 中选择最匹配的一项\n"
         "- summary: 1句话（≤75字）说清谁要什么、何时交、报给谁或在何处开会\n"
         "- checklist: 字符串数组，严格 0~3 条，每条 ≤28 字。只写本单位必须对外交付或确认的实质动作："
@@ -964,7 +960,19 @@ def parse_incoming_content(
     llm_category = _safe_str(parsed.get("category"))
     llm_summary = _safe_str(parsed.get("summary"))
 
-    rule_deadline = _validate_deadline(rule_res.get("deadline"))
+    dates = {k: rule_res[k] for k in (
+        "deadline", "deadline_candidates", "deadline_warnings", "deadline_needs_confirmation"
+    )}
+    if rule_res["doc_kind"] == "fyi" or doc_kind == "fyi":
+        doc_kind, chk_formatted = "fyi", []
+        dates = _deadline_details("", doc_kind="fyi")
+    elif llm_deadline and not any(c["date"] == llm_deadline for c in dates["deadline_candidates"]):
+        # 模型不能把成文日期或活动时间直接提升为已确认的截止日期。
+        dates["deadline"] = ""
+        dates["deadline_warnings"] = dates["deadline_warnings"] + [
+            f"模型建议 {llm_deadline}，未与原文中的明确期限吻合，请核对。"
+        ]
+        dates["deadline_needs_confirmation"] = True
 
     return {
         "title": (llm_title or rule_res["title"])[:60],
@@ -973,7 +981,7 @@ def parse_incoming_content(
         "doc_number": llm_doc_number or rule_res["doc_number"],
         "issuing_org": llm_issuing_org or rule_res["issuing_org"],
         "priority": llm_priority if llm_priority in ("普通", "重要", "紧急") else rule_res["priority"],
-        "deadline": llm_deadline or rule_deadline,
+        **dates,
         "category": llm_category if llm_category in cats else rule_res["category"],
         "summary": (llm_summary or rule_res["summary"])[:200],
         "checklist": chk_formatted,

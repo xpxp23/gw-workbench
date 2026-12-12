@@ -3101,11 +3101,12 @@
             <button id="schViewMonthBtn" onclick="setScheduleViewMode('month')">月历网格</button>
           </div>
           <div class="sch-seg" id="schRangeGroup">
-            <button id="schRangeUpcoming" class="active" onclick="setScheduleRange('upcoming')">近期</button>
+            <button id="schRangeUpcoming" class="active" onclick="setScheduleRange('upcoming')" title="从今天起，含今天">近15天</button>
             <button id="schRangeToday" onclick="setScheduleRange('today')">今天</button>
-            <button id="schRangeWeek" onclick="setScheduleRange('week')">本周</button>
+            <button id="schRangeWeek" onclick="setScheduleRange('week')" title="从今天起，含今天">近7天</button>
+            <button id="schRangeOverdue" onclick="setScheduleRange('overdue')">已逾期</button>
             <button id="schRangeAll" onclick="setScheduleRange('all')">全部</button>
-            <button id="schRangeDone" onclick="setScheduleRange('done')">已完成</button>
+            <button id="schRangeDone" onclick="setScheduleRange('done')" title="已完成或已取消">已结束</button>
           </div>
           <select id="schCatFilter" class="form-control" style="width:auto;padding:5px 10px;font-size:12.5px;" onchange="renderScheduleModule()">
             <option value="">全部类型</option>
@@ -3122,7 +3123,7 @@
           </label>
         </div>
         <div class="sch-toolbar-right">
-          <button class="btn btn-sm" onclick="copyScheduleDigestText()" title="复制适合手机/微信阅读的纯文本日程速览">复制速览文本</button>
+          <button class="btn btn-sm" onclick="copyScheduleDigestText()" title="仅复制当前筛选和页码展示的日程">复制本页速览</button>
           <button class="btn btn-primary btn-sm" id="btnNewSchedule" onclick="openScheduleModal(null)" style="display:none;">+ 新建日程</button>
         </div>
       </div>
@@ -3688,8 +3689,9 @@
         </div>
         <div class="form-group">
           <label>截止日期（留空则为常态化/持续事项）</label>
-          <input type="date" id="editTaskDeadline" class="form-control" />
+          <input type="date" id="editTaskDeadline" class="form-control" aria-describedby="deadlineReview" />
         </div>
+        <div id="deadlineReview" class="form-group full" style="display:none;" role="status"></div>
         <div class="form-group full">
           <label>核心工作要求摘要</label>
           <textarea id="editTaskSummary" class="form-control" rows="2"></textarea>
@@ -5510,9 +5512,15 @@
           raw_notice_text: text,
           source_channel: sourceHint,
           auto_ai: true,
+          review_before_create: true,
           files: STATE.omniFiles
         })
       });
+      if (res.requires_confirmation) {
+        openNewTaskModalWithParsed(res.parsed);
+        showToast('截止日期需要核对，尚未建档。');
+        return;
+      }
       document.getElementById('omniText').value = '';
       document.getElementById('omniboxPanel').classList.remove('expanded');
       STATE.omniFiles = [];
@@ -10413,7 +10421,42 @@
     }
 
     // ==================== 事项弹窗编辑 ====================
+    function renderDeadlineReview(parsed = {}) {
+      const panel = document.getElementById('deadlineReview');
+      const date = document.getElementById('editTaskDeadline');
+      panel.textContent = '';
+      panel.dataset.docKind = parsed.doc_kind || '';
+      panel.style.display = parsed.deadline_needs_confirmation ? 'flex' : 'none';
+      date.oninput = null;
+      if (!parsed.deadline_needs_confirmation) return;
+      const note = document.createElement('strong');
+      note.textContent = (parsed.deadline_warnings || []).join(' ') + ' 可点选或手动填写日期。';
+      panel.appendChild(note);
+      const skip = document.createElement('input');
+      skip.id = 'skipDeadline';
+      skip.type = 'checkbox';
+      skip.onchange = () => { if (skip.checked) date.value = ''; };
+      date.oninput = () => { skip.checked = false; };
+      for (const candidate of parsed.deadline_candidates || []) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn btn-sm';
+        btn.style.whiteSpace = 'normal';
+        btn.textContent = candidate.date + ' · ' + candidate.evidence;
+        btn.onclick = () => {
+          date.value = candidate.date;
+          skip.checked = false;
+          date.focus();
+        };
+        panel.appendChild(btn);
+      }
+      const label = document.createElement('label');
+      label.append(skip, ' 确认不设截止日期');
+      panel.appendChild(label);
+    }
+
     function openNewTaskModalWithParsed(parsed) {
+      renderDeadlineReview(parsed);
       document.getElementById('taskModalTitle').textContent = '确认/微调 AI 解析结果并入库';
       document.getElementById('editTaskId').value = '';
       document.getElementById('editTaskTitleInput').value = parsed.title || '';
@@ -10446,6 +10489,7 @@
       document.getElementById('editTaskDocNum').value = t.doc_number || '';
       document.getElementById('editTaskOrg').value = t.issuing_org || '';
       document.getElementById('editTaskPriority').value = t.priority || '普通';
+      renderDeadlineReview();
       document.getElementById('editTaskDeadline').value = t.deadline || '';
       document.getElementById('editTaskSummary').value = t.summary || '';
       document.getElementById('editTaskChecklist').value = (t.checklist || []).map(c => (c.done ? '[x] ' : '') + c.text).join('\n');
@@ -10462,6 +10506,13 @@
     async function saveTaskModal() {
       const titleVal = document.getElementById('editTaskTitleInput').value.trim();
       if (!titleVal) { showToast('请填写事项标题'); document.getElementById('editTaskTitleInput').focus(); return; }
+      const deadline = document.getElementById('editTaskDeadline');
+      const skipDeadline = document.getElementById('skipDeadline');
+      if (deadline.validity.badInput || (skipDeadline && !deadline.value && !skipDeadline.checked)) {
+        showToast('请核对截止日期，或勾选“确认不设截止日期”');
+        deadline.focus();
+        return;
+      }
       const saveBtn = document.querySelector('#taskModalBackdrop .btn-primary');
       if (saveBtn) saveBtn.disabled = true;
       try {
@@ -10488,6 +10539,7 @@
 
       if (!id) {
         payload.auto_ai = false;
+        payload.doc_kind = document.getElementById('deadlineReview').dataset.docKind;
         payload.files = STATE.omniFiles;
         await apiFetch('/api/tasks', { method: 'POST', body: JSON.stringify(payload) });
         document.getElementById('omniText').value = '';
@@ -11471,8 +11523,9 @@
     async function refreshSchedulesSilently() {
       const seq = ++_schRefreshSeq;
       try {
-        const res = await apiFetch('/api/schedules?limit=800');
-        if (seq !== _schRefreshSeq || !res || !Array.isArray(res.schedules)) return;
+        const snapshot = STATE;
+        const res = await apiFetch('/api/schedules?overview=1');
+        if (snapshot !== STATE || seq !== _schRefreshSeq || !res || !Array.isArray(res.schedules)) return;
         STATE.schedules = res.schedules;
         updateScheduleNavBadge();
         renderWorkbenchScheduleBar();
@@ -11565,7 +11618,7 @@
       const bar = document.getElementById('wbTodayScheduleBar');
       if (!bar) return;
       const todayIso = _todayIso();
-      const endIso = _shiftIsoDate(todayIso, 3);
+      const endIso = _shiftIsoDate(todayIso, 2);
       const upcoming = (STATE.schedules || []).filter(s => {
         if (s.is_deleted || s.status !== 'pending') return false;
         if (!STATE.schShowWeak && s.is_auto_weak) return false;
@@ -11586,14 +11639,14 @@
           </div>
           <div style="display:flex;align-items:center;gap:6px;">
             ${STATE.can_edit ? `<button class="btn btn-xs" onclick="openScheduleModal(null)">+ 记日程</button>` : ''}
-            <button class="btn btn-xs" onclick="switchMainTab('schedule')">全部日程 →</button>
+            <button class="btn btn-xs" onclick="showUpcomingSchedules()">查看近期 →</button>
             <button class="btn btn-xs" onclick="toggleWbScheduleBar()">${collapsed ? '展开 ▾' : '收起 ▴'}</button>
           </div>
         </div>
         ${collapsed ? '' : `
           <div class="wb-sch-bar-list">
             ${upcoming.slice(0, 6).map(s => {
-              const dTag = s.start_date === todayIso ? '今天' : (s.start_date === _shiftIsoDate(todayIso, 1) ? '明天' : s.start_date.slice(5));
+              const dTag = _scheduleCoversDate(s, todayIso) ? '今天' : (s.start_date === _shiftIsoDate(todayIso, 1) ? '明天' : s.start_date.slice(5));
               return `
                 <span class="wb-sch-pill ${s.is_auto_weak ? 'is-weak' : ''}" onclick="locateScheduleItem(${s.id})" title="${escapeHtml(s.title)}${s.location ? ' @ ' + escapeHtml(s.location) : ''}">
                   <span class="wb-sch-pill-time">${escapeHtml(dTag)} ${escapeHtml(_formatScheduleTimeLabel(s))}</span>
@@ -11601,7 +11654,7 @@
                 </span>
               `;
             }).join('')}
-            ${upcoming.length > 6 ? `<span style="font-size:12px;color:var(--text-muted);cursor:pointer;" onclick="switchMainTab('schedule')">+${upcoming.length - 6} 项…</span>` : ''}
+            ${upcoming.length > 6 ? `<span style="font-size:12px;color:var(--text-muted);cursor:pointer;" onclick="showUpcomingSchedules()">+${upcoming.length - 6} 项…</span>` : ''}
           </div>
         `}
       `;
@@ -11615,11 +11668,13 @@
 
     function setScheduleViewMode(mode) {
       STATE.schViewMode = (mode === 'month') ? 'month' : 'agenda';
+      if (STATE.schRange === 'located' || STATE.schRange === 'date') STATE.schRange = 'upcoming';
       try { localStorage.setItem('gw_sch_view', STATE.schViewMode); } catch (e) {}
       renderScheduleModule();
     }
 
     function setScheduleRange(rng) {
+      STATE.schViewMode = 'agenda';
       STATE.schRange = rng || 'upcoming';
       renderScheduleModule();
     }
@@ -11632,30 +11687,61 @@
       renderScheduleModule();
     }
 
-    function _getFilteredSchedules() {
-      const all = (STATE.schedules || []).filter(s => !s.is_deleted);
-      const cat = (document.getElementById('schCatFilter')?.value || '').trim();
-      const todayIso = _todayIso();
-      const weekEnd = _shiftIsoDate(todayIso, 6);
-      const upcomingEnd = _shiftIsoDate(todayIso, 21);
+    // 首页只保留近 3 日和待办关联摘要；月历、议程独立加载对应时间窗口。
+    let _schWindowSeq = 0, _schLocatedId = 0;
+    let _schWindowRows = [], _schSelectedDay = '';
+    const SCH_PAGE_SIZE = 200;
 
-      return all.filter(s => {
-        if (!STATE.schShowWeak && s.is_auto_weak) return false;
-        if (cat && s.category !== cat) return false;
-        if (STATE.schViewMode === 'month') return true;
-        const ed = s.end_date || s.start_date;
-        if (STATE.schRange === 'done') return s.status === 'done' || s.status === 'cancelled';
-        if (STATE.schRange === 'today') return s.status === 'pending' && _scheduleCoversDate(s, todayIso);
-        if (STATE.schRange === 'week') return s.status === 'pending' && ed >= todayIso && s.start_date <= weekEnd;
-        if (STATE.schRange === 'upcoming') {
-          if (s.status !== 'pending') return false;
-          return s.start_date <= upcomingEnd;
-        }
-        return true;
-      });
+    function showUpcomingSchedules() {
+      document.getElementById('schCatFilter').value = '';
+      DIRTY_TABS.schedule = false;
+      switchMainTab('schedule');
+      setScheduleRange('upcoming');
     }
 
-    function renderScheduleModule() {
+    function showScheduleDay(day) {
+      _schSelectedDay = day;
+      setScheduleRange('date');
+    }
+
+    function scheduleWindowParams() {
+      const params = new URLSearchParams();
+      const cat = document.getElementById('schCatFilter')?.value || '';
+      if (cat) params.set('category', cat);
+      params.set('include_weak', STATE.schShowWeak ? '1' : '0');
+      if (STATE.schViewMode === 'month') {
+        const first = new Date(STATE.schCalYear, STATE.schCalMonth, 1);
+        const day = `${STATE.schCalYear}-${String(STATE.schCalMonth + 1).padStart(2, '0')}-01`;
+        const start = _shiftIsoDate(day, -((first.getDay() + 6) % 7));
+        params.set('start', start);
+        params.set('end', _shiftIsoDate(start, 41));
+      } else if (['today', 'week', 'upcoming'].includes(STATE.schRange)) {
+        const start = _todayIso();
+        params.set('start', start);
+        params.set('end', _shiftIsoDate(start, { today: 0, week: 6, upcoming: 14 }[STATE.schRange]));
+        params.set('status', 'pending');
+      } else if (STATE.schRange === 'date') {
+        params.set('start', _schSelectedDay);
+        params.set('end', _schSelectedDay);
+      } else if (STATE.schRange === 'done' || STATE.schRange === 'overdue') {
+        params.set('status', STATE.schRange === 'done' ? 'finished' : 'overdue');
+      }
+      return params;
+    }
+
+    async function renderScheduleModule(offset = 0) {
+      const seq = ++_schWindowSeq;
+      const snapshot = STATE;
+      const month = STATE.schViewMode === 'month';
+      const located = !month && STATE.schRange === 'located';
+      const params = scheduleWindowParams();
+      const sumEl = document.getElementById('schSummaryLine');
+      const agendaEl = document.getElementById('schAgendaContainer');
+      const calEl = document.getElementById('schCalendarContainer');
+      if (sumEl) sumEl.textContent = '正在加载日程…';
+      _schWindowRows = [];
+      agendaEl.textContent = '';
+      calEl.textContent = '';
       const btnNew = document.getElementById('btnNewSchedule');
       if (btnNew) btnNew.style.display = STATE.can_edit ? 'inline-flex' : 'none';
       const weakChk = document.getElementById('schShowWeakToggle');
@@ -11665,32 +11751,60 @@
       document.getElementById('schViewMonthBtn')?.classList.toggle('active', STATE.schViewMode === 'month');
       const rngGroup = document.getElementById('schRangeGroup');
       if (rngGroup) rngGroup.style.display = STATE.schViewMode === 'agenda' ? 'inline-flex' : 'none';
-      ['Upcoming', 'Today', 'Week', 'All', 'Done'].forEach(k => {
+      ['Upcoming', 'Today', 'Week', 'Overdue', 'All', 'Done'].forEach(k => {
         const el = document.getElementById('schRange' + k);
         if (el) el.classList.toggle('active', STATE.schRange === k.toLowerCase());
       });
 
-      const list = _getFilteredSchedules();
-      const weakCnt = (STATE.schedules || []).filter(s => !s.is_deleted && s.is_auto_weak && s.status === 'pending').length;
-      const sumEl = document.getElementById('schSummaryLine');
+      const list = [];
+      let total = 0;
+      try {
+        if (located) {
+          const res = await apiFetch(`/api/schedules/${_schLocatedId}`);
+          const item = res.schedule;
+          if (item && (!params.get('category') || params.get('category') === item.category)) list.push(item);
+          total = list.length;
+        } else {
+          params.set('limit', month ? '1000' : String(SCH_PAGE_SIZE));
+          do {
+            params.set('offset', String(offset + list.length));
+            const res = await apiFetch(`/api/schedules?${params}`);
+            if (seq !== _schWindowSeq || snapshot !== STATE) return;
+            list.push(...res.schedules);
+            total = res.total;
+            if (!month || !res.has_more || !res.schedules.length) break;
+          } while (list.length < total);
+        }
+      } catch (err) {
+        if (seq === _schWindowSeq && snapshot === STATE && sumEl) {
+          sumEl.textContent = err.message || '日程加载失败，请重新选择筛选条件。';
+        }
+        return;
+      }
+      if (seq !== _schWindowSeq || snapshot !== STATE) return;
+      _schWindowRows = list;
       if (sumEl) {
-        const weakHint = weakCnt > 0
-          ? (STATE.schShowWeak ? `（含 ${weakCnt} 条待办自动弱日程，虚线展示）` : `（已隐藏 ${weakCnt} 条待办自动弱日程）`)
-          : '';
-        sumEl.textContent = STATE.schViewMode === 'agenda'
-          ? `当前视图共 ${list.length} 条日程 ${weakHint}`
-          : `月历视图 · 共 ${list.length} 条日程 ${weakHint} · 悬停日期格可快速新增`;
+        const label = month ? '月历可见范围' : located ? '已定位日程' :
+          (params.has('start') ? params.get('start') + (params.get('start') === params.get('end') ? '' : ' 至 ' + params.get('end')) +
+            (params.get('status') === 'pending' ? ' · 待进行' : '') : '当前视图');
+        const page = total > list.length && list.length ? ` · 第 ${offset + 1}–${offset + list.length} 条` : '';
+        const hidden = STATE.schShowWeak ? '' : (located ? '（直达单条，不受自动日程开关影响）' : '（已隐藏待办自动日程）');
+        sumEl.textContent = `${label} · 共 ${total} 条${page}${hidden} `;
+        const addButton = (text, action) => {
+          const btn = document.createElement('button');
+          btn.className = 'btn btn-xs';
+          btn.textContent = text;
+          btn.onclick = action;
+          sumEl.appendChild(btn);
+        };
+        if (offset) addButton('上一页', () => renderScheduleModule(Math.max(0, offset - SCH_PAGE_SIZE)));
+        if (!month && offset + list.length < total) addButton('下一页', () => renderScheduleModule(offset + SCH_PAGE_SIZE));
+        if (located || (!month && STATE.schRange === 'date')) addButton('查看近期', () => setScheduleRange('upcoming'));
       }
-
-      const agendaEl = document.getElementById('schAgendaContainer');
-      const calEl = document.getElementById('schCalendarContainer');
-      if (STATE.schViewMode === 'month') {
-        if (agendaEl) agendaEl.style.display = 'none';
-        if (calEl) { calEl.style.display = 'block'; renderScheduleCalendar(calEl, list); }
-      } else {
-        if (calEl) calEl.style.display = 'none';
-        if (agendaEl) { agendaEl.style.display = 'flex'; renderScheduleAgenda(agendaEl, list); }
-      }
+      agendaEl.style.display = month ? 'none' : 'flex';
+      calEl.style.display = month ? 'block' : 'none';
+      if (month) renderScheduleCalendar(calEl, list);
+      else renderScheduleAgenda(agendaEl, list);
     }
 
     function renderScheduleAgenda(container, list) {
@@ -11705,7 +11819,8 @@
       }
       const groups = new Map();
       list.forEach(s => {
-        const key = s.start_date || '未定日期';
+        const key = STATE.schRange === 'date' ? _schSelectedDay :
+          (s.status === 'pending' && _scheduleCoversDate(s, _todayIso()) ? _todayIso() : s.start_date || '未定日期');
         if (!groups.has(key)) groups.set(key, []);
         groups.get(key).push(s);
       });
@@ -11713,7 +11828,9 @@
       container.innerHTML = sortedDays.map(dayIso => {
         const meta = _formatDayMeta(dayIso);
         const items = groups.get(dayIso);
-        const railCls = meta.isToday ? 'is-today' : (meta.isOverdue && items.some(x => x.status === 'pending') ? 'is-overdue' : '');
+        const overdue = items.some(x => x.status === 'pending' && (x.end_date || x.start_date) < _todayIso());
+        if (!overdue && meta.rel === '已逾期') meta.rel = '';
+        const railCls = meta.isToday ? 'is-today' : (overdue ? 'is-overdue' : '');
         return `
           <div class="sch-day-group">
             <div class="sch-day-rail ${railCls}">
@@ -11733,7 +11850,7 @@
       const isDone = s.status === 'done';
       const isCancelled = s.status === 'cancelled';
       const timeStr = _formatScheduleTimeLabel(s);
-      const spanBadge = s.end_date ? `<span class="badge badge-teal">跨天至 ${escapeHtml(s.end_date.slice(5))} · ${s.span_days || 2}天</span>` : '';
+      const spanBadge = s.end_date ? `<span class="badge badge-teal">${escapeHtml(s.start_date)} 至 ${escapeHtml(s.end_date)} · ${s.span_days || 2}天</span>` : '';
       const weakTag = s.is_auto_weak ? `<span class="sch-weak-tag" title="收文建档时自动弱识别生成，编辑后自动转正">待办自动</span>` : '';
       const privTag = s.is_private ? `<span class="sch-priv-tag">仅主理人</span>` : '';
       const taskChip = s.task_id ? `<span class="sch-task-link" onclick="locateTaskCard(${s.task_id})" title="点击跳转到关联待办事项">关联待办 #${s.task_id}${s.task_title ? ' · ' + escapeHtml(s.task_title.slice(0, 18)) : ''}</span>` : '';
@@ -11803,7 +11920,7 @@
                 ${s.all_day ? '' : escapeHtml(s.start_time || '') + ' '}${escapeHtml(s.title)}
               </div>
             `).join('')}
-            ${dayItems.length > 4 ? `<div style="font-size:11px;color:var(--text-muted);text-align:center;">+${dayItems.length - 4} 项</div>` : ''}
+            ${dayItems.length > 4 ? `<button class="btn btn-xs" onclick="showScheduleDay('${iso}')">另有 ${dayItems.length - 4} 项 · 查看当天</button>` : ''}
           </div>
         `;
       }
@@ -11850,8 +11967,16 @@
       if (wrap) wrap.style.display = allDay ? 'none' : 'inline-flex';
     }
 
-    function openScheduleModal(scheduleId = null, presetDate = '', presetTaskId = '') {
-      const existing = scheduleId ? (STATE.schedules || []).find(x => x.id === scheduleId) : null;
+    let _schModalSeq = 0;
+    async function openScheduleModal(scheduleId = null, presetDate = '', presetTaskId = '') {
+      const seq = ++_schModalSeq;
+      const snapshot = STATE;
+      let existing = scheduleId ? _schWindowRows.find(x => x.id === scheduleId) : null;
+      if (scheduleId && !existing) {
+        existing = (await apiFetch(`/api/schedules/${Number(scheduleId)}`)).schedule;
+        if (seq !== _schModalSeq || snapshot !== STATE || !existing) return;
+      }
+      if (existing && existing.is_private && !STATE.can_edit) return;
       if (!STATE.can_edit && !existing) {
         showToast('请先切换到主理人编辑模式');
         return;
@@ -11897,6 +12022,7 @@
 
     function _upsertScheduleInState(sch) {
       if (!sch || !sch.id) return;
+      _schRefreshSeq++;
       STATE.schedules = STATE.schedules || [];
       const idx = STATE.schedules.findIndex(x => x.id === sch.id);
       if (idx !== -1) STATE.schedules[idx] = sch;
@@ -11939,6 +12065,17 @@
         is_private: document.getElementById('schInputPrivate').checked,
         source: 'manual'
       };
+      if (['schInputEndDate', ...(all_day ? [] : ['schInputStartTime', 'schInputEndTime'])]
+          .some(key => document.getElementById(key).validity.badInput)) {
+        showToast('请填写有效的日期和时间'); return;
+      }
+      if (payload.end_date && payload.end_date < start_date) {
+        showToast('结束日期不能早于开始日期'); return;
+      }
+      if (payload.end_time && !payload.start_time) { showToast('请同时填写开始时间'); return; }
+      if ((!payload.end_date || payload.end_date === start_date) && payload.end_time && payload.end_time < payload.start_time) {
+        showToast('同日结束时间不能早于开始时间；跨夜请指定结束日期'); return;
+      }
       const btn = document.getElementById('schModalSaveBtn');
       if (btn) btn.disabled = true;
       try {
@@ -11982,6 +12119,8 @@
 
     async function deleteScheduleById(sid) {
       await apiFetch(`/api/schedules/${sid}`, { method: 'DELETE' });
+      if (STATE.schRange === 'located' && _schLocatedId === sid) STATE.schRange = 'upcoming';
+      _schRefreshSeq++;
       STATE.schedules = (STATE.schedules || []).filter(x => x.id !== sid);
       updateScheduleNavBadge();
       renderWorkbenchScheduleBar();
@@ -12006,17 +12145,15 @@
       await deleteScheduleById(sid);
     }
 
-    function locateScheduleItem(sid) {
+    async function locateScheduleItem(sid) {
       clearSearch();
-      const s = (STATE.schedules || []).find(x => x.id === sid);
-      if (s && s.is_auto_weak && !STATE.schShowWeak) {
-        STATE.schShowWeak = true;
-        try { localStorage.setItem('gw_sch_show_weak', '1'); } catch (e) {}
-      }
+      _schLocatedId = Number(sid);
+      document.getElementById('schCatFilter').value = '';
       STATE.schViewMode = 'agenda';
-      STATE.schRange = (s && (s.status === 'done' || s.status === 'cancelled')) ? 'done' : 'all';
+      STATE.schRange = 'located';
+      DIRTY_TABS.schedule = false;
       switchMainTab('schedule');
-      renderScheduleModule();
+      await renderScheduleModule();
       setTimeout(() => {
         const el = document.getElementById(`sch_card_${sid}`);
         if (el) {
@@ -12029,9 +12166,11 @@
     }
 
     async function copyScheduleDigestText() {
-      const rng = ['today', 'week', 'upcoming', 'all'].includes(STATE.schRange) ? STATE.schRange : 'upcoming';
-      const res = await apiFetch(`/api/schedules/digest?range=${rng}&include_weak=${STATE.schShowWeak ? 1 : 0}`);
-      const txt = (res && res.text) || '';
+      const txt = _schWindowRows.filter(s => STATE.can_edit || !s.is_private).map(s => {
+        const day = s.start_date + (s.end_date ? ' 至 ' + s.end_date : '');
+        const status = s.status === 'done' ? '已完成' : s.status === 'cancelled' ? '已取消' : '待进行';
+        return `${day} ${_formatScheduleTimeLabel(s)} [${status}] ${s.title}${s.location ? ' @' + s.location : ''}`;
+      }).join('\n');
       if (!txt) { showToast('暂无可复制的日程内容'); return; }
       return copyText(txt, '已复制纯文本日程速览，可直接粘贴到微信/手机');
     }

@@ -18,6 +18,8 @@ import sqlite3
 from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
+from ai_engine import _detect_doc_kind, _resolve_inferred_date
+
 SCHEDULE_CATEGORIES = ("会议", "督导", "汇报", "值班", "节点", "其他")
 SCHEDULE_STATUSES = ("pending", "done", "cancelled")
 SCHEDULE_SOURCES = ("manual", "agent", "task_auto")
@@ -73,12 +75,12 @@ def _normalize_date(raw: Any) -> str:
     s = str(raw or "").strip()
     if not s:
         return ""
-    m = re.match(r"^(\d{4})[-/\.](\d{1,2})[-/\.](\d{1,2})", s)
+    m = re.fullmatch(r"(\d{4})([-/.])(\d{1,2})\2(\d{1,2})", s)
     if not m:
         return ""
     try:
-        dt = date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
-        return dt.strftime("%Y-%m-%d")
+        dt = date(int(m.group(1)), int(m.group(3)), int(m.group(4)))
+        return dt.isoformat()
     except ValueError:
         return ""
 
@@ -95,6 +97,58 @@ def _normalize_time(raw: Any) -> str:
     if 0 <= hh <= 23 and 0 <= mm <= 59:
         return f"{hh:02d}:{mm:02d}"
     return ""
+
+
+def _optional_date(raw: Any, label: str) -> str:
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return ""
+    normalized = _normalize_date(raw)
+    if not normalized:
+        raise ValueError(f"{label}无效，请使用真实的公历日期 YYYY-MM-DD")
+    return normalized
+
+
+def normalize_task_deadline(raw: Any) -> str:
+    return _optional_date(raw, "截止日期")
+
+
+def _schedule_bounds(payload: Dict[str, Any], current: Optional[Dict[str, Any]] = None) -> Tuple[str, str, str, str, int]:
+    old = current or {}
+    start_raw = payload.get("start_date", payload.get("date", old.get("start_date")))
+    start = _optional_date(start_raw, "开始日期")
+    end = _optional_date(payload.get("end_date", old.get("end_date")), "结束日期")
+    if not start:
+        raise ValueError("请填写开始日期")
+    if end and end < start:
+        raise ValueError("结束日期不能早于开始日期")
+    if end == start:
+        end = ""
+
+    def parse_time(key: str, label: str) -> str:
+        raw = payload.get(key, old.get(key))
+        if raw is None or (isinstance(raw, str) and not raw.strip()):
+            return ""
+        value = _normalize_time(raw)
+        if not value:
+            raise ValueError(f"{label}无效，请使用 00:00 至 23:59 的时间")
+        return value
+
+    start_time = parse_time("start_time", "开始时间")
+    end_time = parse_time("end_time", "结束时间")
+    if payload.get("all_day") is None:
+        all_day = not (start_time or end_time) and (not current or bool(old.get("all_day")))
+    else:
+        flag = str(payload["all_day"]).lower()
+        if flag not in ("0", "1", "true", "false"):
+            raise ValueError("全天选项无效")
+        all_day = flag in ("1", "true")
+    if all_day:
+        start_time = end_time = ""
+    elif end_time and not start_time:
+        raise ValueError("填写结束时间时，请同时填写开始时间")
+    elif not end and end_time and end_time < start_time:
+        raise ValueError("同日结束时间不能早于开始时间；跨夜请指定结束日期")
+    return start, end, start_time, end_time, int(all_day)
 
 
 def _parse_date_safe(d_str: str) -> Optional[date]:
@@ -142,11 +196,30 @@ def _load_task_map(conn: sqlite3.Connection, task_ids: List[int]) -> Dict[int, D
     ids = sorted({int(x) for x in task_ids if x})
     if not ids:
         return {}
-    ph = ",".join("?" for _ in ids)
-    rows = conn.execute(
-        f"SELECT id, title, status, category FROM tasks WHERE id IN ({ph})", ids
-    ).fetchall()
-    return {int(r["id"]): dict(r) for r in rows}
+    result = {}
+    for start in range(0, len(ids), 400):
+        chunk = ids[start:start + 400]
+        ph = ",".join("?" for _ in chunk)
+        for row in conn.execute(f"SELECT id, title, status, category FROM tasks WHERE id IN ({ph})", chunk):
+            result[int(row["id"])] = dict(row)
+    return result
+
+
+def schedule_overview(conn: sqlite3.Connection, *, include_private: bool = True,
+                      today: Optional[date] = None) -> List[Dict[str, Any]]:
+    """首页仅带近 3 天提醒与待办关联条，不让历史行抢占今日名额。详情按 ID 读取。"""
+    start = today or date.today()
+    rows = conn.execute("""
+        SELECT id, title, start_date, end_date, start_time, end_time, all_day, location,
+               category, status, is_auto_weak, task_id, is_deleted, is_private
+        FROM schedules
+        WHERE is_deleted = 0 AND (? OR is_private = 0)
+          AND (task_id IS NOT NULL OR (
+             status = 'pending' AND start_date <= ?
+             AND COALESCE(NULLIF(end_date, ''), start_date) >= ?))
+        ORDER BY start_date, all_day DESC, COALESCE(NULLIF(start_time, ''), '99:99'), id
+    """, (int(include_private), (start + timedelta(days=2)).isoformat(), start.isoformat()))
+    return [serialize_schedule(row) for row in rows]
 
 
 def list_schedules(
@@ -161,7 +234,10 @@ def list_schedules(
     include_private: bool = True,
     include_deleted: bool = False,
     query: str = "",
+    title_only: bool = False,
     limit: int = 500,
+    offset: int = 0,
+    page_info: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
     where: List[str] = []
     params: List[Any] = []
@@ -172,7 +248,12 @@ def list_schedules(
         where.append("is_private = 0")
     if not include_weak:
         where.append("is_auto_weak = 0")
-    if status and status != "all":
+    if status == "finished":
+        where.append("status IN ('done', 'cancelled')")
+    elif status == "overdue":
+        where.append("status = 'pending' AND COALESCE(NULLIF(end_date, ''), start_date) < ?")
+        params.append(date.today().isoformat())
+    elif status and status != "all":
         where.append("status = ?")
         params.append(status)
     if category:
@@ -182,8 +263,10 @@ def list_schedules(
         where.append("task_id = ?")
         params.append(int(task_id))
 
-    start_n = _normalize_date(start)
-    end_n = _normalize_date(end)
+    start_n = _optional_date(start, "查询开始日期")
+    end_n = _optional_date(end, "查询结束日期")
+    if start_n and end_n and end_n < start_n:
+        raise ValueError("查询结束日期不能早于开始日期")
     if start_n:
         # 跨天日程只要结束日期 >= start_n 即落在范围内
         where.append("(CASE WHEN end_date != '' THEN end_date ELSE start_date END) >= ?")
@@ -192,14 +275,20 @@ def list_schedules(
         where.append("start_date <= ?")
         params.append(end_n)
 
-    q_clean = (query or "").strip()
-    if q_clean:
-        for kw in [k for k in re.split(r"\s+", q_clean) if k]:
-            like = f"%{kw}%"
-            where.append(
-                "(title LIKE ? OR location LIKE ? OR participants LIKE ? OR notes LIKE ? OR category LIKE ?)"
-            )
-            params.extend([like, like, like, like, like])
+    terms = list(dict.fromkeys((query or "").split()))
+    columns = ["title"] if title_only else ["title", "location", "participants", "notes", "category"]
+    if len(terms) > 100:
+        # 较旧的 SQLite 默认最多 999 个绑定参数，长检索串不能展开成每词 5 个参数。
+        needles = [term.casefold() for term in terms]
+        def matches(*values: Any) -> int:
+            fields = [str(value or "").casefold() for value in values]
+            return int(all(any(needle in field for field in fields) for needle in needles))
+        conn.create_function("gw_schedule_matches", len(columns), matches)
+        where.append(f"gw_schedule_matches({', '.join(columns)})")
+    else:
+        for kw in terms:
+            where.append("(" + " OR ".join(f"instr(lower({col}), lower(?)) > 0" for col in columns) + ")")
+            params.extend([kw] * len(columns))
 
     where_sql = (" WHERE " + " AND ".join(where)) if where else ""
     eff_limit = max(1, min(int(limit or 500), 2000))
@@ -211,10 +300,15 @@ def list_schedules(
             all_day DESC,
             CASE WHEN start_time = '' THEN '99:99' ELSE start_time END ASC,
             id ASC
-        LIMIT ?
+        LIMIT ? OFFSET ?
     """
-    params.append(eff_limit)
-    rows = conn.execute(sql, params).fetchall()
+    offset = max(0, int(offset))
+    rows = conn.execute(sql, [*params, eff_limit + 1, offset]).fetchall()
+    if page_info is not None:
+        page_info["has_more"] = len(rows) > eff_limit
+        page_info["total"] = (conn.execute(f"SELECT COUNT(*) FROM schedules{where_sql}", params).fetchone()[0]
+                              if offset or len(rows) > eff_limit else len(rows))
+    rows = rows[:eff_limit]
     tmap = _load_task_map(conn, [r["task_id"] for r in rows if r["task_id"]])
     return [serialize_schedule(r, task_map=tmap) for r in rows]
 
@@ -231,21 +325,7 @@ def create_schedule(conn: sqlite3.Connection, payload: Dict[str, Any]) -> Dict[s
     title = str(payload.get("title") or "").strip()
     if not title:
         raise ValueError("日程标题不能为空")
-    start_date = _normalize_date(payload.get("start_date") or payload.get("date"))
-    if not start_date:
-        raise ValueError("开始日期格式无效，请使用 YYYY-MM-DD")
-
-    end_date = _normalize_date(payload.get("end_date"))
-    if end_date and end_date < start_date:
-        end_date = ""
-    if end_date == start_date:
-        end_date = ""
-
-    all_day = 1 if payload.get("all_day") else 0
-    start_time = "" if all_day else _normalize_time(payload.get("start_time"))
-    end_time = "" if all_day else _normalize_time(payload.get("end_time"))
-    if not start_time and not end_time and payload.get("all_day") is None:
-        all_day = 1
+    start_date, end_date, start_time, end_time, all_day = _schedule_bounds(payload)
 
     category = str(payload.get("category") or "会议").strip()
     if category not in SCHEDULE_CATEGORIES:
@@ -321,33 +401,7 @@ def update_schedule(
     if not title:
         raise ValueError("日程标题不能为空")
 
-    start_date = (
-        _normalize_date(payload.get("start_date") or payload.get("date"))
-        if ("start_date" in payload or "date" in payload)
-        else cur_d["start_date"]
-    )
-    if not start_date:
-        raise ValueError("开始日期格式无效，请使用 YYYY-MM-DD")
-
-    end_date = (
-        _normalize_date(payload.get("end_date"))
-        if "end_date" in payload
-        else (cur_d.get("end_date") or "")
-    )
-    if end_date and end_date <= start_date:
-        end_date = ""
-
-    all_day = (1 if payload["all_day"] else 0) if "all_day" in payload else int(cur_d.get("all_day") or 0)
-    start_time = (
-        ("" if all_day else _normalize_time(payload.get("start_time")))
-        if ("start_time" in payload or "all_day" in payload)
-        else ("" if all_day else (cur_d.get("start_time") or ""))
-    )
-    end_time = (
-        ("" if all_day else _normalize_time(payload.get("end_time")))
-        if ("end_time" in payload or "all_day" in payload)
-        else ("" if all_day else (cur_d.get("end_time") or ""))
-    )
+    start_date, end_date, start_time, end_time, all_day = _schedule_bounds(payload, cur_d)
 
     location = str(payload["location"]).strip() if "location" in payload else (cur_d.get("location") or "")
     participants = (
@@ -505,41 +559,45 @@ def _extract_event_time_from_text(text: str, ref_year: int) -> Tuple[str, str, s
     """
     if not text:
         return "", "", ""
-    sample = text[:1600]
-    cat_hint = ""
-    if any(k in sample for k in ("召开", "会议", "会商", "座谈", "调度会", "视频会", "培训")):
-        cat_hint = "会议"
-    elif any(k in sample for k in ("督导", "调研", "暗访", "检查", "演练")):
-        cat_hint = "督导"
-    elif any(k in sample for k in ("汇报", "述职", "答辩")):
-        cat_hint = "汇报"
-    if not cat_hint:
+    sample = text[:4000]
+    if _detect_doc_kind("", sample) == "fyi":
         return "", "", ""
-
-    # 匹配如：2026年12月8日上午9:00 / 12月8日下午14:30 / 12月8日 9时30分
-    pat = re.compile(
-        r"(?:(\d{4})年)?(\d{1,2})月(\d{1,2})日(?:\s*[（(]周[一二三四五六日天][）)])?\s*"
-        r"(上午|下午|晚上|晚)?\s*(\d{1,2})\s*[:：时点]\s*(\d{0,2})"
+    categories = (
+        ("会议", ("召开", "会议", "会商", "座谈", "调度会", "视频会", "培训", "参会")),
+        ("督导", ("督导", "调研", "暗访", "检查", "演练")),
+        ("汇报", ("汇报", "述职", "答辩")),
     )
-    m = pat.search(sample)
-    if not m:
-        return "", "", ""
-    yr = int(m.group(1)) if m.group(1) else ref_year
-    mo, dy = int(m.group(2)), int(m.group(3))
-    ampm = m.group(4) or ""
-    hh = int(m.group(5))
-    mm = int(m.group(6)) if m.group(6) else 0
-    if ampm in ("下午", "晚上", "晚") and 1 <= hh <= 11:
-        hh += 12
-    try:
-        ev_d = date(yr, mo, dy).strftime("%Y-%m-%d")
-    except ValueError:
-        return "", "", ""
-    if 0 <= hh <= 23 and 0 <= mm <= 59:
-        ev_t = f"{hh:02d}:{mm:02d}"
-    else:
-        ev_t = ""
-    return ev_d, ev_t, cat_hint
+    def category(s: str) -> str:
+        return next((cat for cat, words in categories if any(w in s for w in words)), "")
+
+    pat = re.compile(
+        r"(?<![\d年])(?:(\d{4})年)?(\d{1,2})月(\d{1,2})日(?:\s*[（(](?:周|星期)[一二三四五六日天][）)])?\s*"
+        r"(上午|下午|晚上|晚)?\s*(\d{1,2})\s*([:：时点])\s*(\d{0,2})(?!\d)"
+    )
+    for clause in re.split(r"[。；;！!\n]+", sample):
+        if re.search(r"取消|已于|原定|回顾|无需|无须|作废", clause):
+            continue
+        hint = category(clause)
+        if not hint and re.search(r"(?:时间|日期)[：:]", clause):
+            hint = category(sample)
+        if not hint:
+            continue
+        for m in pat.finditer(clause):
+            if (re.search(r"截止|报送时间|提交时间", clause[max(0, m.start()-10):m.start()]) or
+                    re.match(r"分?\s*(?:之?前|截止|报送|提交|上报|反馈)", clause[m.end():])):
+                continue
+            year = int(m[1]) if m[1] else None
+            ref = datetime.now()
+            if ref.year != ref_year:
+                ref = datetime(ref_year, 1, 1)
+            ev_date = _resolve_inferred_date(year, int(m[2]), int(m[3]), ref)
+            hh, mm = int(m[5]), int(m[7] or 0)
+            if not ev_date or hh > 23 or mm > 59 or (m[6] in ":：" and not m[7]):
+                continue
+            if m[4] in ("下午", "晚上", "晚") and 1 <= hh <= 11:
+                hh += 12
+            return ev_date, f"{hh:02d}:{mm:02d}", hint
+    return "", "", ""
 
 
 def maybe_auto_create_schedule_for_task(
@@ -571,7 +629,12 @@ def maybe_auto_create_schedule_for_task(
         x for x in (title, task_dict.get("summary") or "", task_dict.get("raw_notice_text") or "") if x
     )
 
-    ev_date, ev_time, cat_hint = _extract_event_time_from_text(text_blob, datetime.now().year)
+    raw_notice = str(task_dict.get("raw_notice_text") or "").strip()
+    if task_dict.get("doc_kind") == "fyi" or _detect_doc_kind(title, raw_notice or text_blob) == "fyi":
+        return None
+    ev_date, ev_time, cat_hint = _extract_event_time_from_text(
+        raw_notice or text_blob, datetime.now().year
+    )
     if ev_date:
         return create_schedule(
             conn,
@@ -717,8 +780,10 @@ def build_schedule_digest(
         e_d = (today + timedelta(days=14)).strftime("%Y-%m-%d")
         label = f"近期日程（{s_d} ~ {e_d}）"
 
+    page_info: Dict[str, Any] = {}
     items = list_schedules(
         conn,
+        page_info=page_info,
         start=s_d,
         end=e_d,
         status="pending",
@@ -727,7 +792,9 @@ def build_schedule_digest(
         limit=100,
     )
 
-    lines = [f"📅 {label} · 共 {len(items)} 项"]
+    total = page_info["total"]
+    more = f"（仅列前 {len(items)} 项）" if page_info["has_more"] else ""
+    lines = [f"📅 {label} · 共 {total} 项{more}"]
     if not items:
         lines.append("（暂无待办日程安排）")
     else:
@@ -752,7 +819,7 @@ def build_schedule_digest(
 
     text = "\n".join(lines).strip()
     lim_chars = max(200, min(int(max_chars or 1500), 8000))
-    truncated = False
+    truncated = page_info["has_more"]
     if len(text) > lim_chars:
         text = text[: lim_chars - 18].rstrip() + "\n…（内容已截断）"
         truncated = True
@@ -764,7 +831,7 @@ def build_schedule_digest(
     return {
         "ok": True,
         "range": mode,
-        "count": len(items),
+        "count": total,
         "truncated": truncated,
         "etag": etag,
         "text": text,

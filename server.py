@@ -87,6 +87,8 @@ from memory_store import (
 from digest_service import build_tasks_digest, compute_digest_etag
 from schedule_store import (
     init_schedule_tables,
+    normalize_task_deadline,
+    schedule_overview,
     list_schedules,
     get_schedule,
     create_schedule,
@@ -2887,6 +2889,16 @@ def _extract_bytes_in_temp(fname: str, raw_bytes: bytes) -> Tuple[str, str]:
         tmp_p.unlink(missing_ok=True)
 
 
+class DeadlineReviewRequired(ValueError):
+    """候选冲突或原文日期非法时，创建物理目录和数据库记录前交回确认。"""
+    def __init__(self, parsed: Dict[str, Any], source: str):
+        self.parsed = dict(parsed, extracted_text=source)
+        options = "、".join(x["date"] for x in parsed.get("deadline_candidates", []))
+        super().__init__(" ".join(parsed.get("deadline_warnings", [])) +
+                         (f" 候选：{options}。" if options else "") +
+                         " 请指定 deadline（空字符串表示不设截止日期）。")
+
+
 def create_task_record(payload: Dict[str, Any]) -> Dict[str, Any]:
     cfg = load_config()
     ws_root = get_workspace_root(cfg)
@@ -2948,7 +2960,11 @@ def create_task_record(payload: Dict[str, Any]) -> Dict[str, Any]:
     doc_number = payload.get("doc_number") if payload.get("doc_number") is not None else ai_parsed.get("doc_number", "")
     issuing_org = payload.get("issuing_org") if payload.get("issuing_org") is not None else ai_parsed.get("issuing_org", "")
     priority = payload.get("priority") or ai_parsed.get("priority") or "普通"
-    deadline = payload.get("deadline") if payload.get("deadline") is not None else ai_parsed.get("deadline", "")
+    if payload.get("deadline") is None and ai_parsed.get("deadline_needs_confirmation"):
+        raise DeadlineReviewRequired(ai_parsed, full_source_text)
+    deadline = normalize_task_deadline(
+        payload["deadline"] if payload.get("deadline") is not None else ai_parsed.get("deadline", "")
+    )
     category = payload.get("category") or ai_parsed.get("category") or categories[0]
     summary = payload.get("summary") or ai_parsed.get("summary") or full_source_text[:160]
     status = payload.get("status") or "in_progress"
@@ -3107,7 +3123,9 @@ def create_task_record(payload: Dict[str, Any]) -> Dict[str, Any]:
             auto_sch = None
             if not payload.get("skip_auto_schedule"):
                 try:
-                    auto_sch = maybe_auto_create_schedule_for_task(conn, result)
+                    auto_sch = maybe_auto_create_schedule_for_task(
+                        conn, dict(result, doc_kind=ai_parsed.get("doc_kind") or payload.get("doc_kind"))
+                    )
                 except Exception:
                     auto_sch = None
             conn.commit()
@@ -4597,7 +4615,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                         "SELECT COUNT(*) FROM agent_memories WHERE review_status='pending_review'").fetchone()[0],
                 }
                 rh_profiles = get_redhead_profiles(_mconn, ensure_tables=False)
-                schedules_list = list_schedules(_mconn, include_private=can_edit, limit=800)
+                schedules_list = schedule_overview(_mconn, include_private=can_edit)
             lan_ip_cached = get_lan_ip()
             is_local = self._is_localhost()
             self._send_json({
@@ -5367,29 +5385,46 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
             self._send_json(res)
             return
 
+        sch_detail = re.fullmatch(r"/api/schedules/(\d+)", path)
+        if sch_detail:
+            with DB_LOCK, db_conn() as conn:
+                item = get_schedule(conn, int(sch_detail.group(1)))
+            if not item or item["is_deleted"] or (item["is_private"] and not can_edit):
+                self._send_json({"error": "日程不存在或不可见"}, status=404)
+                return
+            self._send_json({"ok": True, "schedule": item})
+            return
+
         if path == "/api/schedules":
             tid_raw = (qs.get("task_id") or [""])[0]
             tid_val = int(tid_raw) if str(tid_raw).isdigit() else None
-            lim_raw = (qs.get("limit") or ["500"])[0]
-            lim_val = int(lim_raw) if str(lim_raw).isdigit() else 500
             inc_weak = (qs.get("include_weak") or ["1"])[0] not in ("0", "false", "no")
             inc_del = can_edit and ((qs.get("include_deleted") or ["0"])[0] in ("1", "true", "yes"))
-            with DB_LOCK:
-                with db_conn() as conn:
-                    items = list_schedules(
-                        conn,
-                        start=(qs.get("start") or [""])[0],
-                        end=(qs.get("end") or [""])[0],
-                        status=(qs.get("status") or [""])[0],
-                        category=(qs.get("category") or [""])[0],
-                        task_id=tid_val,
-                        include_weak=inc_weak,
-                        include_private=can_edit,
-                        include_deleted=inc_del,
-                        query=(qs.get("q") or [""])[0],
-                        limit=lim_val,
-                    )
-            self._send_json({"ok": True, "schedules": items, "count": len(items)})
+            page_info = {}
+            try:
+                with DB_LOCK, db_conn() as conn:
+                    if (qs.get("overview") or [""])[0] == "1":
+                        items = schedule_overview(conn, include_private=can_edit)
+                    else:
+                        items = list_schedules(
+                            conn,
+                            start=(qs.get("start") or [""])[0],
+                            end=(qs.get("end") or [""])[0],
+                            status=(qs.get("status") or [""])[0],
+                            category=(qs.get("category") or [""])[0],
+                            task_id=tid_val,
+                            include_weak=inc_weak,
+                            include_private=can_edit,
+                            include_deleted=inc_del,
+                            query=(qs.get("q") or [""])[0],
+                            limit=int((qs.get("limit") or ["500"])[0]),
+                            offset=int((qs.get("offset") or ["0"])[0]),
+                            page_info=page_info,
+                        )
+            except (ValueError, OverflowError) as exc:
+                self._send_json({"error": str(exc)}, status=400)
+                return
+            self._send_json({"ok": True, "schedules": items, "count": len(items), **page_info})
             return
 
         # v3.3.5: 透明常驻业务记忆与红头规则库 GET 接口
@@ -6019,7 +6054,18 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/tasks":
             body["_allow_local_path"] = self._is_localhost()
-            created = create_task_record(body)
+            try:
+                created = create_task_record(body)
+            except DeadlineReviewRequired as exc:
+                if body.get("review_before_create") is True:
+                    self._send_json({"ok": True, "requires_confirmation": True, "parsed": exc.parsed})
+                else:
+                    self._send_json({"error": str(exc), "requires_confirmation": True,
+                                     "deadline_candidates": exc.parsed["deadline_candidates"]}, status=400)
+                return
+            except ValueError as exc:
+                self._send_json({"error": str(exc)}, status=400)
+                return
             self._send_json({"ok": True, "task": created})
             return
 
@@ -7327,6 +7373,12 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
         m_task = re.match(r"^/api/tasks/(\d+)$", path)
         if m_task:
             task_id = int(m_task.group(1))
+            if "deadline" in body and body["deadline"] is not None:
+                try:
+                    body["deadline"] = normalize_task_deadline(body["deadline"])
+                except ValueError as exc:
+                    self._send_json({"error": str(exc)}, status=400)
+                    return
             with DB_LOCK:
                 with db_conn() as conn:
                     row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
