@@ -14,19 +14,23 @@
       --border-strong: #cbd5e1;
       --text: #0f172a;
       --text-secondary: #334155;
-      --text-muted: #64748b;
+      --text-muted: #53647b;
       --primary: #1d4ed8;
       --primary-hover: #1e40af;
       --primary-soft: #eff6ff;
-      --danger: #dc2626;
+      --primary-fill: #1d4ed8;
+      --success-fill: #047857;
+      --purple-fill: #6d28d9;
+      --teal-fill: #0f766e;
+      --danger: #b91c1c;
       --danger-soft: #fef2f2;
-      --warning: #d97706;
+      --warning: #a44a07;
       --warning-soft: #fffbeb;
-      --success: #059669;
+      --success: #047857;
       --success-soft: #ecfdf5;
       --purple: #6d28d9;
       --purple-soft: #f5f3ff;
-      --teal: #0d9488;
+      --teal: #0f766e;
       --teal-soft: #f0fdfa;
       --topbar-bg: linear-gradient(135deg, #0f172a 0%, #1e3a8a 100%);
       --radius: 10px;
@@ -44,7 +48,13 @@
       --text: #f1f5f9;
       --text-secondary: #cbd5e1;
       --text-muted: #94a3b8;
-      --primary: #3b82f6;
+      --primary: #93c5fd;
+      --primary-fill: #1d4ed8;
+      --success: #6ee7b7;
+      --danger: #fca5a5;
+      --warning: #fcd34d;
+      --purple: #c4b5fd;
+      --teal: #5eead4;
       --primary-hover: #2563eb;
       --primary-soft: rgba(59, 130, 246, 0.16);
       --danger-soft: rgba(220, 38, 38, 0.18);
@@ -194,13 +204,13 @@
     .btn:hover { background: var(--surface-hover); border-color: var(--border-strong); }
     .btn-sm { padding: 4px 9px; font-size: 12px; border-radius: 6px; }
     .btn-xs { padding: 2px 7px; font-size: 11.5px; border-radius: 5px; }
-    .btn-primary { background: var(--primary); color: #fff; border-color: var(--primary); }
+    .btn-primary { background: var(--primary-fill); color: #fff; border-color: var(--primary-fill); }
     .btn-primary:hover { background: var(--primary-hover); color: #fff; }
-    .btn-success { background: var(--success); color: #fff; border-color: var(--success); }
+    .btn-success { background: var(--success-fill); color: #fff; border-color: var(--success-fill); }
     .btn-success:hover { background: #047857; color: #fff; }
-    .btn-purple { background: var(--purple); color: #fff; border-color: var(--purple); }
+    .btn-purple { background: var(--purple-fill); color: #fff; border-color: var(--purple-fill); }
     .btn-purple:hover { background: #5b21b6; color: #fff; }
-    .btn-teal { background: var(--teal); color: #fff; border-color: var(--teal); }
+    .btn-teal { background: var(--teal-fill); color: #fff; border-color: var(--teal-fill); }
     .btn-teal:hover { background: #0f766e; color: #fff; }
     .btn-danger-ghost { color: var(--danger); border-color: #fecaca; background: var(--surface); }
     .btn-danger-ghost:hover { background: var(--danger-soft); }
@@ -282,7 +292,7 @@
       cursor: pointer;
     }
     .scope-btn.active {
-      background: var(--primary);
+      background: var(--primary-fill);
       color: #fff;
     }
 
@@ -473,7 +483,7 @@
       transition: all 0.15s;
     }
     .filter-pill.active {
-      background: var(--primary);
+      background: var(--primary-fill);
       color: #fff;
       border-color: var(--primary);
     }
@@ -543,10 +553,10 @@
     }
     .chk-progress-fill {
       height: 100%;
-      background: var(--primary);
+      background: var(--primary-fill);
       transition: width 0.25s ease, background 0.25s ease;
     }
-    .chk-progress-fill.complete { background: var(--success); }
+    .chk-progress-fill.complete { background: var(--success-fill); }
 
     .badge {
       padding: 2px 8px;
@@ -577,12 +587,12 @@
 
     .task-body-grid {
       display: grid;
-      grid-template-columns: 1.06fr 1fr 1.4fr;
+      grid-template-columns: minmax(0,1.06fr) minmax(0,1fr) minmax(0,1.4fr);
       gap: 10px;
       align-items: start;
     }
     @media (max-width: 1200px) {
-      .task-body-grid { grid-template-columns: 1fr; }
+      .task-body-grid { grid-template-columns: minmax(0, 1fr); }
     }
     .sub-box {
       background: var(--surface-alt);
@@ -1315,7 +1325,7 @@
       gap: 5px;
     }
     .record-att-tab.active {
-      background: var(--primary);
+      background: var(--primary-fill);
       color: #fff;
       border-color: var(--primary);
     }
@@ -1651,7 +1661,7 @@
     .sb-nav-btn:hover { background: rgba(255,255,255,0.08); color: #fff; }
     .sb-nav-btn.active { background: #1d4ed8; color: #fff; font-weight: 600; box-shadow: 0 2px 8px rgba(29,78,216,0.35); }
     .sb-badge { font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 999px; background: rgba(255,255,255,0.12); color: #e2e8f0; }
-    .sb-nav-btn.active .sb-badge { background: rgba(255,255,255,0.24); color: #fff; }
+    .sb-nav-btn.active .sb-badge { background: rgba(0,0,0,0.15); color: #fff; }
 
     .sb-footer { padding: 10px; border-top: 1px solid rgba(255,255,255,0.08); display: flex; flex-direction: column; gap: 6px; }
     .sb-util-btn {
@@ -1739,7 +1749,7 @@
       border-radius: 8px; border: 1px solid var(--border-strong);
       background: var(--surface); color: var(--text-secondary); transition: all 0.15s;
     }
-    .app-main .filter-pill.active { background: var(--primary); color: #ffffff; border-color: var(--primary); }
+    .app-main .filter-pill.active { background: var(--primary-fill); color: #ffffff; border-color: var(--primary-fill); }
 
     /* 恢复完整视图卡片 5px 左侧期限预警色条 + 深色模式语义边框 */
     .app-main .task-card {
@@ -1821,7 +1831,7 @@
       background: var(--surface); border: 1px solid var(--border); color: var(--text-muted);
     }
     .mat-folder-ops { display: none; align-items: center; gap: 2px; }
-    .mat-folder-head:hover .mat-folder-ops { display: inline-flex; }
+    .mat-folder-head:hover .mat-folder-ops, .mat-folder-head:focus-within .mat-folder-ops { display: inline-flex; }
     .mat-folder-body { display: none; padding: 4px 8px 6px 14px; border-top: 1px dashed var(--border); }
     .mat-folder-block.is-open .mat-folder-body { display: block; }
     .mat-folder-hint {
@@ -1832,6 +1842,7 @@
     /* 极简模式下的子文件夹紧凑条 */
     .min-folder-wrap { margin-top: 4px; }
     .min-folder-pill {
+      width: 100%; font-family: inherit; text-align: left;
       display: flex; align-items: center; gap: 6px;
       padding: 5px 9px; border-radius: 7px; cursor: pointer;
       background: var(--surface); border: 1px solid var(--border);
@@ -1991,7 +2002,7 @@
       transition: background 0.15s, color 0.15s;
     }
     .browse-mode-switch button:hover { background: var(--surface-hover); }
-    .browse-mode-switch button.active { background: var(--primary); color: #fff; }
+    .browse-mode-switch button.active { background: var(--primary-fill); color: #fff; }
 
     /* 极简专属顶部快筛条 */
     .min-quick-bar {
@@ -2016,7 +2027,7 @@
       transition: all 0.14s;
     }
     .min-ext-pill:hover { border-color: var(--primary); color: var(--primary); }
-    .min-ext-pill.active { background: var(--primary); color: #fff; border-color: var(--primary); }
+    .min-ext-pill.active { background: var(--primary-fill); color: #fff; border-color: var(--primary-fill); }
 
     .min-bar {
       display: flex; align-items: center; justify-content: space-between;
@@ -2302,12 +2313,12 @@
       color: var(--text);
       cursor: pointer;
       transition: all 0.15s;
-      max-width: 340px;
+      max-width: min(340px, 100%);
     }
     .wb-sch-pill:hover { border-color: var(--primary); background: var(--primary-soft); }
     .wb-sch-pill.is-weak { border-style: dashed; opacity: 0.82; color: var(--text-secondary); }
     .wb-sch-pill-time { font-weight: 700; color: var(--primary); font-size: 11.5px; white-space: nowrap; }
-    .wb-sch-pill-txt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .wb-sch-pill-txt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
     .sch-toolbar {
       background: var(--surface);
@@ -2348,7 +2359,7 @@
       transition: all 0.15s;
     }
     .sch-seg button.active {
-      background: var(--primary);
+      background: var(--primary-fill);
       color: #fff;
       box-shadow: 0 1px 3px rgba(29, 78, 216, 0.28);
     }
@@ -2484,7 +2495,7 @@
     }
     .sch-check-btn:hover { border-color: var(--success); }
     .sch-check-btn.done {
-      background: var(--success);
+      background: var(--success-fill);
       border-color: var(--success);
     }
     .sch-card-body { flex: 1; min-width: 0; }
@@ -2637,7 +2648,7 @@
     .sch-cal-add {
       opacity: 0;
       border: none;
-      background: var(--primary);
+      background: var(--primary-fill);
       color: #fff;
       width: 18px;
       height: 18px;
@@ -2799,7 +2810,7 @@
       transition: all 0.14s;
     }
     .search-tab-pill:hover { border-color: var(--primary); color: var(--primary); }
-    .search-tab-pill.active { background: var(--primary); color: #fff; border-color: var(--primary); }
+    .search-tab-pill.active { background: var(--primary-fill); color: #fff; border-color: var(--primary-fill); }
     .search-res-item {
       cursor: pointer;
       transition: border-color 0.14s, background 0.14s, transform 0.12s;
@@ -2860,7 +2871,7 @@
     .min-bar { margin-bottom: 6px; }
     .min-list-head { padding: 6px 10px; }
     .min-list-head .min-quick-ops .btn-primary { color: var(--primary); background: var(--primary-soft); border-color: transparent; }
-    .min-list-head .min-quick-ops .btn-primary:hover { color: white; background: var(--primary); }
+    .min-list-head .min-quick-ops .btn-primary:hover { color: white; background: var(--primary-fill); }
     .min-list-sub { flex-shrink: 1; min-width: 0; }
     .min-list-sub > span { overflow: hidden; text-overflow: ellipsis; }
     .min-list-head .badge, .min-list-head .min-quick-ops { flex-shrink: 0; }
@@ -2937,7 +2948,7 @@
       position: absolute;
       top: 4px;
       right: 8px;
-      background: var(--primary);
+      background: var(--primary-fill);
       color: #fff;
       font-size: 11px;
       font-weight: 700;
@@ -3019,7 +3030,7 @@
     .upload-progress-fill {
       height: 100%;
       width: 0%;
-      background: var(--primary);
+      background: var(--primary-fill);
       transition: width 0.12s linear;
     }
 
@@ -3029,6 +3040,172 @@
       background:var(--surface); color:inherit; font:inherit; }
     .task-pager button:disabled { opacity:.5; cursor:default; }
     #tasksContainer[aria-busy="true"] { opacity:.65; pointer-events:none; }
+
+    /* 办理视图：工具可以收起，任务名称、期限与下一步始终可见。 */
+    .narrow-caption, .wb-compact, #narrowNavBackdrop, .min-progress-mobile { display: none; }
+    .wb-focus:not([hidden]) {
+      display: flex; align-items: center; flex-wrap: wrap; gap: 5px; margin-bottom: 8px;
+    }
+    .wb-focus button {
+      border: 1px solid transparent; background: var(--danger-soft); color: var(--danger);
+      padding: 4px 11px; cursor: pointer; border-radius: 7px; font: inherit; font-size: 12px;
+    }
+    .wb-focus button[data-focus="due"] { color: var(--text); background: none; padding-left: 4px; font-weight: 700; }
+    .wb-focus button[data-focus="due"] b { color: var(--danger); }
+    .wb-focus button[data-focus="soon"] { background: var(--warning-soft); color: var(--warning); }
+    .wb-focus button:disabled { color: var(--text-muted); background: var(--surface-alt); cursor: default; }
+    .wb-focus button[aria-pressed="true"], .wb-focus button:enabled:hover { border-color: currentColor; }
+    .wb-focus b { margin-left: 4px; }
+    .wb-focus button[aria-pressed="true"] { font-weight: 700; box-shadow: inset 0 -2px currentColor; }
+    .task-body-grid > *, .td-dual-files > *, .task-title-wrap, .inline-input-row > input,
+    .min-list-body > *, .min-card, .file-col, .task-header > * { min-width: 0; }
+    .task-card, .min-card, .td-section, .min-list-body { overflow-wrap: anywhere; }
+    .min-grid-cols > .min-col { width: 100%; }
+    .min-list-item { overflow: visible; }
+    .min-list-head { border-radius: 6px; padding: 5px 10px; }
+    .min-list-head .min-list-chevron + .badge { font-variant-numeric: tabular-nums; flex: 0 0 154px; justify-content: center; }
+    .task-text-button { text-align: left; background: none; padding: 0; border: 0; cursor: pointer; font-family: inherit; }
+    .mat-folder-head .mat-folder-name { font: inherit; color: inherit; }
+    .task-text-button:hover { color: var(--primary); }
+    .min-list-title { min-width: 0; }
+    .min-list-title:focus-visible, .min-list-item:not(.is-folded) .min-list-title {
+      white-space: normal; overflow-wrap: anywhere;
+    }
+    .min-quick-ops .btn { min-height: 26px; font-size: 12px; }
+    .mf-row:focus-within .mf-wps { display: inline-flex; }
+    .copy-task-path { color: var(--primary); flex-shrink: 0; font-size: 12px; min-height: 28px; }
+    .sub-box-title, .sub-box-title > div, .td-section-head { flex-wrap: wrap; }
+    .task-more { position: relative; margin-left: auto; }
+    .task-more summary { list-style: none; cursor: pointer; }
+    .task-more summary::-webkit-details-marker { display: none; }
+    .task-more[open] > summary { background: var(--primary-soft); color: var(--primary); }
+    .task-more-panel {
+      position: absolute; top: calc(100% + 4px); right: 0; z-index: 15;
+      display: flex; flex-direction: column; padding: 4px; gap: 2px;
+      border-radius: 9px; border: 1px solid var(--border-strong);
+      background: var(--surface); box-shadow: var(--shadow-hover);
+      max-height: 60vh; overflow-y: auto;
+    }
+    .task-more.opens-up .task-more-panel { top: auto; bottom: calc(100% + 4px); }
+    .task-more-panel .btn { border: 0; justify-content: flex-start; min-height: 32px; }
+    .task-more-panel .btn:focus-visible { outline-offset: -2px; }
+    #previewDrawer[data-mode="archive"] button[onclick^="adjustDrawerFont("] { display: none; }
+    #previewDrawer[data-mode="task"] #drawerSubMeta { white-space: normal !important; overflow-wrap: anywhere; }
+    #previewDrawer[data-mode="task"] .drawer-header { max-height: 36vh; overflow-y: auto; }
+    #previewDrawer[data-mode="task"] .drawer-header > div:first-child { overflow: visible !important; }
+    #taskDetailBody .td-meta-strip { gap: 8px; border-bottom: 1px solid var(--border); padding-bottom: 10px; }
+    #taskDetailBody .td-meta-strip > * { min-height: 30px; }
+    #taskDetailBody .td-meta-strip > .btn-primary { margin-left: 4px; }
+    #taskDetailBody .td-meta-strip > .task-more summary { min-height: 30px; }
+    .td-summary, #taskDetailBody .chk-text, #taskDetailBody .prog-text, #taskDetailBody .file-name-link {
+      font-size: var(--task-text-size, 14px); line-height: 1.65;
+    }
+    #taskDetailBody .td-section-head { font-size: 14px; }
+    #taskDetailBody .td-section { padding: 13px 15px; }
+    #taskDetailBody .file-col .sub-box-title { gap: 6px; }
+    #taskDetailBody .file-col .sub-box-title label, #taskDetailBody .file-col .sub-box-title [onclick] {
+      padding: 4px 3px; font-weight: 600; font-size: 12px !important;
+    }
+    .task-body-grid .file-acts .btn, #taskDetailBody .file-acts .btn { min-height: 26px; }
+    .task-body-grid [role="button"], #taskDetailBody [role="button"] { display: inline-flex; align-items: center; }
+    @media (max-width: 900px) {
+      /* 图标栏只负责快捷访问。展开在页面上层，不改主区可用宽度。 */
+      .app-sidebar, body.sidebar-collapsed .app-sidebar { width: 48px; transition: none; }
+      .sb-brand, body.sidebar-collapsed .sb-brand { padding: 4px 0; }
+      .app-sidebar .sb-brand-left { display: none; }
+      .sb-collapse-btn, .sb-nav-btn, .sb-util-btn { min-height: 44px; }
+      .sb-collapse-btn { width: 44px; }
+      .sb-nav { padding: 6px 3px; }
+      .sb-footer { padding: 8px 3px; }
+      .sb-nav-btn-main, .sb-util-btn { justify-content: center; gap: 0; }
+      body.nav-open #narrowNavBackdrop { display: block; position: fixed; inset: 0; z-index: 119; background: rgba(10,23,46,.44); }
+      body.nav-open .app-shell::before { content: ""; flex: 0 0 48px; }
+      body.nav-open .app-sidebar, body.nav-open.sidebar-collapsed .app-sidebar {
+        position: fixed; top: 0; left: 0; width: min(268px, 90vw); box-shadow: var(--shadow-hover);
+      }
+      body.nav-open .app-sidebar .sb-brand { padding: 6px 12px; flex-direction: row; justify-content: space-between; }
+      body.nav-open .app-sidebar .sb-brand-left { display: flex; gap: 8px; }
+      body.nav-open .app-sidebar .sb-text, body.nav-open .app-sidebar .sb-ver,
+      body.nav-open .app-sidebar .sb-badge, body.nav-open .app-sidebar .sb-foot-label { display: inline; }
+      body.nav-open .app-sidebar .sb-nav { padding: 8px; }
+      body.nav-open .app-sidebar .sb-nav-btn { justify-content: space-between; padding: 8px 12px; }
+      body.nav-open .app-sidebar .sb-nav-btn-main, body.nav-open .app-sidebar .sb-util-btn {
+        justify-content: flex-start; gap: 8px;
+      }
+      .app-main .topbar { gap: 4px 8px; padding: 4px 10px 8px; }
+      .narrow-caption { display: flex; align-items: center; justify-content: space-between; width: 100%; }
+      .nav-caption { color: var(--text); background: none; border: 0; font: inherit; font-weight: 700; cursor: pointer; }
+      .nav-caption::after { content: ' ▾'; color: var(--text-muted); }
+      .app-main .topbar:not(.tools-open) .topbar-search-zone { flex: 1; min-width: 0; width: auto; }
+      .app-main .topbar:not(.tools-open) .top-actions { flex: 0 0 auto; width: auto; }
+      .app-main .topbar:not(.tools-open) .topbar-search-zone > :not(.topbar-search-box),
+      .app-main .topbar:not(.tools-open) .top-actions > :not(#btnToggleOmnibox) { display: none !important; }
+      .topbar-search-box { min-width: 0; }
+      .app-main .topbar.tools-open { max-height: 55vh; overflow-y: auto; }
+      .app-main .topbar.tools-open .topbar-search-zone { flex: 1 1 100%; max-width: 100%; min-width: 0; }
+      .app-main .topbar.tools-open .topbar-search-box { flex-basis: 100%; }
+      .app-main .topbar.tools-open .top-actions { width: 100%; justify-content: flex-start; }
+      #btnToggleOmnibox, #globalSearchInput, .narrow-caption > button { min-height: 44px; }
+      .min-list-head .min-list-chevron + .badge { flex-basis: 140px; }
+      .min-list-title { white-space: normal; overflow-wrap: anywhere; }
+      .drawer-header > div { min-width: 0; max-width: 100%; }
+      .drawer-header > div:last-child { flex-wrap: wrap; }
+    }
+    @media (max-width: 740px) {
+      .wb-compact { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
+      #wbFilterSummary:not([hidden]) { display: flex; gap: 6px; align-items: center; width: 100%; font-size: 12px; }
+      #wbFilterSummary span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+      #wbCompactStatus { flex: 1; min-width: 0; min-height: 44px; }
+      #tabWorkbench:not(.filters-open) #wbViews, #tabWorkbench:not(.filters-open) #wbFilters,
+      #wbStatusPills { display: none; }
+      #wbViews > .pill-group { flex-wrap: wrap; }
+      .wb-focus:not([hidden]) { gap: 4px; }
+      .wb-focus button { padding: 5px 7px; min-height: 44px; }
+      .wb-focus button[data-focus="due"] span { display: none; }
+      #wbToolsToggle, #wbViews button, #wbFilters button, #wbFilters select, #wbFilters input { min-height: 44px; }
+      .wb-tools .min-quick-search { flex: 1 1 100%; min-width: 0; }
+      #wbCatFilter, #wbSortSelect { width: 100%; }
+      .min-bar { font-size: 11.5px; gap: 4px; }
+      .min-bar > span > span { display: none; }
+      .min-list-head {
+        display: grid; grid-template-columns: auto minmax(0,1fr) auto; align-items: center;
+        gap: 0 4px; padding: 4px 9px;
+      }
+      .min-list-head .task-sel-cb { grid-column: 1; grid-row: 1; }
+      .min-list-head .min-list-title { grid-row: 1; grid-column: 2/-1; min-height: 44px; }
+      .min-list-head .min-list-title::before { content: '▾ '; color: var(--text-muted); }
+      .min-list-item.is-folded .min-list-title::before { content: '▸ '; }
+      .min-list-head .min-list-chevron, .min-list-head .min-fold-sum, .min-list-head .min-progress { display: none; }
+      .min-list-head .min-list-chevron + .badge { grid-row: 2; grid-column: 1/3; justify-self: start; }
+      .min-list-head .min-quick-ops { grid-row: 2; grid-column: 3; }
+      .min-list-head .min-progress-mobile { display: inline-flex; }
+      .min-list-head .badge + .badge { grid-row: 3; grid-column: 1/-1; justify-self: start; }
+      .min-quick-ops .btn, .task-more-panel .btn, .mf-name, .mf-dl, .mf-wps,
+      #taskDetailBody .btn, #taskDetailBody .form-control, #taskDetailBody .badge-clickable,
+      #taskDetailBody .inline-input, #taskDetailBody .file-name-link, #taskDetailBody .file-col .sub-box-title label,
+      #taskDetailBody .file-col .sub-box-title [onclick], #previewDrawer[data-mode="task"] .drawer-header button,
+      .task-body-grid .inline-input, .task-body-grid .inline-input-row button, .copy-task-path { min-height: 44px; }
+      .task-body-grid .file-acts .btn, #taskDetailBody .file-acts .btn, .task-body-grid [role="button"],
+      .mat-folder-name.task-text-button, .min-folder-pill, .task-body-grid .file-name-link { min-height: 44px; }
+      .mat-folder-head .mat-folder-ops { display: inline-flex; }
+      .mf-acts .mf-wps, .mf-acts .mf-dl { min-width: 44px; justify-content: center; }
+      .min-quick-ops summary, #taskDetailBody .file-acts .btn,
+      #previewDrawer[data-mode="task"] .drawer-header button { min-width: 44px; }
+      #taskDetailBody .td-meta-strip > .btn-primary { margin-left: 0; }
+      #taskDetailBody .td-meta-strip > .task-more summary { min-height: 44px; }
+      #taskDetailBody .td-section { padding: 10px; }
+      #taskDetailBody .td-dual-files { grid-template-columns: minmax(0, 1fr); }
+      #previewDrawer[data-mode="task"] .drawer-header > div:first-child { flex-basis: 100% !important; }
+      #previewDrawer[data-mode="task"] .drawer-header > div:last-child { margin-left: auto; }
+      .mf-meta { display: none; }
+      .mf-acts .mf-wps { display: inline-flex; align-items: center; }
+      .mf-row, .min-card-head { flex-wrap: wrap; }
+      .min-card-title { min-width: 0; overflow-wrap: anywhere; }
+      .min-card .min-quick-ops { max-width: 100%; flex-wrap: wrap; }
+      .task-card .dual-files { grid-template-columns: minmax(0, 1fr); }
+      .wb-sch-bar-title { flex-wrap: wrap; }
+    }
+
   </style>
 </head>
 <body>
@@ -3106,7 +3283,8 @@
   </div>
 
   <div class="app-shell">
-    <aside class="app-sidebar">
+    <div id="narrowNavBackdrop" onclick="closeNarrowNav()" aria-hidden="true"></div>
+    <aside class="app-sidebar" id="mainSidebar" aria-label="栏目导航">
       <div class="sb-brand">
         <div class="sb-brand-left">
           <svg class="ico ico-lg" style="color:#60a5fa;"><use href="#ico-gov"/></svg>
@@ -3115,13 +3293,13 @@
             <span class="sb-ver" id="verBadge"></span>
           </div>
         </div>
-        <button class="sb-collapse-btn" onclick="toggleSidebar()" title="收起/展开侧边栏">
+        <button class="sb-collapse-btn" id="sidebarToggle" onclick="toggleSidebar()" aria-controls="mainNavigation" aria-expanded="true" title="收起/展开侧边栏" aria-label="收起或展开栏目导航">
           <svg class="ico"><use href="#ico-sidebar"/></svg>
         </button>
       </div>
 
-      <nav class="sb-nav" title="支持快捷键 Alt+1 ~ Alt+8 极速切换栏目">
-        <button class="sb-nav-btn active" id="tabBtnWorkbench" title="工作台待办 (Alt+1)" aria-label="工作台待办" onclick="switchMainTab('workbench')">
+      <nav class="sb-nav" id="mainNavigation" title="支持快捷键 Alt+1 ~ Alt+8 极速切换栏目">
+        <button class="sb-nav-btn active" id="tabBtnWorkbench" aria-current="page" title="工作台待办 (Alt+1)" aria-label="工作台待办" onclick="switchMainTab('workbench')">
           <span class="sb-nav-btn-main"><svg class="ico"><use href="#ico-clipboard"/></svg><span class="sb-text">工作台待办</span></span>
           <span class="sb-badge" id="navCntActive">0</span>
         </button>
@@ -3168,7 +3346,13 @@
 
     <div class="app-main">
       <header class="topbar">
-        <div class="topbar-search-zone">
+        <div class="narrow-caption">
+          <button type="button" class="nav-caption" id="navCaption" aria-controls="mainNavigation"
+                  aria-expanded="false" onclick="toggleSidebar()">工作台待办</button>
+          <button type="button" id="topToolsToggle" class="btn btn-sm" aria-expanded="false"
+                  aria-controls="searchTools globalTools" onclick="toggleTopTools()">更多工具</button>
+        </div>
+        <div class="topbar-search-zone" id="searchTools">
           <div class="topbar-search-box">
             <svg class="ico ico-search-pos"><use href="#ico-search"/></svg>
             <input type="text" id="globalSearchInput" class="search-input"
@@ -3191,7 +3375,7 @@
           </button>
         </div>
 
-        <div class="top-actions">
+        <div class="top-actions" id="globalTools">
           <button class="btn btn-primary btn-sm" id="btnToggleOmnibox" onclick="toggleOmniboxPanel()" title="新建待办或拖入来文建档">
             <svg class="ico ico-sm"><use href="#ico-plus"/></svg> 极速建档
           </button>
@@ -3275,10 +3459,30 @@
         <button class="btn btn-sm" aria-label="关闭建档回执" onclick="document.getElementById('taskCreatedNotice').hidden=true">关闭</button>
       </div>
 
-      <div class="filter-bar">
+      <div id="wbFocusBar" class="wb-focus" hidden>
+        <button type="button" data-focus="due" onclick="focusTaskWindow('due')" title="只看今天到期或已超期的事项，再按一次恢复">
+          今日重点 <b>0</b><span> 项到期或超期</span>
+        </button>
+        <button type="button" data-focus="overdue" onclick="focusTaskWindow('overdue')">超期 <b>0</b></button>
+        <button type="button" data-focus="today" onclick="focusTaskWindow('today')">今天 <b>0</b></button>
+        <button type="button" data-focus="soon" onclick="focusTaskWindow('soon')" title="未来三天内到期">临期 <b>0</b></button>
+      </div>
+      <div class="wb-compact">
+        <select class="form-control" id="wbCompactStatus" aria-label="待办状态"
+                onchange="setTaskStatusFilter(this.value, document.querySelector('#wbStatusPills [data-status='+this.value+']'))">
+          <option value="active">待办与进行中</option><option value="urgent">临期/超期</option>
+          <option value="in_progress">进行中</option><option value="pending">待办</option>
+          <option value="archived">已办结归档</option><option value="all">全部</option>
+          <option value="due">到期或超期</option><option value="overdue">已超期</option><option value="today">今天到期</option><option value="soon">三天内到期</option>
+        </select>
+        <button type="button" class="btn" id="wbToolsToggle" aria-expanded="false" aria-controls="wbViews wbFilters"
+                onclick="toggleWorkbenchTools()">筛选与视图</button>
+        <div id="wbFilterSummary" hidden><span></span><button type="button" class="btn btn-xs" onclick="resetTaskFilters()">清除筛选</button></div>
+      </div>
+      <div class="filter-bar" id="wbViews">
         <div class="pill-group" id="wbStatusPills">
           <button class="filter-pill active" data-status="active" onclick="setTaskStatusFilter('active', this)"><svg class="ico ico-sm"><use href="#ico-flame"/></svg> 待办与进行中 (<span id="cntActive">0</span>)</button>
-          <button class="filter-pill" data-status="urgent" onclick="setTaskStatusFilter('urgent', this)"><svg class="ico ico-sm" style="color:#dc2626;"><use href="#ico-alert"/></svg> 临期/超期 (<span id="cntUrgent">0</span>)</button>
+          <button class="filter-pill" data-status="urgent" onclick="setTaskStatusFilter('urgent', this)"><svg class="ico ico-sm"><use href="#ico-alert"/></svg> 临期/超期 (<span id="cntUrgent">0</span>)</button>
           <button class="filter-pill" data-status="in_progress" onclick="setTaskStatusFilter('in_progress', this)"><svg class="ico ico-sm"><use href="#ico-sync"/></svg> 进行中 (<span id="cntInProgress">0</span>)</button>
           <button class="filter-pill" data-status="pending" onclick="setTaskStatusFilter('pending', this)"><svg class="ico ico-sm"><use href="#ico-clock"/></svg> 待办 (<span id="cntPending">0</span>)</button>
           <button class="filter-pill" data-status="archived" onclick="setTaskStatusFilter('archived', this)"><svg class="ico ico-sm"><use href="#ico-check"/></svg> 已办结归档 (<span id="cntArchived">0</span>)</button>
@@ -3303,7 +3507,7 @@
         </div>
       </div>
 
-      <div class="wb-tools">
+      <div class="wb-tools" id="wbFilters">
         <select id="wbCatFilter" aria-label="待办分类" class="form-control" style="padding:4px 10px;font-size:12.5px;" onchange="renderTasks()">
           <option value="">所有业务分类</option>
         </select>
@@ -3673,7 +3877,7 @@
     <div class="drawer-header">
       <div style="overflow:hidden;min-width:0;flex:1;">
         <div class="drawer-title-row">
-          <div id="drawerTitle" ondblclick="renameCurrentDocPrompt()"
+          <div id="drawerTitle" tabindex="-1" ondblclick="renameCurrentDocPrompt()"
                title="双击或按 F2 重命名该文件"
                style="font-weight:700;font-size:15px;overflow-wrap:anywhere;line-height:1.35;cursor:text;"></div>
           <button class="btn btn-xs" id="btnDrawerRename" style="display:none;padding:2px 5px;" onclick="renameCurrentDocPrompt()" title="重命名文件 (F2)" aria-label="重命名文件">
@@ -4819,14 +5023,15 @@
     }
 
     function layerControls(el) {
-      return Array.from(el.querySelectorAll('input:not([type="hidden"]),textarea,select,button,a[href],[tabindex]'))
+      return Array.from(el.querySelectorAll('input:not([type="hidden"]),textarea,select,button,a[href],summary,[tabindex]'))
         .filter(item => !item.disabled && item.tabIndex >= 0 && item.getClientRects().length &&
           getComputedStyle(item).visibility !== 'hidden');
     }
 
     function focusLayer(el) {
       const controls = layerControls(el);
-      const entry = controls.find(x => x.hasAttribute('autofocus')) ||
+      const entry = (el === _drawerLayer && STATE.drawerMode === 'task' && document.getElementById('drawerTitle')) ||
+        controls.find(x => x.hasAttribute('autofocus')) ||
         controls.find(x => x.matches('input:not([type="checkbox"]):not([type="file"]),textarea')) ||
         controls.find(x => x.id === 'customDialogCancelBtn') || controls[0] || el;
       entry.focus({ preventScroll: true });
@@ -5599,6 +5804,8 @@
       if (STATE.taskStatusFilter === 'urgent') {
         return t.status !== 'archived' && t.deadline_info && (t.deadline_info.level === 'danger' || t.deadline_info.level === 'warning');
       }
+      if (STATE.taskStatusFilter === 'due') return ['overdue', 'today'].includes(taskFocusStatus(t));
+      if (isFocusStatus(STATE.taskStatusFilter)) return taskFocusStatus(t) === STATE.taskStatusFilter;
       if (STATE.taskStatusFilter === 'all') return true;
       return t.status === STATE.taskStatusFilter;
     }
@@ -5617,6 +5824,7 @@
       document.getElementById('cntPending').textContent = cntPending;
       document.getElementById('cntArchived').textContent = cntArchived;
       document.getElementById('cntAll').textContent = tasks.length;
+      updateTaskFocus();
     }
 
     function renderHeaderAndAuth() {
@@ -5728,8 +5936,14 @@
         const sec = document.getElementById('tab' + suffix);
         const btn = document.getElementById('tabBtn' + suffix);
         if (sec) sec.style.display = (k === tab) ? 'block' : 'none';
-        if (btn) btn.classList.toggle('active', k === tab);
+        if (!btn) return;
+        btn.classList.toggle('active', k === tab);
+        if (k === tab) {
+          btn.setAttribute('aria-current', 'page');
+          document.getElementById('navCaption').textContent = btn.getAttribute('aria-label');
+        } else btn.removeAttribute('aria-current');
       });
+      closeNarrowNav();
       renderActiveTabOnly();
     }
 
@@ -6146,7 +6360,56 @@
       renderTasks();
     }
 
+    function isFocusStatus(status) {
+      return ['due', 'overdue', 'today', 'soon'].includes(status);
+    }
+
+    function taskFocusStatus(t) {
+      if (t.status === 'archived' || !t.deadline_info) return '';
+      const days = t.deadline_info.days_left;
+      if (!Number.isFinite(days)) return '';
+      return days < 0 ? 'overdue' : days === 0 ? 'today' : days <= 3 ? 'soon' : '';
+    }
+
+    let focusReturnStatus = 'active';
+    function focusTaskWindow(status) {
+      if (!isFocusStatus(STATE.taskStatusFilter)) focusReturnStatus = STATE.taskStatusFilter;
+      const target = STATE.taskStatusFilter === status ? focusReturnStatus : status;
+      setTaskStatusFilter(target, document.querySelector('#wbStatusPills [data-status="' + target + '"]'));
+    }
+
+    function updateTaskFocus() {
+      const bar = document.getElementById('wbFocusBar');
+      const scope = STATE.taskStatusFilter;
+      const cat = document.getElementById('wbCatFilter').value;
+      const kw = STATE.browseMode === 'minimal' ? (STATE.minQuickKw || '').trim().toLowerCase() : '';
+      const ext = STATE.browseMode === 'minimal' ? STATE.minExtFilter : '';
+      const count = { overdue: 0, today: 0, soon: 0 };
+      (STATE.tasks || []).forEach(t => {
+        const group = taskFocusStatus(t);
+        if (group && (!cat || t.category === cat) && matchQuickFilter(t, kw, ext)) count[group]++;
+      });
+      count.due = count.overdue + count.today;
+      bar.querySelector('[data-focus="due"]').setAttribute('aria-label', '今日重点：' + count.due + ' 项到期或超期');
+      bar.hidden = !isFocusStatus(scope) && (!STATE.can_edit || !count.overdue && !count.today && !count.soon);
+      bar.querySelectorAll('button').forEach(btn => {
+        const key = btn.dataset.focus;
+        btn.querySelector('b').textContent = count[key];
+        btn.setAttribute('aria-pressed', String(key === scope));
+        btn.disabled = count[key] === 0 && key !== scope;
+      });
+      document.getElementById('wbCompactStatus').value = scope;
+      const summary = document.getElementById('wbFilterSummary');
+      const labels = [cat, kw, ext && document.querySelector('#minExtPills .active')?.textContent].filter(Boolean);
+      summary.hidden = !labels.length;
+      summary.querySelector('span').textContent = labels.join(' · ');
+    }
+
     function applyTaskToolbarState() {
+      document.querySelectorAll('#tasksContainer .min-toggle').forEach(btn => {
+        const row = btn.closest('article');
+        if (row) btn.setAttribute('aria-expanded', String(!row.classList.contains('is-folded')));
+      });
       const isTable = STATE.taskViewMode === 'table';
       const cardBtn = document.getElementById('viewModeCardBtn');
       const tableBtn = document.getElementById('viewModeTableBtn');
@@ -6295,7 +6558,11 @@
       const next = !cur;
       STATE.matFold[k] = next;
       try { localStorage.setItem('gw_mat_fold', JSON.stringify(STATE.matFold)); } catch (e) {}
-      if (wrapEl) wrapEl.classList.toggle('is-open', next);
+      if (wrapEl) {
+        wrapEl.classList.toggle('is-open', next);
+        const trigger = wrapEl.querySelector('.min-folder-pill, .mat-folder-name[aria-expanded]');
+        if (trigger) trigger.setAttribute('aria-expanded', String(next));
+      }
     }
 
     function getTaskMaterialFolderNames(t) {
@@ -6532,11 +6799,11 @@
              oncontextmenu="openDocContextMenu(event, ${f.id}, ${taskId})"
              title="点击在线预览全文 · 拖拽可跨栏/入文件夹 · 右键更多操作">
           ${fileKindTag(f.filename)}
-          <span class="mf-name">${escapeHtml(f.filename)}</span>
+          <button type="button" class="mf-name task-text-button" title="预览文件">${escapeHtml(f.filename)}</button>
           ${meta ? `<span class="mf-meta">${escapeHtml(meta)}</span>` : ''}
           <span class="mf-acts" onclick="event.stopPropagation()">
             ${STATE.is_localhost ? `<button class="mf-wps" onclick="openLocalPath('file', ${f.id})" title="本机 WPS 打开">WPS</button>` : ''}
-            <a class="mf-dl" href="/api/docs/${f.id}/download" title="下载到本地">${ico('download')}</a>
+            <a class="mf-dl" aria-label="下载：${escapeHtml(f.filename)}" href="/api/docs/${f.id}/download" title="下载到本地">${ico('download')}</a>
           </span>
         </div>
       `;
@@ -6577,12 +6844,12 @@
                  ondragover="onDropZoneOver(event, this)"
                  ondragleave="onDropZoneLeave(event, this)"
                  ondrop="handleFileColDrop(event, ${taskId}, 'draft', '${escapeJsAttr(fn)}')">
-              <div class="min-folder-pill" onclick="event.stopPropagation();toggleMatFolder(${taskId}, '${escapeJsAttr(fn)}', this.parentElement)">
+              <button type="button" class="min-folder-pill" aria-expanded="${open}" onclick="event.stopPropagation();toggleMatFolder(${taskId}, '${escapeJsAttr(fn)}', this.parentElement)">
                 <span class="mat-folder-chevron">${ico('chev-r')}</span>
                 ${ico('folder')}
                 <span class="mat-folder-name">${escapeHtml(fn)}</span>
                 <span class="mat-folder-cnt">${fDocs.length}</span>
-              </div>
+              </button>
               <div class="min-folder-body">
                 ${fDocs.length ? fDocs.map(f => buildMinimalSingleFileRow(f, taskId, 'draft')).join('') : '<div class="min-empty-inline">空文件夹（直接拖文件到此处入库）</div>'}
               </div>
@@ -6603,6 +6870,22 @@
       return html;
     }
 
+    function minimalTaskActions(t) {
+      return `
+        <div class="min-quick-ops" onclick="event.stopPropagation()">
+          <button class="btn btn-xs btn-primary" onclick="openTaskDetailDrawer(${t.id})">详情办理</button>
+          ${STATE.can_edit ? `<button class="btn btn-xs min-progress" onclick="quickAddProgressPrompt(${t.id})">+进展</button>` : ''}
+          <details class="task-more">
+            <summary class="btn btn-xs" aria-label="更多操作：${escapeHtml(t.title)}">•••</summary>
+            <div class="task-more-panel">
+              ${STATE.can_edit ? `<button class="btn btn-sm min-progress-mobile" onclick="quickAddProgressPrompt(${t.id})">记录进展</button>` : ''}
+              <button class="btn btn-sm" onclick="copyHumanTaskSummary(${t.id})">复制摘要</button>
+              <a class="btn btn-sm" href="/api/tasks/${t.id}/zip">打包下载 ZIP</a>
+            </div>
+          </details>
+        </div>`;
+    }
+
     function buildMinimalListItemHtml(t) {
       const dl = t.deadline_info || { level: 'routine', label: '常态化' };
       const badgeClass = { danger: 'badge-danger', warning: 'badge-warning', normal: 'badge-normal', routine: 'badge-routine', archived: 'badge-archived' }[dl.level] || 'badge-routine';
@@ -6619,21 +6902,16 @@
             <span class="min-list-chevron">${ico('chev-r')}</span>
             <span class="badge ${badgeClass}">${escapeHtml(dl.label)}</span>
             ${t.is_pinned ? `<span class="badge badge-warning">置顶</span>` : ''}
-            <span class="min-list-title" title="${escapeHtml(t.title)}">${escapeHtml(t.title)}</span>
+            <button type="button" class="min-list-title min-toggle task-text-button" aria-expanded="${!folded}" aria-controls="minFiles_${t.id}" title="${escapeHtml(t.title)}">${escapeHtml(t.title)}</button>
             <span class="min-list-sub">
               <span>${escapeHtml((t.category || '').replace(/^\d+_/, ''))}</span>
               ${t.issuing_org ? `<span>· ${escapeHtml(t.issuing_org)}</span>` : ''}
               <span>· ${escapeHtml(recDt)}</span>
             </span>
             <span class="min-fold-sum">来文 ${inc.length} · 材料 ${draft.length}</span>
-            <span class="min-quick-ops" onclick="event.stopPropagation()">
-              <button class="btn btn-xs btn-primary" onclick="openTaskDetailDrawer(${t.id})" title="右侧滑出完整办理抽屉（不丢当前列表位置）">详情办理</button>
-              <button class="btn btn-xs" onclick="copyHumanTaskSummary(${t.id})" title="一键复制精简待办摘要（可直接发微信/汇报）">摘要</button>
-              ${STATE.can_edit ? `<button class="btn btn-xs" onclick="quickAddProgressPrompt(${t.id})" title="不切视图，直接记一条最新进展">+进展</button>` : ''}
-              <a class="btn btn-xs" href="/api/tasks/${t.id}/zip" title="一键打包下载本事项全部文件">ZIP</a>
-            </span>
+            ${minimalTaskActions(t)}
           </div>
-          <div class="min-list-body">
+          <div class="min-list-body" id="minFiles_${t.id}">
             <div class="min-file-block" data-drop-label="松手存入【来文原件】"
                  ondragover="onDropZoneOver(event, this)"
                  ondragleave="onDropZoneLeave(event, this)"
@@ -6679,17 +6957,12 @@
             ${taskSelectionInput(t)}
             <span class="badge ${badgeClass}" style="margin-top:2px;">${escapeHtml(dl.label)}</span>
             ${t.is_pinned ? `<span class="badge badge-warning" style="margin-top:2px;">置顶</span>` : ''}
-            <div class="min-card-title">${escapeHtml(t.title)}</div>
+            <button type="button" class="min-card-title min-toggle task-text-button" aria-expanded="${!folded}" aria-controls="minFiles_${t.id}">${escapeHtml(t.title)}</button>
             <span class="min-fold-sum" style="${folded ? '' : 'display:none;'}">来文 ${inc.length} · 材料 ${draft.length}</span>
-            <span class="min-quick-ops" onclick="event.stopPropagation()">
-              <button class="btn btn-xs btn-primary" onclick="openTaskDetailDrawer(${t.id})" title="右侧滑出完整办理抽屉（不丢当前列表位置）">详情办理</button>
-              <button class="btn btn-xs" onclick="copyHumanTaskSummary(${t.id})" title="一键复制精简待办摘要">摘要</button>
-              ${STATE.can_edit ? `<button class="btn btn-xs" onclick="quickAddProgressPrompt(${t.id})" title="快记一条进展">+进展</button>` : ''}
-              <a class="btn btn-xs" href="/api/tasks/${t.id}/zip" title="一键打包下载">ZIP</a>
-            </span>
+            ${minimalTaskActions(t)}
           </div>
           ${metaHtml}
-          <div class="min-card-body">
+          <div class="min-card-body" id="minFiles_${t.id}">
             <div class="min-file-block" data-drop-label="松手存入【来文原件】"
                  ondragover="onDropZoneOver(event, this)"
                  ondragleave="onDropZoneLeave(event, this)"
@@ -6771,20 +7044,21 @@
     let _taskRenderSeq = 0;
     let _visibleTaskIds = [];
 
+    function matchQuickFilter(t, kw, ext) {
+      if (!kw && !ext) return true;
+      const files = [...(t.incoming_files || []), ...(t.drafted_files || [])];
+      if (ext && !files.some(f => matchExtFilter(f.filename, ext))) return false;
+      if (!kw) return true;
+      const names = files.map(f => `${f.filename} ${f.sub_folder || ''}`).join(' ');
+      return `${t.title} ${t.category || ''} ${t.issuing_org || ''} ${t.doc_number || ''} ${names}`.toLowerCase().includes(kw);
+    }
+
     function filteredTaskList() {
       let list = (STATE.tasks || []).filter(doesTaskMatchCurrentFilter);
       const minimal = STATE.browseMode === 'minimal';
       const kw = minimal ? (STATE.minQuickKw || '').trim().toLowerCase() : '';
       const ext = minimal ? STATE.minExtFilter : '';
-      if (kw || ext) {
-        list = list.filter(t => {
-          const files = [...(t.incoming_files || []), ...(t.drafted_files || [])];
-          if (ext && !files.some(f => matchExtFilter(f.filename, ext))) return false;
-          if (!kw) return true;
-          const names = files.map(f => `${f.filename} ${f.sub_folder || ''}`).join(' ');
-          return `${t.title} ${t.category || ''} ${t.issuing_org || ''} ${t.doc_number || ''} ${names}`.toLowerCase().includes(kw);
-        });
-      }
+      if (kw || ext) list = list.filter(t => matchQuickFilter(t, kw, ext));
       list = sortTaskList(list);
       if (!minimal) return list;
       // 先做全局分组再切页；否则“本月”会被分散到历史组后面，定位也会偏移。
@@ -6835,6 +7109,7 @@
     async function renderTasks(options = {}) {
       const seq = ++_taskRenderSeq;
       applyBrowseModeChrome();
+      updateTaskFocus();
       applyTaskToolbarState();
       const list = filteredTaskList();
       const container = document.getElementById('tasksContainer');
@@ -6892,7 +7167,7 @@
              draggable="${STATE.can_edit ? 'true' : 'false'}"
              ondragstart="onTaskFileDragStart(event, ${f.id}, ${taskId}, '${role}')"
              oncontextmenu="openDocContextMenu(event, ${f.id}, ${taskId})">
-          <span class="file-name-link" onclick="openDocPreview(${f.id})" title="点击预览 · 拖拽可移动/切换栏位 · 右键更多操作">${escapeHtml(f.filename)}</span>
+          <button type="button" class="file-name-link task-text-button" onclick="openDocPreview(${f.id})" title="点击预览 · 拖拽可移动/切换栏位 · 右键更多操作">${escapeHtml(f.filename)}</button>
           <div class="file-acts">
             ${role === 'draft' && STATE.can_edit ? `<button class="btn btn-xs" onclick="quickFormatDocToGw(${f.id})" title="按 GB/T 9704 国标公文排版导出 .docx">国标</button>` : ''}
             ${STATE.is_localhost ? `<button class="btn btn-xs" onclick="openLocalPath('file', ${f.id})" title="在本机 WPS 中直接打开">WPS</button>` : ''}
@@ -6950,11 +7225,11 @@
                  onclick="toggleMatFolder(${t.id}, '${escapeJsAttr(fn)}', this.parentElement)">
               <span class="mat-folder-chevron">${ico('chev-r')}</span>
               ${ico('folder')}
-              <span class="mat-folder-name" title="${escapeHtml(fn)}">${escapeHtml(fn)}</span>
+              <button type="button" class="mat-folder-name task-text-button" aria-expanded="${open}" title="${escapeHtml(fn)}">${escapeHtml(fn)}</button>
               <span class="mat-folder-cnt">${fDocs.length}</span>
               ${STATE.can_edit ? `
                 <span class="mat-folder-ops" onclick="event.stopPropagation()">
-                  <label class="btn btn-xs" style="padding:1px 4px;cursor:pointer;" title="上传文件到此文件夹">
+                  <label class="btn btn-xs task-key-action" role="button" tabindex="0" aria-label="上传文件到此文件夹" style="padding:1px 4px;cursor:pointer;" title="上传文件到此文件夹">
                     ${ico('plus')}
                     <input type="file" multiple style="display:none;" onchange="uploadTaskFiles(${t.id}, 'draft', this.files, '${escapeJsAttr(fn)}'); this.value='';" />
                   </label>
@@ -7021,7 +7296,7 @@
       const chkHtml = visibleChecks.map(c => `
         <li class="chk-item ${c.done ? 'done' : ''}">
           <div class="chk-item-left">
-            <input type="checkbox" ${c.done ? 'checked' : ''} ${STATE.can_edit ? '' : 'disabled'}
+            <input type="checkbox" aria-label="完成：${escapeHtml(c.text)}" ${c.done ? 'checked' : ''} ${STATE.can_edit ? '' : 'disabled'}
               onchange="toggleCheckItem(${t.id}, '${escapeJsAttr(c.id)}')" />
             <span class="chk-text" ${STATE.can_edit ? `ondblclick="startInlineEditCheckItem(this, ${t.id}, '${escapeJsAttr(c.id)}')" title="双击直接修改文字"` : ''}>${escapeHtml(c.text)}</span>
           </div>
@@ -7061,12 +7336,12 @@
             <div class="task-title-wrap">
               <div class="task-title-line">
                 ${taskSelectionInput(t)}
-                <span class="badge ${badgeClass} ${STATE.can_edit ? 'badge-clickable' : ''}" ${STATE.can_edit ? `onclick="openInlineDeadlinePicker(this, ${t.id}, '${escapeJsAttr(t.deadline || '')}')" title="点击快速修改截止日期"` : ''}>${escapeHtml(dl.label)}</span>
+                <span class="badge ${badgeClass} ${STATE.can_edit ? 'badge-clickable task-key-action' : ''}" ${STATE.can_edit ? `role="button" tabindex="0" onclick="openInlineDeadlinePicker(this, ${t.id}, '${escapeJsAttr(t.deadline || '')}')" title="点击快速修改截止日期"` : ''}>${escapeHtml(dl.label)}</span>
                 ${t.priority === '紧急'
-                  ? `<span class="badge badge-danger ${STATE.can_edit ? 'badge-clickable' : ''}" ${STATE.can_edit ? `onclick="cycleTaskPriority(${t.id}, '紧急')" title="点击切换紧急程度"` : ''}>${ico('flame')} 紧急</span>`
+                  ? `<span class="badge badge-danger ${STATE.can_edit ? 'badge-clickable task-key-action' : ''}" ${STATE.can_edit ? `role="button" tabindex="0" onclick="cycleTaskPriority(${t.id}, '紧急')" title="点击切换紧急程度"` : ''}>${ico('flame')} 紧急</span>`
                   : (t.priority === '重要'
-                    ? `<span class="badge badge-warning ${STATE.can_edit ? 'badge-clickable' : ''}" ${STATE.can_edit ? `onclick="cycleTaskPriority(${t.id}, '重要')" title="点击切换紧急程度"` : ''}>重要</span>`
-                    : (STATE.can_edit ? `<span class="badge badge-priority-normal badge-clickable" onclick="cycleTaskPriority(${t.id}, '普通')" title="点击切换紧急程度">普通</span>` : ''))}
+                    ? `<span class="badge badge-warning ${STATE.can_edit ? 'badge-clickable task-key-action' : ''}" ${STATE.can_edit ? `role="button" tabindex="0" onclick="cycleTaskPriority(${t.id}, '重要')" title="点击切换紧急程度"` : ''}>重要</span>`
+                    : (STATE.can_edit ? `<span class="badge badge-priority-normal badge-clickable task-key-action" role="button" tabindex="0" onclick="cycleTaskPriority(${t.id}, '普通')" title="点击切换紧急程度">普通</span>` : ''))}
                 <span class="task-title" ${STATE.can_edit ? `ondblclick="event.stopPropagation();startInlineEditTaskField(this, ${t.id}, 'title')" title="双击就地修改标题 · 点右侧编辑按钮打开完整表单"` : ''}>${escapeHtml(t.title)}</span>
               </div>
               <div class="task-submeta">
@@ -7156,7 +7431,7 @@
                   <div class="sub-box-title">
                     <span>来文/通知原件</span>
                     ${STATE.can_edit ? `
-                      <label style="color:var(--primary);cursor:pointer;font-size:11px;">
+                      <label class="task-key-action" role="button" tabindex="0" style="color:var(--primary);cursor:pointer;font-size:11px;">
                         +传原件
                         <input type="file" multiple style="display:none;" onchange="uploadTaskFiles(${t.id}, 'incoming', this.files); this.value='';" />
                       </label>
@@ -7172,9 +7447,9 @@
                     <span>我写的材料</span>
                     ${STATE.can_edit ? `
                       <div style="display:flex;gap:6px;align-items:center;">
-                        <span style="color:var(--text-secondary);cursor:pointer;font-size:11px;" onclick="createTaskFolderPrompt(${t.id})" title="新建单层材料子文件夹">+文件夹</span>
-                        <span style="color:var(--success);cursor:pointer;font-size:11px;" onclick="openOnlineEditorForTask(${t.id}, true)">+写稿</span>
-                        <label style="color:var(--primary);cursor:pointer;font-size:11px;">
+                        <button type="button" class="task-text-button" style="color:var(--text-secondary);font-size:11px;" onclick="createTaskFolderPrompt(${t.id})" title="新建单层材料子文件夹">+文件夹</button>
+                        <button type="button" class="task-text-button" style="color:var(--success);font-size:11px;" onclick="openOnlineEditorForTask(${t.id}, true)">+写稿</button>
+                        <label class="task-key-action" role="button" tabindex="0" style="color:var(--primary);cursor:pointer;font-size:11px;">
                           +上传
                           <input type="file" multiple style="display:none;" onchange="uploadTaskFiles(${t.id}, 'draft', this.files); this.value='';" />
                         </label>
@@ -7188,7 +7463,7 @@
                 <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(t.folder_abs_path)}">
                   ${escapeHtml(t.folder_rel_path)}
                 </span>
-                <span style="color:var(--primary);cursor:pointer;flex-shrink:0;" onclick="copyTaskFolderPath(${t.id})">[复制路径]</span>
+                <button type="button" class="task-text-button copy-task-path" onclick="copyTaskFolderPath(${t.id})">复制路径</button>
               </div>
             </div>
           </div>
@@ -8474,6 +8749,7 @@
       if (sibBar && isNonDoc) sibBar.classList.remove('is-visible');
       if (backBtn) backBtn.style.display = (m === 'doc' && STATE.returnToTaskDrawerId) ? 'inline-flex' : 'none';
       STATE.drawerMode = m;
+      document.getElementById('previewDrawer').dataset.mode = m;
       if (STATE.drawerIsArchive && !isArch) document.querySelector('.arch-tile.is-active')?.classList.remove('is-active');
       STATE.drawerIsArchive = isArch;
       if (!isArch) STATE.archDetailId = null;
@@ -8543,7 +8819,7 @@
       const chkHtml = orderedChecks.map(c => `
         <li class="chk-item ${c.done ? 'done' : ''}">
           <div class="chk-item-left">
-            <input type="checkbox" ${c.done ? 'checked' : ''} ${STATE.can_edit ? '' : 'disabled'}
+            <input type="checkbox" aria-label="完成：${escapeHtml(c.text)}" ${c.done ? 'checked' : ''} ${STATE.can_edit ? '' : 'disabled'}
               onchange="toggleCheckItem(${t.id}, '${escapeJsAttr(c.id)}')" />
             <span class="chk-text" ${STATE.can_edit ? `ondblclick="startInlineEditCheckItem(this, ${t.id}, '${escapeJsAttr(c.id)}')" title="双击直接修改文字"` : ''}>${escapeHtml(c.text)}</span>
           </div>
@@ -8580,22 +8856,29 @@
       stashTaskNotes();
       body.innerHTML = `
         <div class="td-meta-strip">
-          <span class="badge ${badgeClass} ${STATE.can_edit ? 'badge-clickable' : ''}" ${STATE.can_edit ? `onclick="openInlineDeadlinePicker(this, ${t.id}, '${escapeJsAttr(t.deadline || '')}')" title="点击快速修改截止日期"` : ''}>${escapeHtml(dl.label)}</span>
+          <span class="badge ${badgeClass} ${STATE.can_edit ? 'badge-clickable task-key-action' : ''}" ${STATE.can_edit ? `role="button" tabindex="0" onclick="openInlineDeadlinePicker(this, ${t.id}, '${escapeJsAttr(t.deadline || '')}')" title="点击快速修改截止日期"` : ''}>${escapeHtml(dl.label)}</span>
           ${STATE.can_edit ? `
-            <span class="badge ${t.priority === '紧急' ? 'badge-danger' : (t.priority === '重要' ? 'badge-warning' : 'badge-priority-normal')} badge-clickable" onclick="cycleTaskPriority(${t.id}, '${escapeJsAttr(t.priority || '普通')}')" title="点击切换优先级">${escapeHtml(t.priority || '普通')}</span>
-            <select class="form-control" style="padding:2px 8px;font-size:12px;width:auto;font-weight:600;" onchange="quickChangeStatus(${t.id}, this.value)">
+            <span class="badge ${t.priority === '紧急' ? 'badge-danger' : (t.priority === '重要' ? 'badge-warning' : 'badge-priority-normal')} badge-clickable task-key-action" role="button" tabindex="0" onclick="cycleTaskPriority(${t.id}, '${escapeJsAttr(t.priority || '普通')}')" title="点击切换优先级">${escapeHtml(t.priority || '普通')}</span>
+            <select class="form-control" aria-label="办理状态" style="padding:2px 8px;font-size:12px;width:auto;font-weight:600;" onchange="quickChangeStatus(${t.id}, this.value)">
               <option value="pending" ${t.status === 'pending' ? 'selected' : ''}>待办</option>
               <option value="in_progress" ${t.status === 'in_progress' ? 'selected' : ''}>进行中</option>
               <option value="archived" ${t.status === 'archived' ? 'selected' : ''}>办结归档</option>
             </select>
-            <button class="btn btn-xs btn-success" onclick="openOnlineEditorForTask(${t.id}, true)">双栏对照写材料</button>
-            <button class="btn btn-xs" onclick="toggleTaskPin(${t.id}, ${!t.is_pinned})">${t.is_pinned ? '已置顶' : '置顶'}</button>
-            <button class="btn btn-xs" onclick="openScheduleModalForTask(${t.id})">+日程</button>
-            <button class="btn btn-xs" onclick="openEditTaskModal(${t.id})">编辑表单</button>
-          ` : ''}
-          ${STATE.is_localhost ? `<button class="btn btn-xs" onclick="openTaskLocalFolder(${t.id})">打开目录</button>` : ''}
-          <a class="btn btn-xs" href="/api/tasks/${t.id}/zip">打包下载</a>
-          <button class="btn btn-xs" onclick="copyAgentDraftingPrompt(${t.id})">复制 Agent 上下文</button>
+            <button class="btn btn-primary btn-sm" onclick="openOnlineEditorForTask(${t.id}, true)">双栏对照写材料</button>
+            <button class="btn btn-sm" onclick="openEditTaskModal(${t.id})">编辑表单</button>
+          ` : `<span class="badge badge-routine">${t.status === 'archived' ? '已办结' : t.status === 'in_progress' ? '进行中' : '待办'}</span>`}
+          <details class="task-more">
+            <summary class="btn btn-sm">更多操作</summary>
+            <div class="task-more-panel">
+              ${STATE.can_edit ? `
+                <button class="btn btn-sm" onclick="toggleTaskPin(${t.id}, ${!t.is_pinned})">${t.is_pinned ? '取消置顶' : '置顶'}</button>
+                <button class="btn btn-sm" onclick="openScheduleModalForTask(${t.id})">添加日程</button>
+              ` : ''}
+              ${STATE.is_localhost ? `<button class="btn btn-sm" onclick="openTaskLocalFolder(${t.id})">打开目录</button>` : ''}
+              <a class="btn btn-sm" href="/api/tasks/${t.id}/zip">打包下载</a>
+              <button class="btn btn-sm" onclick="copyAgentDraftingPrompt(${t.id})">复制 Agent 上下文</button>
+            </div>
+          </details>
         </div>
 
         <div class="td-section">
@@ -8603,7 +8886,7 @@
             <span>核心要求与摘要</span>
             ${(t.has_notice || t.raw_notice_text) ? `<button class="btn btn-xs" onclick="previewTaskRawNotice(${t.id})">查看通知原文</button>` : ''}
           </div>
-          <div style="font-size:13.5px;line-height:1.65;color:var(--text);" ${STATE.can_edit ? `ondblclick="startInlineEditTaskField(this, ${t.id}, 'summary')" title="双击就地修改核心要求"` : ''}>${escapeHtml(t.summary || '暂无摘要（双击补充）')}</div>
+          <div class="td-summary" ${STATE.can_edit ? `ondblclick="startInlineEditTaskField(this, ${t.id}, 'summary')" title="双击就地修改核心要求"` : ''}>${escapeHtml(t.summary || '暂无摘要（双击补充）')}</div>
           ${buildTaskLinkedSchedulesHtml(t.id)}
         </div>
 
@@ -8619,7 +8902,7 @@
                  ondrop="handleFileColDrop(event, ${t.id}, 'incoming', '')">
               <div class="sub-box-title">
                 <span>来文/通知原件 (${(t.incoming_files || []).length})</span>
-                ${STATE.can_edit ? `<label style="color:var(--primary);cursor:pointer;font-size:11px;">+传原件<input type="file" multiple style="display:none;" onchange="uploadTaskFiles(${t.id}, 'incoming', this.files); this.value='';" /></label>` : ''}
+                ${STATE.can_edit ? `<label class="task-key-action" role="button" tabindex="0" style="color:var(--primary);cursor:pointer;font-size:11px;">+传原件<input type="file" multiple style="display:none;" onchange="uploadTaskFiles(${t.id}, 'incoming', this.files); this.value='';" /></label>` : ''}
               </div>
               ${incFilesHtml}
             </div>
@@ -8631,9 +8914,9 @@
                 <span>我写的材料 (${(t.drafted_files || []).length})</span>
                 ${STATE.can_edit ? `
                   <div style="display:flex;gap:6px;align-items:center;">
-                    <span style="color:var(--text-secondary);cursor:pointer;font-size:11px;" onclick="createTaskFolderPrompt(${t.id})">+文件夹</span>
-                    <span style="color:var(--success);cursor:pointer;font-size:11px;" onclick="openOnlineEditorForTask(${t.id}, true)">+写稿</span>
-                    <label style="color:var(--primary);cursor:pointer;font-size:11px;">+上传<input type="file" multiple style="display:none;" onchange="uploadTaskFiles(${t.id}, 'draft', this.files); this.value='';" /></label>
+                    <button type="button" class="task-text-button" style="color:var(--text-secondary);font-size:11px;" onclick="createTaskFolderPrompt(${t.id})">+文件夹</button>
+                    <button type="button" class="task-text-button" style="color:var(--success);font-size:11px;" onclick="openOnlineEditorForTask(${t.id}, true)">+写稿</button>
+                    <label class="task-key-action" role="button" tabindex="0" style="color:var(--primary);cursor:pointer;font-size:11px;">+上传<input type="file" multiple style="display:none;" onchange="uploadTaskFiles(${t.id}, 'draft', this.files); this.value='';" /></label>
                   </div>
                 ` : ''}
               </div>
@@ -11150,6 +11433,13 @@
     }
 
     function adjustDrawerFont(delta) {
+      if (STATE.drawerMode === 'task') {
+        const body = document.getElementById('taskDetailBody');
+        const size = Math.max(12, Math.min(24, Number(body.dataset.textSize || 14) + delta));
+        body.dataset.textSize = size;
+        body.style.setProperty('--task-text-size', size + 'px');
+        return;
+      }
       STATE.drawerFontSize = Math.max(12, Math.min(22, (STATE.drawerFontSize || 15) + delta));
       document.getElementById('drawerRenderedBox').style.fontSize = `${STATE.drawerFontSize}px`;
     }
@@ -11826,10 +12116,123 @@
         </tr>`).join('');
     }
 
-    function toggleSidebar() {
-      const collapsed = document.body.classList.toggle('sidebar-collapsed');
-      localStorage.setItem('wb_sidebar_collapsed', collapsed ? '1' : '0');
+    const narrowNav = window.matchMedia('(max-width: 900px)');
+    let navOrigin = null;
+
+    function syncNavState() {
+      const open = narrowNav.matches
+        ? document.body.classList.contains('nav-open')
+        : !document.body.classList.contains('sidebar-collapsed');
+      for (const id of ['sidebarToggle', 'navCaption']) {
+        document.getElementById(id).setAttribute('aria-expanded', String(open));
+      }
     }
+
+    function closeNarrowNav() {
+      if (!document.body.classList.contains('nav-open')) return;
+      document.body.classList.remove('nav-open');
+      syncNavState();
+      const target = navOrigin;
+      navOrigin = null;
+      if (target && target.getClientRects().length) target.focus({preventScroll:true});
+    }
+
+    function toggleSidebar() {
+      if (narrowNav.matches) {
+        if (document.body.classList.contains('nav-open')) return closeNarrowNav();
+        if (document.body.classList.contains('search-open')) closeSearchPaletteOnly();
+        navOrigin = document.activeElement;
+        document.body.classList.add('nav-open');
+        syncNavState();
+        document.querySelector('#mainNavigation .active').focus();
+        return;
+      }
+      const collapsed = document.body.classList.toggle('sidebar-collapsed');
+      syncNavState();
+      try { localStorage.setItem('wb_sidebar_collapsed', collapsed ? '1' : '0'); } catch (_) {}
+    }
+
+    function toggleTopTools(force) {
+      const btn = document.getElementById('topToolsToggle');
+      const open = typeof force === 'boolean' ? force : btn.getAttribute('aria-expanded') !== 'true';
+      document.querySelector('.topbar').classList.toggle('tools-open', open);
+      btn.setAttribute('aria-expanded', String(open));
+      btn.textContent = open ? '收起工具' : '更多工具';
+      if (document.body.classList.contains('search-open')) openSearchPalette();
+    }
+
+    function toggleWorkbenchTools(force) {
+      const btn = document.getElementById('wbToolsToggle');
+      const open = typeof force === 'boolean' ? force : btn.getAttribute('aria-expanded') !== 'true';
+      document.getElementById('tabWorkbench').classList.toggle('filters-open', open);
+      btn.setAttribute('aria-expanded', String(open));
+      btn.textContent = open ? '收起筛选' : '筛选与视图';
+    }
+
+    function syncViewportNav() {
+      closeNarrowNav();
+      syncNavState();
+      toggleTopTools(false);
+    }
+    if (narrowNav.addEventListener) narrowNav.addEventListener('change', syncViewportNav);
+    else narrowNav.addListener(syncViewportNav);
+
+    function closeTaskMenu(menu, focus) {
+      menu.open = false;
+      if (focus) menu.querySelector('summary').focus({preventScroll:true});
+    }
+
+    document.addEventListener('click', ev => {
+      document.querySelectorAll('.task-more[open]').forEach(menu => {
+        if (!menu.contains(ev.target)) closeTaskMenu(menu, false);
+        else if (ev.target.closest('.task-more-panel a, .task-more-panel button')) closeTaskMenu(menu, true);
+      });
+    }, true);
+    document.addEventListener('focusin', ev => {
+      document.querySelectorAll('.task-more[open]').forEach(menu => {
+        if (!menu.contains(ev.target)) closeTaskMenu(menu, false);
+      });
+    });
+    document.addEventListener('toggle', ev => {
+      const menu = ev.target;
+      if (!menu.open || !menu.classList.contains('task-more')) return;
+      const box = menu.querySelector('.task-more-panel');
+      menu.classList.remove('opens-up');
+      const bounds = box.getBoundingClientRect();
+      if (bounds.bottom > innerHeight - 6 && menu.getBoundingClientRect().top > bounds.height + 8) {
+        menu.classList.add('opens-up');
+      }
+    }, true);
+
+    document.addEventListener('keydown', ev => {
+      if (ev.defaultPrevented || ev.isComposing || ev.keyCode === 229) return;
+      if ((ev.key === 'Enter' || ev.key === ' ') && ev.target.matches('.task-key-action')) {
+        ev.preventDefault();
+        ev.target.click();
+        return;
+      }
+      if (document.body.classList.contains('nav-open') && !activeLayer()) {
+        if (ev.key === 'Escape') { ev.preventDefault(); closeNarrowNav(); return; }
+        if (ev.key === 'Tab') { trapLayerTab(ev, document.getElementById('mainSidebar')); return; }
+        if (ev.altKey && /^[1-8]$/.test(ev.key)) return;
+        if (ev.key === 'Enter' || ev.key === ' ') return;
+        ev.stopPropagation();
+        return;
+      }
+      if (ev.key !== 'Escape') return;
+      const menu = ev.target.closest('.task-more[open]');
+      if (menu) { ev.preventDefault(); closeTaskMenu(menu, true); return; }
+      if (activeLayer() || document.body.classList.contains('search-open')) return;
+      if (ev.target.closest('.topbar.tools-open')) {
+        ev.preventDefault();
+        toggleTopTools(false);
+        document.getElementById('topToolsToggle').focus();
+      } else if (ev.target.closest('#tabWorkbench.filters-open')) {
+        ev.preventDefault();
+        toggleWorkbenchTools(false);
+        document.getElementById('wbToolsToggle').focus();
+      }
+    });
 
     function toggleOmniboxPanel(forceOpen) {
       const box = document.getElementById('omniboxPanel');
@@ -12518,6 +12921,7 @@
       if (localStorage.getItem('wb_sidebar_collapsed') === '1') {
         document.body.classList.add('sidebar-collapsed');
       }
+      syncNavState();
       const isDark = localStorage.getItem('wb_theme') === 'dark';
       if (isDark) document.body.classList.add('dark-mode');
       updateThemeBtnUI(isDark);
