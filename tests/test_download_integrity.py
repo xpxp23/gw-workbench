@@ -177,3 +177,18 @@ class DownloadIntegrity(unittest.TestCase):
         _, changed_headers, changed = self.get(path, {"If-None-Match":headers["ETag"]})
         self.assertNotEqual(changed_headers["ETag"], headers["ETag"])
         self.assertIn("更正合成日程", changed.decode())
+
+    def test_schedule_digest_conditional_headers_are_scoped_to_viewer_role(self):
+        from schedule_store import create_schedule
+        with server.db_conn() as db:
+            for title, private in (("普通协作例会", False), ("合成私人事项", True)):
+                create_schedule(db, {"title":title, "start_date":date.today().isoformat(), "is_private":private})
+            db.commit()
+        route = "/api/schedules/digest?format=text&range=today"
+        _, editor_headers, editor_body = self.get(route)
+        self.assertIn("合成私人事项", editor_body.decode())
+        with patch.object(server.WorkbenchHTTPRequestHandler, "_check_auth", lambda self: (True, False)):
+            _, viewer_headers, viewer_body = self.get(route, {"If-None-Match":editor_headers["ETag"]})
+        self.assertNotEqual(editor_headers["ETag"], viewer_headers["ETag"])
+        self.assertIn("普通协作例会", viewer_body.decode())
+        self.assertNotIn("合成私人事项", viewer_body.decode())
