@@ -1,4 +1,5 @@
 import json
+import os
 import threading
 import unittest
 from pathlib import Path
@@ -68,6 +69,20 @@ class ProgressIntegrityTests(unittest.TestCase):
                         request(uri, {"append_progress":"撤销前新增"}, "PUT")
                         restored = request(uri, {"restore_progress":{"entries":[newer]}}, "PUT")["task"]
                         self.assertEqual({x["text"] for x in restored["progress_logs"]}, {"第二人追加","起稿已修改","撤销前新增"})
+                        progress_note = "带缩进的合成第一行\n\n- 保留第二行"
+                        appended = request(uri, {"append_progress":progress_note}, "PUT")["task"]
+                        note_id = appended["progress_logs"][0]["id"]
+                        with server.db_conn() as conn:
+                            folder = conn.execute("SELECT folder_rel_path FROM tasks WHERE id=?", (tid,)).fetchone()[0]
+                        path = root / "workspace" / folder / "00_事项要求与进展.md"
+                        stamp = path.stat().st_mtime
+                        path.write_text(path.read_text(encoding="utf-8").replace("（暂无摘要）","线下新增摘要"), encoding="utf-8")
+                        os.utime(path, (stamp + 2, stamp + 2))
+                        request("/api/sync", {})
+                        from_disk = request(uri)["task"]
+                        self.assertEqual(from_disk["summary"], "线下新增摘要")
+                        saved = next(x for x in from_disk["progress_logs"] if x["id"] == note_id)
+                        self.assertEqual(saved["text"], progress_note)
                     finally:
                         http.shutdown()
                         thread.join()
