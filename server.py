@@ -1442,7 +1442,12 @@ def _parse_and_reverse_sync_readme(conn: sqlite3.Connection, task_id: int, readm
         m_dl = re.search(r"\*\*截止日期\*\*[：:]\s*([^\n]+)", raw)
         if m_dl:
             val = m_dl.group(1).strip()
-            new_dl = "" if ("常态" in val or val == "无") else val[:10]
+            if val in ("", "无", "常态", "常态化", "常态化/无明确截止期"):
+                new_dl = ""
+            elif val != new_dl:
+                if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", val):
+                    raise ValueError("本地说明的截止日期必须使用 YYYY-MM-DD，未修改现有事项。")
+                new_dl = date.fromisoformat(val).isoformat()
 
         new_summary = row["summary"]
         m_sum = re.search(r"^## 一、核心工作要求摘要\s*\n+([\s\S]*?)(?=\n+^## 二、|\Z)", raw, flags=re.MULTILINE)

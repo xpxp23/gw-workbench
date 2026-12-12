@@ -83,6 +83,16 @@ class ProgressIntegrityTests(unittest.TestCase):
                         self.assertEqual(from_disk["summary"], "线下新增摘要")
                         saved = next(x for x in from_disk["progress_logs"] if x["id"] == note_id)
                         self.assertEqual(saved["text"], progress_note)
+                        stamp = path.stat().st_mtime
+                        prior = path.read_text(encoding="utf-8")
+                        path.write_text(prior.replace("常态化/无明确截止期","2027-02-29"), encoding="utf-8")
+                        os.utime(path,(stamp+3,stamp+3))
+                        request("/api/sync", {})
+                        self.assertEqual(request(uri)["task"]["deadline"], "")
+                        path.write_text(prior.replace("常态化/无明确截止期","2028-02-29"), encoding="utf-8")
+                        os.utime(path,(stamp+4,stamp+4))
+                        request("/api/sync", {})
+                        self.assertEqual(request(uri)["task"]["deadline"], "2028-02-29")
                     finally:
                         http.shutdown()
                         thread.join()
