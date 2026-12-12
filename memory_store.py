@@ -685,9 +685,10 @@ def search_memories(
     }
 
 
-def get_redhead_profiles(conn: sqlite3.Connection) -> List[Dict[str, Any]]:
+def get_redhead_profiles(conn: sqlite3.Connection, *, ensure_tables: bool = True) -> List[Dict[str, Any]]:
     """返回所有启用的红头配置，供 gw_formatter.py 与前端导出弹窗直接联动。"""
-    init_memory_tables(conn)
+    if ensure_tables:
+        init_memory_tables(conn)
     rows = conn.execute(
         """
         SELECT * FROM agent_memories

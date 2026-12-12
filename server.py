@@ -76,6 +76,7 @@ from memory_store import (
     delete_memory,
     get_active_memory_prompt,
     get_redhead_profiles,
+    get_memory_revision,
     init_memory_tables,
     list_memories,
     search_memories,
@@ -155,7 +156,7 @@ DEFAULT_CONFIG = {
     "ai_api_key": "",
     "ai_model": "deepseek-chat",
     "xkl_gw_cli": "",
-    "fts_version": 3,
+    "fts_version": 4,  # 兼容旧配置读取；真实索引版本以 workbench_state 为准
     "lan_notice": "📌 欢迎访问科室公文与材料智能工作台！现已支持【📦 资料存档】与【📌 重要事项记录】直读速查。",
     # IP 白名单：一行一条，支持 `172.19.51.*` 通配、`172.19.51.0/24` CIDR、`172.19.51.69` 单 IP。
     # 留空 = 不限制（仅靠密码保护）。127.0.0.1 与 ::1 永远放行，不受此限制。
@@ -735,27 +736,113 @@ def _build_fts_match_expr(keywords: List[str], join_op: str = "AND") -> str:
     return f" {join_op} ".join(uniq)
 
 
-def _sync_fts_doc(conn: sqlite3.Connection, doc_id: int) -> None:
-    """同步单条文档记录到 SQLite FTS5 全文检索虚拟表"""
-    try:
-        conn.execute("DELETE FROM documents_fts WHERE doc_id = ?", (doc_id,))
-        row = conn.execute(
-            "SELECT id, filename, category, tags_json, extracted_text FROM documents WHERE id = ?",
-            (doc_id,),
-        ).fetchone()
-        if row:
+# 版本状态保存在当前工作库，而不是共用 config.json；回滚业务事务时版本也回滚。
+_FTS_VERSION = 4
+_FTS_INSERT = (
+    "INSERT OR REPLACE INTO documents_fts "
+    "(rowid,doc_id,filename,category,tags,extracted_text) VALUES (?,?,?,?,?,?)"
+)
+
+
+def _init_workbench_state(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS workbench_state ("
+        "id INTEGER PRIMARY KEY CHECK(id=1), generation TEXT NOT NULL, "
+        "revision INTEGER NOT NULL DEFAULT 0, fts_version INTEGER NOT NULL DEFAULT 0)"
+    )
+    conn.execute(
+        "INSERT OR IGNORE INTO workbench_state(id,generation) VALUES(1,lower(hex(randomblob(12))))"
+    )
+    # 表名、操作名来自固定清单；触发器也覆盖 CLI、后台派生和落盘反向同步。
+    for table in ("tasks", "documents", "archives", "important_records", "schedules",
+                  "agent_memories", "memory_meta", "recurring_rules", "custom_categories"):
+        for action in ("INSERT", "UPDATE", "DELETE"):
             conn.execute(
-                "INSERT INTO documents_fts (doc_id, filename, category, tags, extracted_text) VALUES (?, ?, ?, ?, ?)",
-                (
-                    row["id"],
-                    _cjk_segment_for_fts(row["filename"] or ""),
-                    _cjk_segment_for_fts(row["category"] or ""),
-                    _cjk_segment_for_fts(row["tags_json"] or ""),
-                    _cjk_segment_for_fts(row["extracted_text"] or ""),
-                ),
+                f"CREATE TRIGGER IF NOT EXISTS gw_revision_{table}_{action} "
+                f"AFTER {action} ON {table} BEGIN "
+                "UPDATE workbench_state SET revision=revision+1 WHERE id=1; END"
             )
-    except Exception:
-        pass
+
+
+def _state_revision(conn: sqlite3.Connection, cfg: Dict[str, Any], can_edit: bool,
+                    categories: Optional[Tuple[List[str], List[str], List[str]]] = None) -> str:
+    row = conn.execute("SELECT generation,revision,fts_version FROM workbench_state WHERE id=1").fetchone()
+    # 文件夹的增删不一定落到业务表，配置和日期也会改变首页；仅使用公开配置字段。
+    if categories is None:
+        categories = (list_physical_categories("task"), list_physical_categories("archive"),
+                      list_physical_categories("record"))
+    view = [date.today().isoformat(), can_edit, categories, cfg.get("port"), cfg.get("lan_notice"),
+            cfg.get("prefix_archived_folder"), bool(cfg.get("ai_api_base"))]
+    if can_edit:
+        view.extend(cfg.get(k) for k in ("workspace_root", "ai_model", "ai_api_base",
+                                          "xkl_gw_cli", "ip_whitelist", "default_org_name"))
+    digest = hashlib.sha256(json.dumps(view, ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
+    return f"{row[0]}:{row[1]}:{row[2]}:{digest}"
+
+
+def _has_fts(conn: sqlite3.Connection) -> bool:
+    row = conn.execute("SELECT fts_version FROM workbench_state WHERE id=1").fetchone()
+    return bool(row and row[0] == _FTS_VERSION)
+
+
+def _fts_values(row: sqlite3.Row) -> Tuple[Any, ...]:
+    return (row["id"], row["id"], *(_cjk_segment_for_fts(row[name] or "") for name in
+            ("filename", "category", "tags_json", "extracted_text")))
+
+
+def _disable_fts(conn: sqlite3.Connection, exc: Exception) -> None:
+    # 不在索引不完整时返回“部分正确”的结果：立即降级，下一次初始化再整体重建。
+    conn.execute("UPDATE workbench_state SET fts_version=0 WHERE id=1")
+    logger.warning("FTS5 不可用，已切换到逐字检索；下次启动将重试建索引：%s", exc)
+
+
+def _init_fts(conn: sqlite3.Connection) -> None:
+    cur = conn.cursor()
+    cur.execute("SAVEPOINT gw_fts_migration")
+    try:
+        cur.execute(
+            "CREATE VIRTUAL TABLE IF NOT EXISTS documents_fts USING fts5("
+            "doc_id UNINDEXED,filename,category,tags,extracted_text,tokenize='unicode61')"
+        )
+        # 旧库 rowid 可能与 doc_id 不同。即使总行数相等也要检查一一映射。
+        if (not _has_fts(conn)
+                or cur.execute("SELECT (SELECT COUNT(*) FROM documents_fts) != "
+                               "(SELECT COUNT(*) FROM documents)").fetchone()[0]
+                or cur.execute("SELECT 1 FROM documents_fts f LEFT JOIN documents d ON d.id=f.rowid "
+                               "WHERE d.id IS NULL OR f.doc_id IS NOT d.id LIMIT 1").fetchone()):
+            cur.execute("DELETE FROM documents_fts")
+            rows = conn.execute("SELECT id,filename,category,tags_json,extracted_text FROM documents")
+            cur.executemany(_FTS_INSERT, (_fts_values(r) for r in rows))
+            cur.execute("UPDATE workbench_state SET fts_version=? WHERE id=1", (_FTS_VERSION,))
+    except sqlite3.Error as exc:
+        cur.execute("ROLLBACK TO gw_fts_migration")
+        _disable_fts(conn, exc)
+    finally:
+        cur.execute("RELEASE gw_fts_migration")
+
+
+def _delete_fts_doc(conn: sqlite3.Connection, doc_id: int) -> None:
+    if not _has_fts(conn):
+        return
+    try:
+        conn.execute("DELETE FROM documents_fts WHERE rowid=?", (doc_id,))
+    except sqlite3.Error as exc:
+        _disable_fts(conn, exc)
+
+
+def _sync_fts_doc(conn: sqlite3.Connection, doc_id: int) -> None:
+    if not _has_fts(conn):
+        return
+    row = conn.execute(
+        "SELECT id,filename,category,tags_json,extracted_text FROM documents WHERE id=?", (doc_id,)
+    ).fetchone()
+    if row is None:
+        _delete_fts_doc(conn, doc_id)
+        return
+    try:
+        conn.execute(_FTS_INSERT, _fts_values(row))
+    except sqlite3.Error as exc:
+        _disable_fts(conn, exc)
 
 
 # 只补可根据固定默认值无损还原的旧版字段；不可推断的主键、路径和正文不做重建。
@@ -798,7 +885,6 @@ def init_db() -> None:
     if sqlite3.sqlite_version_info < (3, 24, 0):
         raise RuntimeError("需要 SQLite 3.24.0 或更高版本（含 UPSERT 支持），当前为 " + sqlite3.sqlite_version)
     cfg = load_config()
-    need_save_fts_ver = False
     with DB_LOCK:
         with db_conn() as conn:
             conn.execute("PRAGMA journal_mode=WAL;")
@@ -944,37 +1030,9 @@ def init_db() -> None:
             init_memory_tables(conn)
             init_schedule_tables(conn)
 
-            try:
-                cur.execute(
-                    """
-                    CREATE VIRTUAL TABLE IF NOT EXISTS documents_fts USING fts5(
-                        doc_id UNINDEXED,
-                        filename,
-                        category,
-                        tags,
-                        extracted_text,
-                        tokenize='unicode61'
-                    );
-                    """
-                )
-                fts_cnt = cur.execute("SELECT COUNT(*) FROM documents_fts").fetchone()[0]
-                doc_rows = cur.execute("SELECT id FROM documents").fetchall()
-                fts_ver = int(cfg.get("fts_version") or 0)
-                needs_rebuild = (fts_ver < 3) or (fts_cnt != len(doc_rows))
-                if needs_rebuild:
-                    cur.execute("DELETE FROM documents_fts")
-                    for dr in doc_rows:
-                        _sync_fts_doc(conn, dr["id"])
-                    if fts_ver < 3:
-                        need_save_fts_ver = True
-            except Exception as e:
-                logger.warning("FTS5 init/rebuild failed: %s", e)
-
+            _init_workbench_state(conn)
+            _init_fts(conn)
             conn.commit()
-
-    if need_save_fts_ver:
-        cfg["fts_version"] = 3
-        save_config(cfg)
 
     try:
         with DB_LOCK, db_conn() as conn:
@@ -2177,7 +2235,7 @@ def sync_filesystem(force: bool = False) -> Dict[str, int]:
                         abs_p = ws_root / rel_p
                         if not abs_p.exists():
                             conn.execute("DELETE FROM documents WHERE id = ?", (doc_rec["id"],))
-                            conn.execute("DELETE FROM documents_fts WHERE doc_id = ?", (doc_rec["id"],))
+                            _delete_fts_doc(conn, doc_rec["id"])
                             stats["removed"] += 1
 
                 for tid, t_obj in tasks.items():
@@ -2190,7 +2248,7 @@ def sync_filesystem(force: bool = False) -> Dict[str, int]:
                     frel = a_obj.get("folder_rel_path") or ""
                     if frel and not (ws_root / frel).exists():
                         for d_r in conn.execute("SELECT id FROM documents WHERE archive_id = ?", (aid,)).fetchall():
-                            conn.execute("DELETE FROM documents_fts WHERE doc_id = ?", (d_r["id"],))
+                            _delete_fts_doc(conn, d_r["id"])
                         conn.execute("DELETE FROM documents WHERE archive_id = ?", (aid,))
                         conn.execute("DELETE FROM archives WHERE id = ?", (aid,))
                         stats["removed"] += 1
@@ -2199,7 +2257,7 @@ def sync_filesystem(force: bool = False) -> Dict[str, int]:
                     frel = r_obj.get("folder_rel_path") or ""
                     if frel and not (ws_root / frel).exists():
                         for d_r in conn.execute("SELECT id FROM documents WHERE record_id = ?", (rid,)).fetchall():
-                            conn.execute("DELETE FROM documents_fts WHERE doc_id = ?", (d_r["id"],))
+                            _delete_fts_doc(conn, d_r["id"])
                         conn.execute("DELETE FROM documents WHERE record_id = ?", (rid,))
                         conn.execute("DELETE FROM important_records WHERE id = ?", (rid,))
                         stats["removed"] += 1
@@ -2352,7 +2410,7 @@ def find_similar_library_docs_fast(
         return []
 
     fts_bonus: Dict[int, float] = {}
-    if conn is not None:
+    if conn is not None and _has_fts(conn):
         top_terms = [t for t, _ in sorted(term_weights.items(), key=lambda x: -x[1])[:8]]
         fts_parts = []
         for t in top_terms:
@@ -2680,9 +2738,10 @@ def build_highlight_snippet(text: str, keywords: List[str], max_len: int = 160) 
     if not text:
         return ""
     clean = re.sub(r"\s+", " ", text).strip()
+    folded = clean.casefold()
     first_pos = -1
     for kw in keywords:
-        pos = clean.lower().find(kw.lower())
+        pos = folded.find(kw.casefold())
         if pos != -1 and (first_pos == -1 or pos < first_pos):
             first_pos = pos
     if first_pos == -1:
@@ -2694,226 +2753,174 @@ def build_highlight_snippet(text: str, keywords: List[str], max_len: int = 160) 
     return f"{prefix}{clean[start:end]}{suffix}"
 
 
+def _id_batches(conn: sqlite3.Connection, ids: List[int]):
+    """老版 Python 无 getlimit；400 也给历史 SQLite 的 999 变量上限留余量。"""
+    size = 400
+    if hasattr(conn, "getlimit"):
+        size = max(1, min(size, conn.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER)))
+    for offset in range(0, len(ids), size):
+        yield ids[offset:offset + size]
+
+
+def _docs_for_owners(conn: sqlite3.Connection, owner: str, ids: List[int],
+                     root: Path) -> Dict[int, List[Dict[str, Any]]]:
+    if owner not in ("task_id", "archive_id", "record_id"):
+        raise ValueError("未知的附件关联类型")
+    groups: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
+    for batch in _id_batches(conn, ids):
+        marks = ",".join("?" for _ in batch)
+        for row in conn.execute(
+                f"SELECT {DOC_LIGHT_COLS} FROM documents WHERE {owner} IN ({marks}) ORDER BY id", batch):
+            groups[int(row[owner])].append(serialize_doc_light(row, ws_root=root))
+    return groups
+
+
+def _search_documents(conn: sqlite3.Connection, keywords: List[str], title_only: bool,
+                      category: str, role: str, limit: int, root: Path,
+                      compact: bool) -> List[Dict[str, Any]]:
+    where = []
+    params: Dict[str, Any] = {"lim": limit}
+    if category:
+        where.append("d.category=:cat")
+        params["cat"] = category
+    if role:
+        where.append("d.doc_role=:role")
+        params["role"] = role
+    fields = ["filename"] if title_only else ["filename", "category", "tags_json", "extracted_text"]
+    if keywords:
+        where.append("gw_contains(" + ",".join("d." + f for f in fields) + ")")
+    # 只把必然存在的中文二元词作为候选筛选，不能以英文前缀替代原文子串。
+    # 最终逐词、逐字段按字面量复核，先复核再 LIMIT，混合单字和标点也不会遗漏。
+    runs = [run for kw in keywords for run in re.findall(r"[\u4e00-\u9fa5]{2,}", kw)]
+    match_expr = _build_fts_match_expr(runs) if runs and not title_only and _has_fts(conn) else ""
+    cols = ("d.id,d.task_id,d.archive_id,d.record_id,d.filename,d.rel_path,d.category,d.doc_role,"
+            "d.sub_folder,d.file_type,d.file_size,d.mtime,d.tags_json,d.is_starred,d.is_pinned,"
+            "d.created_at,d.updated_at,")
+    cols += "d.extracted_text" if keywords and not title_only else "substr(d.extracted_text,1,240) AS content_preview"
+
+    def select(use_fts: bool):
+        clauses = list(where)
+        sql = f"SELECT {cols} FROM documents d "
+        order = "d.is_starred DESC, d.id DESC"
+        if use_fts:
+            sql += "JOIN documents_fts ON documents_fts.rowid=d.id "
+            clauses.insert(0, "documents_fts MATCH :terms")
+            params["terms"] = match_expr
+            order = "bm25(documents_fts), " + order
+        if clauses:
+            sql += "WHERE " + " AND ".join(clauses)
+        return conn.execute(sql + " ORDER BY " + order + " LIMIT :lim", params)
+
+    try:
+        rows = select(bool(match_expr))
+    except sqlite3.OperationalError:
+        if not match_expr:
+            raise
+        # 部分旧 SQLite 编译时无 FTS5；查询表达式过长时也保持相同的逐字语义。
+        rows = select(False)
+    result = []
+    for row in rows:
+        snip = ""
+        if keywords:
+            sources = [row["filename"]] if title_only else [
+                row["extracted_text"], row["filename"], row["category"], row["tags_json"]]
+            best = next((s for s in sources if s and any(k.casefold() in s.casefold() for k in keywords)), "")
+            snip = build_highlight_snippet(best, keywords)
+        if compact:
+            doc = {k: row[k] for k in ("id", "task_id", "archive_id", "record_id", "filename", "category", "doc_role")}
+            doc["snippet"] = snip
+        else:
+            doc = serialize_doc_light(row, snippet=snip, ws_root=root)
+        result.append(doc)
+    return result
+
+
 def execute_search(
     query: str,
     scope: str = "full",
     category: str = "",
     doc_role: str = "",
     limit: int = 200,
+    compact: bool = False,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
-    """
-    四维全库检索（v3.4.1 深度性能优化）：
-    1. WAL 模式下只读检索不再抢占全局写锁 DB_LOCK
-    2. 彻底取消开头全量加载 4000+ documents；仅对命中的事项/归档/记录按 IN (...) 批量补查关联附件
-    3. 标题检索与 FTS5 全文检索均直接下推至 SQLite（FTS5 按 bm25 相关度排序，消除多余全正文 LIKE）
-    """
-    q_clean = (query or "").strip()
-    keywords = [k for k in re.split(r"\s+", q_clean) if k] if q_clean else []
-    ws_root = get_workspace_root()
+    """全局检索：标题/文号严格限字段。默认仍返回 CLI 与旧客户端使用的完整关联结构。"""
+    keywords = list(dict.fromkeys((query or "").split()))
+    folded = [kw.casefold() for kw in keywords]
+    title_only = scope == "title"
+    root = get_workspace_root()
     eff_limit = max(1, min(int(limit or 200), 1000))
 
+    def contains(*fields: Any) -> bool:
+        texts = [(s or "").casefold() for s in fields]
+        return all(any(word in text for text in texts) for word in folded)
+
     with db_conn() as conn:
-        matched_docs: List[Dict[str, Any]] = []
-        if not keywords:
-            sql = f"SELECT {DOC_LIGHT_COLS} FROM documents WHERE 1=1"
-            params: List[Any] = []
+        conn.execute("BEGIN")
+        conn.create_function("gw_contains", -1, contains)
+        docs = _search_documents(conn, keywords, title_only, category, doc_role, eff_limit, root, compact)
+        # 取命中附件的父项，不把整库 ID 拼成 IN；按主键之外的排序也不会丢掉结果。
+        linked = {key: {d[key]: d["snippet"] for d in docs if d.get(key)}
+                  for key in ("archive_id", "record_id")}
+
+        def search_owners(table: str, owner: str, fields: List[str], order: str):
+            is_task = owner == "task_id"
+            parents = linked.get(owner, {}) if not title_only else {}
+            conn.create_function("gw_linked", 1, lambda ident: ident in parents)
+            args = ["p." + name for name in fields]
+            where, params = [], []
             if category:
-                sql += " AND category = ?"
+                where.append("p.category=?")
                 params.append(category)
-            if doc_role:
-                sql += " AND doc_role = ?"
-                params.append(doc_role)
-            sql += " ORDER BY is_starred DESC, id DESC LIMIT ?"
-            params.append(eff_limit)
-            for r in conn.execute(sql, params).fetchall():
-                matched_docs.append(serialize_doc_light(r, ws_root=ws_root))
-        elif scope == "title":
-            sql = f"SELECT {DOC_LIGHT_COLS} FROM documents WHERE 1=1"
-            params = []
-            if category:
-                sql += " AND category = ?"
-                params.append(category)
-            if doc_role:
-                sql += " AND doc_role = ?"
-                params.append(doc_role)
-            for kw in keywords:
-                sql += " AND (filename LIKE ? OR tags_json LIKE ? OR category LIKE ?)"
-                lp = f"%{kw}%"
-                params.extend([lp, lp, lp])
-            sql += " ORDER BY is_starred DESC, id DESC LIMIT ?"
-            params.append(eff_limit)
-            for r in conn.execute(sql, params).fetchall():
-                d_obj = serialize_doc_light(r, ws_root=ws_root)
-                d_obj["snippet"] = build_highlight_snippet(d_obj["content_preview"] or d_obj["filename"], keywords)
-                matched_docs.append(d_obj)
-        else:
-            match_expr = _build_fts_match_expr(keywords, join_op="AND")
-            rows_found = []
-            if match_expr:
-                sql = (
-                    "SELECT d.id, d.task_id, d.archive_id, d.record_id, d.filename, d.rel_path, d.category, "
-                    "d.doc_role, d.sub_folder, d.file_type, d.file_size, d.mtime, "
-                    "substr(d.extracted_text, 1, 16384) AS extracted_text, "
-                    "d.tags_json, d.is_starred, d.is_pinned, d.created_at, d.updated_at "
-                    "FROM documents_fts f JOIN documents d ON d.id = f.doc_id "
-                    "WHERE documents_fts MATCH ?"
-                )
-                params = [match_expr]
-                if category:
-                    sql += " AND d.category = ?"
-                    params.append(category)
-                if doc_role:
-                    sql += " AND d.doc_role = ?"
-                    params.append(doc_role)
-                sql += " ORDER BY bm25(documents_fts), d.is_starred DESC, d.id DESC LIMIT ?"
-                params.append(eff_limit)
-                try:
-                    rows_found = conn.execute(sql, params).fetchall()
-                except Exception:
-                    rows_found = []
-
-            if not rows_found:
-                sql_fb = (
-                    "SELECT id, task_id, archive_id, record_id, filename, rel_path, category, doc_role, sub_folder, "
-                    "file_type, file_size, mtime, substr(extracted_text, 1, 16384) AS extracted_text, "
-                    "tags_json, is_starred, is_pinned, created_at, updated_at FROM documents WHERE 1=1"
-                )
-                params_fb: List[Any] = []
-                if category:
-                    sql_fb += " AND category = ?"
-                    params_fb.append(category)
-                if doc_role:
-                    sql_fb += " AND doc_role = ?"
-                    params_fb.append(doc_role)
-                for kw in keywords:
-                    sql_fb += " AND (filename LIKE ? OR tags_json LIKE ? OR category LIKE ? OR extracted_text LIKE ?)"
-                    lp = f"%{kw}%"
-                    params_fb.extend([lp, lp, lp, lp])
-                sql_fb += " ORDER BY is_starred DESC, id DESC LIMIT ?"
-                params_fb.append(eff_limit)
-                rows_found = conn.execute(sql_fb, params_fb).fetchall()
-
-            for r in rows_found:
-                snip = build_highlight_snippet(r["extracted_text"] or r["filename"], keywords)
-                matched_docs.append(serialize_doc_light(r, snippet=snip, ws_root=ws_root))
-
-        matched_doc_archive_ids = {int(d["archive_id"]) for d in matched_docs if d.get("archive_id")}
-        matched_doc_record_ids = {int(d["record_id"]) for d in matched_docs if d.get("record_id")}
-
-        task_sql = "SELECT * FROM tasks" + (" WHERE category = ?" if category else "") + " ORDER BY is_pinned DESC, id DESC"
-        task_rows = conn.execute(task_sql, (category,) if category else ()).fetchall()
-        hit_task_pairs: List[Tuple[Any, str]] = []
-        for r in task_rows:
-            if not keywords:
-                hit_task_pairs.append((r, ""))
-            else:
-                if scope == "title":
-                    haystack = f"{r['title']} {r['doc_number']} {r['issuing_org']}"
+            if keywords:
+                if not is_task and not title_only:
+                    args.append(f"(SELECT group_concat(filename,' ') FROM documents WHERE {owner}=p.id)")
+                where.append("(gw_linked(p.id) OR gw_contains(" + ",".join(args) + "))")
+            sql = f"SELECT p.* FROM {table} p"
+            if where:
+                sql += " WHERE " + " AND ".join(where)
+            rows = conn.execute(sql + f" ORDER BY {order} LIMIT ?", [*params, eff_limit]).fetchall()
+            ids = [r["id"] for r in rows]
+            groups = {} if compact else _docs_for_owners(conn, owner, ids, root)
+            file_counts: Dict[int, int] = {}
+            if compact and table == "archives":
+                for batch in _id_batches(conn, ids):
+                    marks = ",".join("?" for _ in batch)
+                    file_counts.update(conn.execute(
+                        f"SELECT archive_id,count(*) FROM documents WHERE archive_id IN ({marks}) GROUP BY archive_id",
+                        batch))
+            result = []
+            for row in rows:
+                if compact:
+                    item = {k: row[k] for k in ("id", "title", "category", "doc_number", "archive_date")
+                            if k in row.keys()}
+                    if table == "archives":
+                        item["file_count"] = file_counts.get(row["id"], 0)
+                elif is_task:
+                    item = serialize_task(conn, row, include_refs=False, ws_root=root, docs_by_task=groups)
+                elif table == "archives":
+                    item = serialize_archive(conn, row, ws_root=root, docs_by_archive=groups)
                 else:
-                    haystack = (
-                        f"{r['title']} {r['doc_number']} {r['issuing_org']} "
-                        f"{r['summary']} {r['raw_notice_text']} {r['checklist_json']} {r['progress_json']}"
-                    )
-                hay_lower = haystack.lower()
-                if all(kw.lower() in hay_lower for kw in keywords):
-                    hit_task_pairs.append((r, build_highlight_snippet(haystack, keywords)))
-            if len(hit_task_pairs) >= eff_limit:
-                break
+                    item = serialize_record(conn, row, ws_root=root, docs_by_record=groups)
+                if keywords:
+                    snippet = parents.get(row["id"])
+                    if not snippet:
+                        hay = " ".join(row[f] or "" for f in fields)
+                        snippet = build_highlight_snippet(hay, keywords)
+                    item["match_snippet"] = snippet
+                result.append(item)
+            return result
 
-        docs_by_task: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
-        if hit_task_pairs:
-            t_ids = [int(r["id"]) for r, _ in hit_task_pairs]
-            ph = ",".join("?" * len(t_ids))
-            for dr in conn.execute(f"SELECT {DOC_LIGHT_COLS} FROM documents WHERE task_id IN ({ph}) ORDER BY id ASC", t_ids).fetchall():
-                d_ser = serialize_doc_light(dr, ws_root=ws_root)
-                docs_by_task[int(d_ser["task_id"])].append(d_ser)
-
-        matched_tasks = []
-        for r, snip in hit_task_pairs:
-            t_obj = serialize_task(conn, r, include_refs=False, preloaded_docs=[], ws_root=ws_root, docs_by_task=docs_by_task)
-            if snip:
-                t_obj["match_snippet"] = snip
-            matched_tasks.append(t_obj)
-
-        arch_sql = "SELECT * FROM archives" + (" WHERE category = ?" if category else "") + " ORDER BY is_pinned DESC, archive_date DESC, id DESC"
-        arch_rows = conn.execute(arch_sql, (category,) if category else ()).fetchall()
-        arch_fnames_map: Dict[int, List[str]] = defaultdict(list)
-        if arch_rows and keywords:
-            a_ids_all = [int(ar["id"]) for ar in arch_rows]
-            ph = ",".join("?" * len(a_ids_all))
-            for fnr in conn.execute(f"SELECT archive_id, filename FROM documents WHERE archive_id IN ({ph})", a_ids_all).fetchall():
-                arch_fnames_map[int(fnr["archive_id"])].append(fnr["filename"] or "")
-
-        hit_arch_pairs: List[Tuple[Any, str]] = []
-        for ar in arch_rows:
-            if not keywords:
-                hit_arch_pairs.append((ar, ""))
-            else:
-                file_names_str = " ".join(arch_fnames_map.get(int(ar["id"]), []))
-                if scope == "title":
-                    hay = f"{ar['title']} {ar['archive_date']} {ar['category']} {file_names_str}"
-                else:
-                    hay = f"{ar['title']} {ar['archive_date']} {ar['category']} {ar['notes_md']} {ar['tags_json']} {file_names_str}"
-                if all(kw.lower() in hay.lower() for kw in keywords) or (int(ar["id"]) in matched_doc_archive_ids):
-                    hit_arch_pairs.append((ar, build_highlight_snippet(hay, keywords)))
-            if len(hit_arch_pairs) >= eff_limit:
-                break
-
-        docs_by_archive: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
-        if hit_arch_pairs:
-            a_ids = [int(ar["id"]) for ar, _ in hit_arch_pairs]
-            ph = ",".join("?" * len(a_ids))
-            for dr in conn.execute(f"SELECT {DOC_LIGHT_COLS} FROM documents WHERE archive_id IN ({ph}) ORDER BY id ASC", a_ids).fetchall():
-                d_ser = serialize_doc_light(dr, ws_root=ws_root)
-                docs_by_archive[int(d_ser["archive_id"])].append(d_ser)
-
-        matched_archives = []
-        for ar, snip in hit_arch_pairs:
-            a_obj = serialize_archive(conn, ar, preloaded_docs=[], ws_root=ws_root, docs_by_archive=docs_by_archive)
-            if snip:
-                a_obj["match_snippet"] = snip
-            matched_archives.append(a_obj)
-
-        rec_sql = "SELECT * FROM important_records" + (" WHERE category = ?" if category else "") + " ORDER BY is_pinned DESC, sort_order ASC, id DESC"
-        rec_rows = conn.execute(rec_sql, (category,) if category else ()).fetchall()
-        rec_fnames_map: Dict[int, List[str]] = defaultdict(list)
-        if rec_rows and keywords:
-            r_ids_all = [int(rr["id"]) for rr in rec_rows]
-            ph = ",".join("?" * len(r_ids_all))
-            for fnr in conn.execute(f"SELECT record_id, filename FROM documents WHERE record_id IN ({ph})", r_ids_all).fetchall():
-                rec_fnames_map[int(fnr["record_id"])].append(fnr["filename"] or "")
-
-        hit_rec_pairs: List[Tuple[Any, str]] = []
-        for rr in rec_rows:
-            if not keywords:
-                hit_rec_pairs.append((rr, ""))
-            else:
-                file_names_str = " ".join(rec_fnames_map.get(int(rr["id"]), []))
-                if scope == "title":
-                    hay = f"{rr['title']} {rr['category']} {file_names_str}"
-                else:
-                    hay = f"{rr['title']} {rr['category']} {rr['content_md']} {rr['tags_json']} {file_names_str}"
-                if all(kw.lower() in hay.lower() for kw in keywords) or (int(rr["id"]) in matched_doc_record_ids):
-                    hit_rec_pairs.append((rr, build_highlight_snippet(hay, keywords)))
-            if len(hit_rec_pairs) >= eff_limit:
-                break
-
-        docs_by_record: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
-        if hit_rec_pairs:
-            r_ids = [int(rr["id"]) for rr, _ in hit_rec_pairs]
-            ph = ",".join("?" * len(r_ids))
-            for dr in conn.execute(f"SELECT {DOC_LIGHT_COLS} FROM documents WHERE record_id IN ({ph}) ORDER BY id ASC", r_ids).fetchall():
-                d_ser = serialize_doc_light(dr, ws_root=ws_root)
-                docs_by_record[int(d_ser["record_id"])].append(d_ser)
-
-        matched_records = []
-        for rr, snip in hit_rec_pairs:
-            r_obj = serialize_record(conn, rr, preloaded_docs=[], ws_root=ws_root, include_structured_preview=False, docs_by_record=docs_by_record)
-            if snip:
-                r_obj["match_snippet"] = snip
-            matched_records.append(r_obj)
-
-    return matched_tasks, matched_docs, matched_archives, matched_records
+        tasks = search_owners("tasks", "task_id",
+                              ["title", "doc_number"] + ([] if title_only else [
+                                  "issuing_org", "summary", "raw_notice_text", "checklist_json", "progress_json"]),
+                              "p.is_pinned DESC,p.id DESC")
+        archives = search_owners("archives", "archive_id",
+                                 ["title"] + ([] if title_only else ["archive_date", "category", "notes_md", "tags_json"]),
+                                 "p.is_pinned DESC,p.archive_date DESC,p.id DESC")
+        records = search_owners("important_records", "record_id",
+                                ["title"] + ([] if title_only else ["category", "content_md", "tags_json"]),
+                                "p.is_pinned DESC,p.sort_order ASC,p.id DESC")
+        return tasks, docs, archives, records
 
 
 def _decode_file_item_bytes(fitem: Dict[str, Any], allow_local_path: bool = False) -> Tuple[str, bytes, str]:
@@ -4558,30 +4565,13 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/state-hash":
             with db_conn() as conn:
-                t_row = conn.execute("SELECT COUNT(*), COALESCE(MAX(updated_at), '') FROM tasks").fetchone()
-                d_row = conn.execute("SELECT COUNT(*), COALESCE(MAX(updated_at), '') FROM documents").fetchone()
-                a_row = conn.execute("SELECT COUNT(*), COALESCE(MAX(updated_at), '') FROM archives").fetchone()
-                r_row = conn.execute("SELECT COUNT(*), COALESCE(MAX(updated_at), '') FROM important_records").fetchone()
-                s_row = conn.execute("SELECT COUNT(*), COALESCE(MAX(updated_at), '') FROM schedules WHERE is_deleted = 0").fetchone()
-                m_row = conn.execute("SELECT COUNT(*), COALESCE(MAX(updated_at), '') FROM agent_memories").fetchone()
-            sig_parts = [
-                f"t:{t_row[0]}:{t_row[1]}",
-                f"d:{d_row[0]}:{d_row[1]}",
-                f"a:{a_row[0]}:{a_row[1]}",
-                f"r:{r_row[0]}:{r_row[1]}",
-                f"s:{s_row[0]}:{s_row[1]}",
-                f"m:{m_row[0]}:{m_row[1]}",
-            ]
-            self._send_json({
-                "hash": "|".join(sig_parts),
-                "counts": {
-                    "tasks": int(t_row[0]),
-                    "documents": int(d_row[0]),
-                    "archives": int(a_row[0]),
-                    "important_records": int(r_row[0]),
-                    "schedules": int(s_row[0]),
-                },
-            })
+                conn.execute("BEGIN")
+                revision = _state_revision(conn, cfg, can_edit)
+                counts = {table: conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+                          for table in ("tasks", "documents", "archives", "important_records")}
+                counts["schedules"] = conn.execute(
+                    "SELECT COUNT(*) FROM schedules WHERE is_deleted=0").fetchone()[0]
+            self._send_json({"hash": revision, "counts": counts})
             return
 
         if path == "/api/bootstrap":
@@ -4603,6 +4593,9 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
             ws_root = get_workspace_root(cfg)
 
             with db_conn() as conn:
+                conn.execute("BEGIN")
+                revision = _state_revision(conn, cfg, can_edit, (categories, archive_categories, record_categories))
+                search_mode = "fts5" if _has_fts(conn) else "literal"
                 if include_all_docs:
                     doc_rows = conn.execute(f"SELECT {DOC_LIGHT_COLS} FROM documents ORDER BY is_starred DESC, id DESC").fetchall()
                 else:
@@ -4661,14 +4654,21 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                     r_dict["next_deadline"] = next_dl
                     recurring_rules.append(r_dict)
 
-            lan_ip_cached = get_lan_ip()
-            with db_conn() as _mconn:
-                mem_summary = list_memories(_mconn)
-                rh_profiles = get_redhead_profiles(_mconn)
+                # 不在读事务中调用 executescript 初始化项，否则会切断同一份快照。
+                _mconn = conn
+                mem_summary = {
+                    "revision": get_memory_revision(conn),
+                    "pending_count": conn.execute(
+                        "SELECT COUNT(*) FROM agent_memories WHERE review_status='pending_review'").fetchone()[0],
+                }
+                rh_profiles = get_redhead_profiles(_mconn, ensure_tables=False)
                 schedules_list = list_schedules(_mconn, include_private=can_edit, limit=800)
+            lan_ip_cached = get_lan_ip()
             is_local = self._is_localhost()
             self._send_json({
                 "version": VERSION,
+                "state_hash": revision,
+                "search_mode": search_mode,
                 "can_view": can_view,
                 "can_edit": can_edit,
                 "is_localhost": is_local,
@@ -5207,15 +5207,16 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                 limit_val = int((qs.get("limit") or ["200"])[0])
             except Exception:
                 limit_val = 200
-            tasks, docs, archives, records = execute_search(q, scope=scope, category=cat, doc_role=role, limit=limit_val)
-            with DB_LOCK:
-                with db_conn() as _sconn:
-                    matched_schedules = list_schedules(
-                        _sconn,
-                        query=q,
-                        include_private=can_edit,
-                        limit=min(limit_val, 80),
-                    )
+            compact = (qs.get("compact") or [""])[0] == "1"
+            tasks, docs, archives, records = execute_search(
+                q, scope=scope, category=cat, doc_role=role, limit=limit_val, compact=compact)
+            with db_conn() as _sconn:
+                matched_schedules = list_schedules(
+                    _sconn,
+                    query=q,
+                    include_private=can_edit,
+                    limit=min(limit_val, 80),
+                )
             self._send_json({
                 "query": q,
                 "scope": scope,
@@ -5634,7 +5635,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
 
                     fts_or_expr = _build_fts_match_expr(kws, join_op="OR")
                     candidate_docs = []
-                    if fts_or_expr:
+                    if fts_or_expr and _has_fts(conn):
                         try:
                             candidate_docs = conn.execute(
                                 "SELECT * FROM documents WHERE id IN (SELECT doc_id FROM documents_fts WHERE documents_fts MATCH ?) ORDER BY is_starred DESC, id DESC LIMIT 120",
@@ -6425,7 +6426,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                             if del_disk and folder_abs and folder_abs.exists() and _is_safe_subpath(folder_abs, ws_root):
                                 shutil.rmtree(folder_abs, ignore_errors=True)
                                 for d_r in conn.execute("SELECT id FROM documents WHERE task_id = ?", (tid,)).fetchall():
-                                    conn.execute("DELETE FROM documents_fts WHERE doc_id = ?", (d_r["id"],))
+                                    _delete_fts_doc(conn, d_r["id"])
                                 conn.execute("DELETE FROM documents WHERE task_id = ?", (tid,))
                             else:
                                 if folder_abs and folder_abs.is_dir():
@@ -6562,7 +6563,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                                 if f_abs.is_file() and _is_safe_subpath(f_abs, ws_root):
                                     f_abs.unlink(missing_ok=True)
                             conn.execute("DELETE FROM documents WHERE id = ?", (did,))
-                            conn.execute("DELETE FROM documents_fts WHERE doc_id = ?", (did,))
+                            _delete_fts_doc(conn, did)
                             if row["task_id"]:
                                 affected_task_ids.add(int(row["task_id"]))
                             if row["archive_id"]:
@@ -7730,7 +7731,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                     if delete_files:
                         for dr in sub_docs:
                             conn.execute("DELETE FROM documents WHERE id = ?", (dr["id"],))
-                            conn.execute("DELETE FROM documents_fts WHERE doc_id = ?", (dr["id"],))
+                            _delete_fts_doc(conn, dr["id"])
                         shutil.rmtree(sub_dir, ignore_errors=True)
                     else:
                         # 安全将子目录内全部文件移回任务根目录
@@ -7790,7 +7791,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                                 rm_f.unlink(missing_ok=True)
                         doc_ids = [r["id"] for r in conn.execute("SELECT id FROM documents WHERE archive_id = ?", (aid,)).fetchall()]
                         for did in doc_ids:
-                            conn.execute("DELETE FROM documents_fts WHERE doc_id = ?", (did,))
+                            _delete_fts_doc(conn, did)
                         conn.execute("DELETE FROM documents WHERE archive_id = ?", (aid,))
                         conn.execute("DELETE FROM archives WHERE id = ?", (aid,))
                         conn.commit()
@@ -7813,7 +7814,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                                 rm_f.unlink(missing_ok=True)
                         doc_ids = [r["id"] for r in conn.execute("SELECT id FROM documents WHERE record_id = ?", (rid,)).fetchall()]
                         for did in doc_ids:
-                            conn.execute("DELETE FROM documents_fts WHERE doc_id = ?", (did,))
+                            _delete_fts_doc(conn, did)
                         conn.execute("DELETE FROM documents WHERE record_id = ?", (rid,))
                         conn.execute("DELETE FROM important_records WHERE id = ?", (rid,))
                         conn.commit()
@@ -7832,7 +7833,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                             shutil.rmtree(folder_abs, ignore_errors=True)
                             doc_ids = [r["id"] for r in conn.execute("SELECT id FROM documents WHERE task_id = ?", (task_id,)).fetchall()]
                             for did in doc_ids:
-                                conn.execute("DELETE FROM documents_fts WHERE doc_id = ?", (did,))
+                                _delete_fts_doc(conn, did)
                             conn.execute("DELETE FROM documents WHERE task_id = ?", (task_id,))
                         else:
                             if folder_abs and folder_abs.is_dir():
@@ -7858,7 +7859,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                             if f_abs.exists() and f_abs.is_file() and _is_safe_subpath(f_abs, ws_root):
                                 f_abs.unlink(missing_ok=True)
                         conn.execute("DELETE FROM documents WHERE id = ?", (doc_id,))
-                        conn.execute("DELETE FROM documents_fts WHERE doc_id = ?", (doc_id,))
+                        _delete_fts_doc(conn, doc_id)
                         if row["task_id"]:
                             write_task_readme_file(conn, row["task_id"])
                         if row["archive_id"]:
@@ -7951,7 +7952,7 @@ def purge_demo_data(delete_disk: bool = True) -> Dict[str, int]:
                             if rm_f.is_file():
                                 rm_f.unlink(missing_ok=True)
                     for d in conn.execute("SELECT id FROM documents WHERE record_id = ?", (rid,)).fetchall():
-                        conn.execute("DELETE FROM documents_fts WHERE doc_id = ?", (d["id"],))
+                        _delete_fts_doc(conn, d["id"])
                     conn.execute("DELETE FROM documents WHERE record_id = ?", (rid,))
                     conn.execute("DELETE FROM important_records WHERE id = ?", (rid,))
                     stats["records"] += 1
@@ -7969,7 +7970,7 @@ def purge_demo_data(delete_disk: bool = True) -> Dict[str, int]:
                             if rm_f.is_file():
                                 rm_f.unlink(missing_ok=True)
                     for d in conn.execute("SELECT id FROM documents WHERE archive_id = ?", (aid,)).fetchall():
-                        conn.execute("DELETE FROM documents_fts WHERE doc_id = ?", (d["id"],))
+                        _delete_fts_doc(conn, d["id"])
                     conn.execute("DELETE FROM documents WHERE archive_id = ?", (aid,))
                     conn.execute("DELETE FROM archives WHERE id = ?", (aid,))
                     stats["archives"] += 1
@@ -7987,7 +7988,7 @@ def purge_demo_data(delete_disk: bool = True) -> Dict[str, int]:
                             if rm_f.is_file():
                                 rm_f.unlink(missing_ok=True)
                     for d in conn.execute("SELECT id FROM documents WHERE task_id = ?", (tid,)).fetchall():
-                        conn.execute("DELETE FROM documents_fts WHERE doc_id = ?", (d["id"],))
+                        _delete_fts_doc(conn, d["id"])
                     conn.execute("DELETE FROM documents WHERE task_id = ?", (tid,))
                     conn.execute("DELETE FROM tasks WHERE id = ?", (tid,))
                     stats["tasks"] += 1
@@ -7997,7 +7998,7 @@ def purge_demo_data(delete_disk: bool = True) -> Dict[str, int]:
                 "SELECT id, rel_path FROM documents WHERE record_id IS NULL AND archive_id IS NULL AND task_id IS NULL "
                 "AND rel_path LIKE '%高密防汛重点水库与易涝点责任人底数表%'"
             ).fetchall():
-                conn.execute("DELETE FROM documents_fts WHERE doc_id = ?", (d["id"],))
+                _delete_fts_doc(conn, d["id"])
                 conn.execute("DELETE FROM documents WHERE id = ?", (d["id"],))
 
             conn.commit()
