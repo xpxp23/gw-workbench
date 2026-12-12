@@ -67,6 +67,17 @@ class BackupRestoreTests(unittest.TestCase):
             gw_backup.restore(backup, self.root / "restore")
         self.assertFalse((self.root / "restore").exists())
 
+    def test_real_service_lock_blocks_backup_but_releases_on_stop(self):
+        self.patcher.stop()
+        from gw_runtime import InstanceBusy, instance_lock
+        target = self.root / "actual-backup"
+        with instance_lock(self.app / "data", service=True):
+            with self.assertRaises(InstanceBusy):
+                gw_backup.create(self.app, target)
+        self.assertFalse(target.exists())
+        gw_backup.create(self.app, target)
+        self.assertTrue(gw_backup.verify(target)["workspace"]["files"])
+
     def test_bound_workspace_and_process_lock_must_agree(self):
         target = self.root / "backup"
         (self.workspace / ".gw-workspace-id").write_text("unrelated", encoding="utf-8")
