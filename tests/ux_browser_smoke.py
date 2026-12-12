@@ -1,0 +1,174 @@
+"""Isolated interactive regressions, optional Playwright/Chromium only.
+
+Run: python tests/ux_browser_smoke.py
+Set GW_TEST_CHROMIUM to a local browser executable if not using Playwright's
+installed Chromium. Never initialize the project's actual database or workspace.
+"""
+import os
+import shutil
+import sys
+import tempfile
+import threading
+from contextlib import contextmanager
+from pathlib import Path
+
+from playwright.sync_api import expect, sync_playwright
+
+
+@contextmanager
+def sandbox():
+    root = Path(__file__).resolve().parents[1]
+    original = os.getcwd()
+    with tempfile.TemporaryDirectory(prefix="gw-ui-test-") as tmp:
+        for src in [*root.glob("*.py"), root / "VERSION"]:
+            shutil.copyfile(src, Path(tmp) / src.name)
+        shutil.copytree(root / "static", Path(tmp) / "static")
+        sys.path.insert(0, tmp)
+        os.chdir(tmp)
+        try:
+            import server
+
+            assert Path(server.__file__).resolve().parent == Path(tmp).resolve()
+            server.get_lan_ip = lambda: "127.0.0.1"
+            server.init_db()
+            app = server.ThreadingHTTPServer(("127.0.0.1", 0), server.WorkbenchHTTPRequestHandler)
+            thread = threading.Thread(target=app.serve_forever, daemon=True)
+            thread.start()
+            try:
+                yield server, "http://127.0.0.1:%d" % app.server_address[1]
+            finally:
+                app.shutdown()
+                app.server_close()
+                thread.join()
+        finally:
+            os.chdir(original)
+            sys.path.remove(tmp)
+
+
+def hold_first(page, pattern, method):
+    """Let the actual local server finish the operation but delay its response."""
+    queue = []
+
+    def intercept(route):
+        if route.request.method == method and not queue:
+            queue.append((route, route.fetch()))
+        else:
+            route.fallback()
+
+    page.route(pattern, intercept)
+
+    def release():
+        assert queue and queue[0][1].status == 200
+        route, result = queue[0]
+        route.fulfill(response=result)
+        page.unroute(pattern, intercept)
+
+    return release
+
+
+def record_flows(page, base):
+    box = page.locator("#recInlineMdTextarea")
+    tree = page.locator(".record-tree-item")
+    canvas = page.locator("#recordReaderCanvas")
+
+    def button(name):
+        return page.get_by_role("button", name=name, exact=True)
+
+    def stored(n):
+        return page.request.get(f"{base}/api/records/{n}").json()["record"]
+
+    def choose(title):
+        tree.filter(has_text=title).click()
+        expect(canvas.locator("h2")).to_have_text(title)
+        button("就地双栏编辑").click()
+
+    page.locator("#tabBtnRecords").click()
+    choose("记录甲")
+    release = hold_first(page, "**/api/records/*", "PUT")
+    box.fill("甲的版本")
+    box.press("Control+s")
+    expect(page.locator("#recEditStatus")).to_contain_text("保存中")
+    tree.filter(has_text="记录乙").click()
+    expect(canvas.locator("h2")).to_have_text("记录甲")
+    release()
+    expect(canvas.locator("h2")).to_have_text("记录乙")
+    button("就地双栏编辑").click()
+    box.fill("乙的版本")
+    button("保存并退出").click()
+    expect(box).to_have_count(0)
+    assert (stored(1)["content_md"], stored(2)["content_md"]) == ("甲的版本", "乙的版本")
+
+    choose("记录乙")
+    box.fill("乙的未保存修改")
+    page.locator("#recTreeFilterInput").fill("记录甲")
+    expect(tree).to_have_count(1)
+    expect(box).to_have_value("乙的未保存修改")
+    tree.click()
+    button("继续编辑").click()
+    expect(box).to_have_value("乙的未保存修改")
+    page.locator("#recTreeFilterInput").fill("")
+    expect(tree).to_have_count(2)
+    page.locator(".record-att-tab").last.click()
+    button("放弃修改").click()
+    expect(box).to_have_count(0)
+    assert stored(2)["content_md"] == "乙的版本"
+
+    choose("记录甲")
+    release = hold_first(page, "**/api/records/*", "PUT")
+    box.fill("甲一")
+    box.press("Control+s")
+    expect(page.locator("#recEditStatus")).to_contain_text("保存中")
+    box.fill("甲二")
+    release()
+    expect(page.locator("#recEditStatus")).to_contain_text("未保存")
+    assert stored(1)["content_md"] == "甲一"
+    tree.filter(has_text="记录乙").click()
+    button("保存并继续").click()
+    expect(canvas.locator("h2")).to_have_text("记录乙")
+    assert stored(1)["content_md"] == "甲二"
+
+    choose("记录甲")
+    box.fill("本地未保存版本")
+    remote = page.request.put(f"{base}/api/records/1", data={"content_md": "其他窗口的新版本"})
+    assert remote.status == 200
+    with page.expect_response("**/api/records/1") as result:
+        button("保存并退出").click()
+    assert result.value.status == 409
+    expect(box).to_have_value("本地未保存版本")
+    assert stored(1)["content_md"] == "其他窗口的新版本"
+    button("退出编辑").click()
+    button("放弃修改").click()
+    expect(box).to_have_count(0)
+    assert page.request.put(f"{base}/api/records/999", data={"content_md": "不存在"}).status == 404
+    assert page.request.post(f"{base}/api/records/999/files", data={"files": []}).status == 404
+    page.locator("#recTreeFilterInput").fill("无匹配记录")
+    expect(canvas).to_contain_text("没有匹配的记录")
+    expect(canvas.locator("button")).to_have_count(0)
+    page.locator("#recTreeFilterInput").fill("")
+    expect(tree).to_have_count(2)
+    print("PASS: bound record saves, unsaved navigation, conflict and missing IDs")
+
+
+def main():
+    with sandbox() as (server, base), sync_playwright() as pw:
+        for title in ("记录甲", "记录乙"):
+            server.upsert_important_record({
+                "title": title, "content_md": title + "原文",
+                "files": [{"filename": "附件.txt", "raw_bytes": b"test"}],
+            })
+        browser = pw.chromium.launch(headless=True, executable_path=os.getenv("GW_TEST_CHROMIUM") or None)
+        page = browser.new_page(viewport={"width": 1366, "height": 768},
+                                locale="zh-CN", timezone_id="Asia/Shanghai")
+        errors = []
+        page.on("pageerror", lambda exc: errors.append(str(exc)))
+        page.route("**/*", lambda r: r.continue_() if r.request.url.startswith(base + "/")
+                   and "/api/ai/" not in r.request.url else r.abort())
+        page.goto(base)
+        page.wait_for_function("typeof STATE !== 'undefined' && STATE.can_edit === true")
+        record_flows(page, base)
+        assert not errors, errors
+        browser.close()
+
+
+if __name__ == "__main__":
+    main()

@@ -2514,6 +2514,21 @@ def serialize_archive(
     return a
 
 
+def _record_revision(row: sqlite3.Row) -> str:
+    """Version of the editable fields; timestamps have only second precision."""
+    fields = ("id", "title", "category", "content_md", "tags_json", "is_pinned")
+    raw = json.dumps([row[key] for key in fields], ensure_ascii=False)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+class RecordConflictError(Exception):
+    """The record changed since the editor was opened."""
+
+
+class RecordMissingError(Exception):
+    """A write targeted a record which no longer exists."""
+
+
 def serialize_record(
     conn: sqlite3.Connection,
     row: sqlite3.Row,
@@ -2524,6 +2539,8 @@ def serialize_record(
 ) -> Dict[str, Any]:
     rec = dict(row)
     rec.pop("readme_mtime", None)
+    if include_structured_preview:
+        rec["revision"] = _record_revision(row)
     rec["tags"] = json.loads(rec.pop("tags_json", "[]") or "[]")
     rec["is_pinned"] = bool(rec.get("is_pinned", 0))
     root = ws_root or get_workspace_root()
@@ -3313,8 +3330,13 @@ def upsert_important_record(payload: Dict[str, Any], record_id: Optional[int] = 
     with DB_LOCK:
         with db_conn() as conn:
             existing_row = None
-            if record_id:
+            if record_id is not None:
                 existing_row = conn.execute("SELECT * FROM important_records WHERE id = ?", (int(record_id),)).fetchone()
+                if existing_row is None:
+                    raise RecordMissingError("重要事项记录已不存在，未创建新记录")
+                expected = payload.get("expected_revision")
+                if expected is not None and expected != _record_revision(existing_row):
+                    raise RecordConflictError("记录已在其他窗口更新。请先复制保留当前修改，再重新打开对照。")
             elif payload.get("upsert_by_title"):
                 existing_row = conn.execute("SELECT * FROM important_records WHERE title = ?", (title,)).fetchone()
 
@@ -5909,7 +5931,11 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
         m_rfiles = re.match(r"^/api/records/(\d+)/files$", path)
         if m_rfiles:
             rid = int(m_rfiles.group(1))
-            updated_rec = upsert_important_record({"files": body.get("files") or [], "_allow_local_path": self._is_localhost()}, record_id=rid)
+            try:
+                updated_rec = upsert_important_record({"files": body.get("files") or [], "_allow_local_path": self._is_localhost()}, record_id=rid)
+            except RecordMissingError as err:
+                self._send_json({"error": str(err)}, status=404)
+                return
             self._send_json({"ok": True, "record": updated_rec})
             return
 
@@ -7108,7 +7134,14 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
         if m_rec_put:
             rid = int(m_rec_put.group(1))
             body["_allow_local_path"] = self._is_localhost()
-            updated = upsert_important_record(body, record_id=rid)
+            try:
+                updated = upsert_important_record(body, record_id=rid)
+            except RecordMissingError as err:
+                self._send_json({"error": str(err)}, status=404)
+                return
+            except RecordConflictError as err:
+                self._send_json({"error": str(err)}, status=409)
+                return
             self._send_json({"ok": True, "record": updated})
             return
 

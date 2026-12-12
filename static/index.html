@@ -1119,6 +1119,8 @@
       display: flex;
       flex-direction: column;
     }
+    .record-filter-note { padding: 16px; color: var(--text-secondary); font-size: 13px; line-height: 1.7; }
+    #tabBtnRecords.has-unsaved::after { content: "●"; color: #ffc66d; }
     .record-reader-header {
       padding: 14px 20px;
       border-bottom: 1px solid var(--border);
@@ -4218,7 +4220,8 @@
         </label>
       </div>
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">
-        <button class="btn" onclick="closeCustomDialog(null)">取消</button>
+        <button class="btn btn-danger-ghost" id="customDialogDiscardBtn" style="display:none;margin-right:auto;" onclick="closeCustomDialog({discard:true})">放弃修改</button>
+        <button class="btn" id="customDialogCancelBtn" onclick="closeCustomDialog(null)">取消</button>
         <button class="btn btn-primary" id="customDialogConfirmBtn" onclick="confirmCustomDialog()">确定</button>
       </div>
     </div>
@@ -4355,7 +4358,7 @@
 
     // ==================== 统一非阻塞自定义对话框 ====================
     let _dialogResolver = null;
-    function showCustomDialog({ title = '提示', message = '', inputDefault = null, inputType = 'text', inputPlaceholder = '', checkLabel = null, checkDefault = false, danger = false }) {
+    function showCustomDialog({ title = '提示', message = '', inputDefault = null, inputType = 'text', inputPlaceholder = '', checkLabel = null, checkDefault = false, danger = false, allowDiscard = false }) {
       return new Promise(resolve => {
         _dialogResolver = resolve;
         document.getElementById('customDialogTitle').textContent = title;
@@ -4385,6 +4388,9 @@
 
         const btn = document.getElementById('customDialogConfirmBtn');
         btn.className = danger ? 'btn btn-danger-ghost' : 'btn btn-primary';
+        btn.textContent = allowDiscard ? '保存并继续' : '确定';
+        document.getElementById('customDialogCancelBtn').textContent = allowDiscard ? '继续编辑' : '取消';
+        document.getElementById('customDialogDiscardBtn').style.display = allowDiscard ? 'inline-flex' : 'none';
         document.getElementById('customDialogBackdrop').style.display = 'flex';
       });
     }
@@ -5241,6 +5247,7 @@
 
     async function toggleEditMode() {
       if (STATE.can_edit && !STATE.is_localhost) {
+        if (_recordEditor && !await leaveRecordEditor()) return;
         await apiFetch('/api/auth/lock-edit', { method: 'POST', body: '{}' });
         STATE.can_edit = false;
         renderHeaderAndAuth();
@@ -7912,6 +7919,10 @@
 
     // ==================== TAB 3 (新增): 重要事项记录 (左树 + 右直读画布) 交互实现 ====================
     function openRecordInTab(recordId) {
+      // 全库检索、置顶直达不应被上一次的树筛选重定向到别的记录。
+      STATE.recCategoryFilter = '';
+      document.getElementById('recTreeFilterInput').value = '';
+      if (!_recordEditor) STATE.activeRecordId = recordId;
       switchMainTab('records');
       selectImportantRecord(recordId);
     }
@@ -7940,17 +7951,31 @@
       });
 
       const treeEl = document.getElementById('recordsTreeList');
+      const hiddenEditor = _recordEditor && !filtered.some(r => r.id === _recordEditor.id);
+      const notice = hiddenEditor
+        ? '<div class="record-filter-note">正在编辑的事项不在筛选范围内，右侧修改已保留。</div>' : '';
       if (filtered.length === 0) {
-        treeEl.innerHTML = `<div style="padding:20px;text-align:center;color:var(--text-muted);font-size:12.5px;">暂无匹配的重要事项记录。可点右上【+ 新建事项】添加如“高密汛情基本情况”、“地震应急预案”。</div>`;
+        const msg = allRecs.length ? '没有匹配的记录。' : '还没有重要事项记录。';
+        const reset = allRecs.length
+          ? '<button class="btn btn-xs" onclick="clearRecordFilters()">清除筛选</button>'
+          : (STATE.can_edit ? '<button class="btn btn-xs" onclick="openRecordModal()">新建事项</button>' : '');
+        treeEl.innerHTML = notice + `<div class="record-filter-note">${msg} ${reset}</div>`;
+        if (!_recordEditor) {
+          ++_recordReqSeq;
+          STATE.activeRecordId = STATE.activeRecordDetail = null;
+          document.getElementById('recordReaderCanvas').innerHTML = `<div class="record-filter-note">${msg}</div>`;
+        }
         return;
       }
 
-      if (!STATE.activeRecordId || !filtered.some(r => r.id === STATE.activeRecordId)) {
+      if (!_recordEditor && !filtered.some(r => r.id === STATE.activeRecordId)) {
         selectImportantRecord(filtered[0].id, false);
       }
 
-      treeEl.innerHTML = filtered.map(r => `
-        <div class="record-tree-item ${STATE.activeRecordId === r.id ? 'active' : ''}" onclick="selectImportantRecord(${r.id}, true)">
+      treeEl.innerHTML = notice + filtered.map(r => `
+        <div class="record-tree-item ${STATE.activeRecordId === r.id ? 'active' : ''}" role="button" tabindex="0"
+             aria-pressed="${STATE.activeRecordId === r.id}" onclick="selectImportantRecord(${r.id}, true)"
+             onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click();}">
           <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:6px;">
             <strong style="font-size:13.5px;color:var(--text);line-height:1.35;">
               ${r.is_pinned ? ico('pin', 'ico-sm') + ' ' : ''}${escapeHtml(r.title)}
@@ -7966,67 +7991,181 @@
     }
 
     let _recordReqSeq = 0;
+    let _recordEditor = null;
+
+    function clearRecordFilters() {
+      STATE.recCategoryFilter = '';
+      document.getElementById('recTreeFilterInput').value = '';
+      renderRecordsModule();
+    }
+
     async function selectImportantRecord(recordId, updateTreeHighlight = true) {
+      if (_recordEditor) {
+        if (_recordEditor.id === recordId) { _recordEditor.input.focus(); return; }
+        if (!await leaveRecordEditor()) return;
+      }
       const mySeq = ++_recordReqSeq;
       STATE.activeRecordId = recordId;
+      STATE.activeRecordDetail = null;
       STATE.activeRecordAttIndex = -1;
-      STATE.recInlineEdit = false;
-      if (updateTreeHighlight) {
-        document.querySelectorAll('#recordsTreeList .record-tree-item').forEach(el => el.classList.remove('active'));
-        renderRecordsModule();
-      }
+      if (updateTreeHighlight) renderRecordsModule();
+      if (mySeq !== _recordReqSeq) return;
       const canvas = document.getElementById('recordReaderCanvas');
-      canvas.innerHTML = `<div style="padding:36px;color:var(--text-muted);">正在加载直读内容...</div>`;
+      canvas.innerHTML = `<div class="record-filter-note">正在加载正文…</div>`;
       try {
         const res = await apiFetch(`/api/records/${recordId}`);
-        if (mySeq !== _recordReqSeq) return;
+        if (mySeq !== _recordReqSeq || recordId !== STATE.activeRecordId) return;
+        if (res.record?.id !== recordId) throw new Error('记录与所选事项不一致，请重试');
         STATE.activeRecordDetail = res.record;
         renderActiveRecordCanvas();
       } catch (err) {
         if (mySeq !== _recordReqSeq) return;
-        canvas.innerHTML = `<div style="padding:36px;color:var(--danger);">加载失败: ${escapeHtml(err.message)}</div>`;
+        canvas.innerHTML = `<div class="record-filter-note">加载失败：${escapeHtml(err.message)} <button class="btn btn-xs" onclick="selectImportantRecord(${recordId})">重试</button></div>`;
       }
     }
 
-    function toggleRecordInlineEdit() {
-      STATE.recInlineEdit = !STATE.recInlineEdit;
+    function ownsRecordEditor(ed) {
+      return ed && ed === _recordEditor && ed.id === STATE.activeRecordId &&
+        ed.id === STATE.activeRecordDetail?.id && ed.input === document.getElementById('recInlineMdTextarea');
+    }
+
+    function recordEditStatus(ed, message) {
+      if (!ownsRecordEditor(ed)) return;
+      const dirty = ed.saved !== ed.input.value;
+      document.getElementById('recEditStatus').textContent =
+        message || (ed.pending ? '保存中…' : (dirty ? '有未保存的修改' : '已保存'));
+      document.getElementById('tabBtnRecords').classList.toggle('has-unsaved', dirty || !!ed.pending);
+    }
+
+    function startRecordEdit() {
+      const r = STATE.activeRecordDetail;
+      if (_recordEditor || !STATE.can_edit || !r || r.id !== STATE.activeRecordId) return;
+      STATE.recInlineEdit = true;
       STATE.activeRecordAttIndex = -1;
+      renderActiveRecordCanvas();
+      const input = document.getElementById('recInlineMdTextarea');
+      input.value = r.content_md || ''; // textarea 的 HTML 初始换行不能被解析器吞掉
+      const ed = _recordEditor = { id: r.id, title: r.title, revision: r.revision, input,
+        saved: input.value, pending: null, queued: null, leaving: false };
+      const preview = debounceFn(() => {
+        if (ownsRecordEditor(ed)) document.getElementById('recInlineMdPreview').innerHTML = renderSimpleMarkdown(input.value);
+      }, 120);
+      input.addEventListener('input', () => { recordEditStatus(ed); preview(); });
+      input.focus();
+    }
+
+    // 每次提交取独立快照，同一会话只允许一个写请求；重复 Ctrl+S 只保留最后一次显式提交。
+    async function saveRecordInlineEdit() {
+      const ed = _recordEditor;
+      if (!ownsRecordEditor(ed) || !STATE.can_edit) {
+        showToast('当前记录已变更，未提交。请先复制保留正文。');
+        return false;
+      }
+      ed.queued = ed.input.value;
+      if (ed.pending) return ed.pending;
+      ed.pending = (async () => {
+        try {
+          while (ed.queued !== null && ownsRecordEditor(ed)) {
+            const content = ed.queued;
+            ed.queued = null;
+            if (content === ed.saved) continue;
+            recordEditStatus(ed, '保存中…');
+            const res = await apiFetch(`/api/records/${ed.id}`, {
+              method: 'PUT', body: JSON.stringify({ content_md: content, expected_revision: ed.revision })
+            });
+            if (!ownsRecordEditor(ed)) return false;
+            if (res.record?.id !== ed.id) throw new Error('返回的记录不一致，请重新核对');
+            ed.saved = content;
+            ed.revision = res.record.revision;
+            STATE.activeRecordDetail = res.record;
+            const idx = STATE.important_records.findIndex(x => x.id === ed.id);
+            if (idx !== -1) STATE.important_records[idx] = { ...STATE.important_records[idx], ...res.record };
+          }
+          if (!ownsRecordEditor(ed)) return false;
+          const clean = ed.input.value === ed.saved;
+          showToast(clean ? `已保存《${ed.title}》` : '已保存上一版，仍有新修改');
+          return clean;
+        } catch (err) {
+          ed.queued = null;
+          showToast(`保存失败：${err.message}`, 6000);
+          return false;
+        }
+      })();
+      try { return await ed.pending; }
+      finally { ed.pending = null; recordEditStatus(ed); }
+    }
+
+    async function leaveRecordEditor(saveAndClose = false) {
+      const ed = _recordEditor;
+      if (!ed) return true;
+      if (!ownsRecordEditor(ed) || ed.leaving) return false;
+      ed.leaving = true;
+      try {
+        if (ed.pending) {
+          showToast(`正在保存《${ed.title}》，完成后再切换`);
+          if (!await ed.pending || !ownsRecordEditor(ed)) return false;
+        }
+        if (ed.input.value !== ed.saved) {
+          if (!saveAndClose) {
+            const choice = await showCustomDialog({
+              title: '正文尚未保存',
+              message: `离开《${ed.title}》前，是否保存本次修改？`,
+              allowDiscard: true
+            });
+            if (!choice || !ownsRecordEditor(ed)) return false;
+            saveAndClose = !!choice.confirmed;
+            if (!saveAndClose && !choice.discard) return false;
+          }
+          if (saveAndClose && !await saveRecordInlineEdit()) return false;
+        }
+        if (!ownsRecordEditor(ed) || ed.pending) return false;
+        _recordEditor = null;
+        STATE.recInlineEdit = false;
+        document.getElementById('tabBtnRecords').classList.remove('has-unsaved');
+        renderActiveRecordCanvas();
+        return true;
+      } finally {
+        ed.leaving = false;
+        if (ownsRecordEditor(ed)) ed.input.focus();
+      }
+    }
+
+    async function finishRecordEdit(save) {
+      if (await leaveRecordEditor(save)) renderRecordsModule();
+    }
+
+    async function selectRecordAttachment(index) {
+      if (index === STATE.activeRecordAttIndex) return;
+      if (_recordEditor && !await leaveRecordEditor()) return;
+      STATE.activeRecordAttIndex = index;
       renderActiveRecordCanvas();
     }
 
-    async function saveRecordInlineEdit() {
-      const r = STATE.activeRecordDetail;
-      const ta = document.getElementById('recInlineMdTextarea');
-      if (!r || !ta) return;
-      const res = await apiFetch(`/api/records/${r.id}`, {
-        method: 'PUT',
-        body: JSON.stringify({ content_md: ta.value })
-      });
-      if (res.record) STATE.activeRecordDetail = res.record;
-      else STATE.activeRecordDetail.content_md = ta.value;
-      const idx = (STATE.important_records || []).findIndex(x => x.id === r.id);
-      if (idx !== -1 && res.record) STATE.important_records[idx] = { ...STATE.important_records[idx], ...res.record };
-      showToast('重要事项正文已保存！');
-    }
+    window.addEventListener('beforeunload', ev => {
+      if (_recordEditor && (_recordEditor.pending || _recordEditor.input.value !== _recordEditor.saved)) {
+        ev.preventDefault();
+        ev.returnValue = '';
+      }
+    });
 
     function renderActiveRecordCanvas() {
       const r = STATE.activeRecordDetail;
       const canvas = document.getElementById('recordReaderCanvas');
-      if (!r) return;
+      if (_recordEditor || !r || r.id !== STATE.activeRecordId) return;
       const files = r.files || [];
       const kw = (document.getElementById('recTreeFilterInput')?.value || '').trim();
       const kws = kw ? [kw] : [];
 
       let tabsHtml = `
         <button class="record-att-tab ${STATE.activeRecordAttIndex === -1 ? 'active' : ''}"
-                onclick="STATE.activeRecordAttIndex=-1; renderActiveRecordCanvas();">
+                onclick="selectRecordAttachment(-1)">
           核心正文与摘要
         </button>
       `;
       files.forEach((f, idx) => {
         tabsHtml += `
           <button class="record-att-tab ${STATE.activeRecordAttIndex === idx ? 'active' : ''}"
-                  onclick="STATE.activeRecordAttIndex=${idx}; STATE.recInlineEdit=false; renderActiveRecordCanvas();">
+                  onclick="selectRecordAttachment(${idx})">
             ${escapeHtml(f.filename)} (${escapeHtml(f.file_type || '')})
           </button>
         `;
@@ -8036,17 +8175,17 @@
       if (STATE.activeRecordAttIndex === -1) {
         if (STATE.recInlineEdit && STATE.can_edit) {
           bodyContentHtml = `
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-              <span style="font-size:12.5px;color:var(--text-muted);">双栏实时 Markdown 编辑（按 Ctrl+S 极速保存）</span>
-              <div style="display:flex;gap:6px;">
-                <button class="btn btn-xs btn-primary" onclick="saveRecordInlineEdit()">保存正文 (Ctrl+S)</button>
-                <button class="btn btn-xs" onclick="toggleRecordInlineEdit()">退出编辑</button>
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:8px;">
+              <span id="recEditStatus" role="status" style="font-size:12.5px;color:var(--text-secondary);">已保存</span>
+              <div style="display:flex;flex-wrap:wrap;gap:6px;">
+                <button class="btn btn-xs" onclick="finishRecordEdit(false)">退出编辑</button>
+                <button class="btn btn-xs" onclick="saveRecordInlineEdit()">保存正文 (Ctrl+S)</button>
+                <button class="btn btn-xs btn-primary" onclick="finishRecordEdit(true)">保存并退出</button>
               </div>
             </div>
             <div class="rec-inline-editor">
-              <textarea id="recInlineMdTextarea"
-                oninput="const pv=document.getElementById('recInlineMdPreview');if(pv)pv.innerHTML=renderSimpleMarkdown(this.value);"
-                onkeydown="if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='s'){event.preventDefault();saveRecordInlineEdit();}">${escapeHtml(r.content_md || '')}</textarea>
+              <textarea id="recInlineMdTextarea" aria-label="重要事项正文"
+                onkeydown="if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='s'){event.preventDefault();saveRecordInlineEdit();}"></textarea>
               <div class="rec-inline-preview" id="recInlineMdPreview">${renderSimpleMarkdown(r.content_md || '')}</div>
             </div>
           `;
@@ -8064,7 +8203,7 @@
                 <div style="display:flex;flex-wrap:wrap;gap:8px;">
                   ${files.map((f, fIdx) => `
                     <div style="display:inline-flex;align-items:center;gap:8px;padding:7px 11px;border-radius:8px;border:1px solid var(--border);background:var(--surface-alt);cursor:pointer;"
-                         onclick="STATE.activeRecordAttIndex=${fIdx}; renderActiveRecordCanvas();">
+                         onclick="selectRecordAttachment(${fIdx})">
                       ${fileKindTag(f.filename)}
                       <span style="font-size:13px;font-weight:600;color:var(--text);">${escapeHtml(f.filename)}</span>
                       <a class="btn btn-xs" href="/api/docs/${f.id}/download" onclick="event.stopPropagation()">下载</a>
@@ -8109,8 +8248,8 @@
           </div>
 
           <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-            ${STATE.can_edit ? `
-              <button class="btn btn-xs ${STATE.recInlineEdit ? 'btn-success' : 'btn-primary'}" onclick="toggleRecordInlineEdit()">${STATE.recInlineEdit ? '完成就地编辑' : '就地双栏编辑'}</button>
+            ${STATE.can_edit && !STATE.recInlineEdit ? `
+              <button class="btn btn-xs btn-primary" onclick="startRecordEdit()">就地双栏编辑</button>
               <button class="btn btn-xs" onclick="openRecordModal(${r.id})">属性</button>
               <label class="btn btn-xs btn-success" style="cursor:pointer;" title="直接挂载 Word / PDF / Excel 底数文件">
                 +挂载原件
@@ -8119,8 +8258,8 @@
               <button class="btn btn-xs" onclick="toggleRecordPin(${r.id}, ${!r.is_pinned})">${r.is_pinned ? '取消置顶' : '置顶'}</button>
             ` : ''}
             ${STATE.is_localhost ? `<button class="btn btn-xs" onclick="openLocalPath('folder', null, '${escapeJsAttr(r.folder_rel_path)}')">打开目录</button>` : ''}
-            <button class="btn btn-xs" onclick="copyText(STATE.activeRecordDetail?.content_md || '', '已复制重要事项正文！')">复制正文</button>
-            ${STATE.can_edit ? `<button class="btn btn-xs btn-danger-ghost" onclick="deleteImportantRecord(${r.id})" title="删除该重要事项" aria-label="删除">${ico('trash')}</button>` : ''}
+            <button class="btn btn-xs" onclick="copyText(_recordEditor ? _recordEditor.input.value : STATE.activeRecordDetail?.content_md || '', '已复制重要事项正文！')">复制正文</button>
+            ${STATE.can_edit && !STATE.recInlineEdit ? `<button class="btn btn-xs btn-danger-ghost" onclick="deleteImportantRecord(${r.id})" title="删除该重要事项" aria-label="删除">${ico('trash')}</button>` : ''}
           </div>
         </div>
 
@@ -8131,14 +8270,18 @@
       `;
     }
 
-    function openRecordModal(recordId = null) {
+    async function openRecordModal(recordId = null) {
+      if (_recordEditor && !await leaveRecordEditor()) return;
+      const editId = document.getElementById('editRecordId');
+      delete editId.dataset.revision;
       if (recordId) {
         const r = STATE.activeRecordDetail && STATE.activeRecordDetail.id === recordId
           ? STATE.activeRecordDetail
           : (STATE.important_records || []).find(x => x.id === recordId);
         if (!r) return;
         document.getElementById('recordModalTitle').textContent = `编辑重要事项记录 #${r.id}`;
-        document.getElementById('editRecordId').value = r.id;
+        editId.value = r.id;
+        if (r.revision) editId.dataset.revision = r.revision;
         document.getElementById('editRecordTitle').value = r.title || '';
         document.getElementById('editRecordCat').value = r.category || '';
         document.getElementById('editRecordTags').value = (r.tags || []).join(' ');
@@ -8159,6 +8302,16 @@
     }
 
     async function saveRecordModal() {
+      const controls = document.getElementById('recordModalBackdrop')
+        .querySelectorAll('input:enabled,select:enabled,textarea:enabled,button:enabled');
+      if (!controls.length) return;
+      controls.forEach(el => { el.disabled = true; });
+      try { await submitRecordModal(); }
+      catch (err) { showToast('保存失败：' + err.message, 6000); }
+      finally { controls.forEach(el => { el.disabled = false; }); }
+    }
+
+    async function submitRecordModal() {
       const rid = document.getElementById('editRecordId').value;
       const title = document.getElementById('editRecordTitle').value.trim();
       const cat = document.getElementById('editRecordCat').value;
@@ -8186,6 +8339,7 @@
       const payload = { title, category: cat, tags, content_md: content, is_pinned: isPinned, files };
       let res;
       if (rid) {
+        payload.expected_revision = document.getElementById('editRecordId').dataset.revision;
         res = await apiFetch(`/api/records/${rid}`, { method: 'PUT', body: JSON.stringify(payload) });
       } else {
         res = await apiFetch('/api/records', { method: 'POST', body: JSON.stringify(payload) });
@@ -8193,8 +8347,13 @@
       const _rfi = document.getElementById('editRecordFilesInput'); if (_rfi) _rfi.value = '';
       document.getElementById('recordModalBackdrop').style.display = 'none';
       if (res.record && res.record.id) {
+        ++_recordReqSeq;
+        STATE.recCategoryFilter = '';
+        document.getElementById('recTreeFilterInput').value = '';
         STATE.activeRecordId = res.record.id;
+        STATE.activeRecordAttIndex = -1;
         STATE.activeRecordDetail = res.record;
+        renderActiveRecordCanvas();
       }
       await loadBootstrap();
       showToast('重要事项记录已保存并生成直读视图！');
@@ -8204,7 +8363,7 @@
       if (!fileList || fileList.length === 0) return;
       showToast('正在流式上传并解析原件结构...');
       const res = await uploadFilesFormData(`/api/records/${recordId}/files`, fileList);
-      if (res && res.record) {
+      if (!_recordEditor && recordId === STATE.activeRecordId && res?.record?.id === recordId) {
         STATE.activeRecordDetail = res.record;
         renderActiveRecordCanvas();
       }
@@ -8217,7 +8376,10 @@
         method: 'PUT',
         body: JSON.stringify({ is_pinned: isPinned })
       });
-      if (res.record) STATE.activeRecordDetail = res.record;
+      if (!_recordEditor && recordId === STATE.activeRecordId && res.record?.id === recordId) {
+        STATE.activeRecordDetail = res.record;
+        renderActiveRecordCanvas();
+      }
       await loadBootstrap();
     }
 
@@ -8232,8 +8394,10 @@
       });
       if (!dlg || !dlg.confirmed) return;
       await apiFetch(`/api/records/${recordId}?delete_disk=${dlg.checked ? '1' : '0'}`, { method: 'DELETE' });
-      STATE.activeRecordId = null;
-      STATE.activeRecordDetail = null;
+      if (!_recordEditor && STATE.activeRecordId === recordId) {
+        ++_recordReqSeq;
+        STATE.activeRecordId = STATE.activeRecordDetail = null;
+      }
       await loadBootstrap();
       showToast('已删除该条重要事项记录');
     }
