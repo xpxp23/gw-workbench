@@ -471,6 +471,8 @@ def _check_workspace_contents(conn: sqlite3.Connection, root: Path) -> None:
 
 def _bind_workspace(conn: sqlite3.Connection, cfg: Dict[str, Any]) -> Tuple[Path, Path, str]:
     root = _workspace_path(cfg)
+    conn.execute("CREATE TABLE IF NOT EXISTS workspace_readme_versions ("
+                 "kind TEXT NOT NULL, owner_id INTEGER NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(kind,owner_id))")
     conn.execute("CREATE TABLE IF NOT EXISTS workspace_identity ("
                  "singleton INTEGER PRIMARY KEY CHECK(singleton=1), workspace_id TEXT NOT NULL, root_path TEXT NOT NULL)")
     row = conn.execute("SELECT workspace_id, root_path FROM workspace_identity WHERE singleton=1").fetchone()
@@ -1090,7 +1092,117 @@ def list_physical_categories(scope: str = "task") -> List[str]:
 
 
 # ==================== 物理目录说明文件双向读写引擎 ====================
-def write_task_readme_file(conn: sqlite3.Connection, task_id: int) -> None:
+_README_SPECS = {
+    "tasks": ("00_事项要求与进展.md", "gw_task_id"),
+    "archives": ("00_存档说明与纪要.md", "gw_archive_id"),
+    "important_records": ("00_重要事项内容.md", "gw_record_id"),
+}
+
+
+class ReadmeConflict(RuntimeError):
+    """说明文件有尚未合并的本地修改；不能用旧的网页内容覆写。"""
+
+
+def _remember_readme(conn, table, owner, digest):
+    conn.execute("INSERT OR REPLACE INTO workspace_readme_versions(kind,owner_id,digest) VALUES (?,?,?)",
+                 (table, owner, digest))
+
+
+def _readme_pending(conn, table, row, path, digest):
+    saved = conn.execute("SELECT digest FROM workspace_readme_versions WHERE kind=? AND owner_id=?",
+                         (table, row["id"])).fetchone()
+    if saved:
+        return saved[0] != digest
+    # 升级前只记录了 0.01s 精度的 mtime；首次确认后不再用宽松的时间差判断。
+    mtime = path.stat().st_mtime
+    if row["readme_mtime"] in (mtime, round(mtime, 2)):
+        _remember_readme(conn, table, row["id"], digest)
+        return False
+    return True
+
+
+def _readme_digest(path):
+    with path.open("rb") as stream:
+        return hashlib.sha256(stream.read()).hexdigest()
+
+
+def _import_readme(conn, table, row, path, *, strict=False):
+    """只认同一个实体的说明文件。反向解析与联动要么全成，要么全部回滚。"""
+    if not path.is_file():
+        return False
+    try:
+        digest = _readme_digest(path)
+        if not _readme_pending(conn, table, row, path, digest):
+            return False
+        if _extract_anchor_id(path, _README_SPECS[table][1]) != row["id"]:
+            raise ReadmeConflict("本地说明文件的编号与当前记录不一致，未覆盖文件。")
+        parse = {"tasks": _parse_and_reverse_sync_readme,
+                 "archives": _parse_and_reverse_sync_archive_readme,
+                 "important_records": _parse_and_reverse_sync_record_readme}[table]
+        if not conn.in_transaction:
+            conn.execute("BEGIN")
+        conn.execute("SAVEPOINT import_readme")
+        try:
+            if not parse(conn, row["id"], path) or _readme_digest(path) != digest:
+                raise ReadmeConflict("本地说明文件正在编辑或格式异常，未覆盖文件。")
+            _remember_readme(conn, table, row["id"], digest)
+        except Exception:
+            conn.execute("ROLLBACK TO import_readme")
+            raise
+        finally:
+            conn.execute("RELEASE import_readme")
+        return True
+    except (OSError, ReadmeConflict) as e:
+        if strict:
+            raise ReadmeConflict("本地说明文件已变动或暂不可用。请先核对原件并同步，再重试。") from e
+        logger.warning("跳过无法安全同步的说明文件 %s：%s", path, e)
+        return False
+
+
+def _before_readme_edit(conn, table, row, body):
+    """先导入本地编辑；只合并不同字段和追加操作，同一字段冲突保留磁盘原件。"""
+    path = get_workspace_root() / row["folder_rel_path"] / _README_SPECS[table][0]
+    if not _import_readme(conn, table, row, path, strict=True):
+        return row
+    latest = conn.execute(f"SELECT * FROM {table} WHERE id=?", (row["id"],)).fetchone()
+    fields = set(body) & set(row.keys())
+    if table == "tasks":
+        if any(k.endswith("progress") and k != "append_progress" for k in body) or "progress_logs" in body:
+            fields.add("progress_json")
+        if any("check" in k and k != "append_check_text" for k in body):
+            fields.add("checklist_json")
+    if table == "important_records" and "content" in body:
+        fields.add("content_md")
+    if any(row[key] != latest[key] and latest[key] != body.get(key) for key in fields):
+        raise ReadmeConflict("本地与网页同时修改了相同内容。已保留本地原件，请先同步并核对后再保存。")
+    return latest
+
+
+def _write_readme(conn, table, row, path, lines):
+    data = ("\n".join(lines) + "\n").encode("utf-8")
+    digest = hashlib.sha256(data).hexdigest()
+    temp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="wb", dir=str(path.parent), prefix=".gw-note-", delete=False) as tmp:
+            temp_path = Path(tmp.name)
+            tmp.write(data)
+        if path.exists():
+            current = _readme_digest(path)
+            if _readme_pending(conn, table, row, path, current):
+                # 关联附件变化无需替换尚未导入的本地说明，下一次同步优先读原件。
+                logger.warning("本地说明有未同步的变更，已保留原件：%s", path)
+                return False
+            shutil.copymode(path, temp_path)
+        os.replace(str(temp_path), str(path))
+        conn.execute(f"UPDATE {table} SET readme_mtime=? WHERE id=?", (path.stat().st_mtime, row["id"]))
+        _remember_readme(conn, table, row["id"], digest)
+        return True
+    finally:
+        if temp_path is not None:
+            temp_path.unlink(missing_ok=True)
+
+
+def write_task_readme_file(conn: sqlite3.Connection, task_id: int) -> Optional[bool]:
     """在工作事项对应的本地物理文件夹中生成/更新 `00_事项要求与进展.md`"""
     row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
     if not row:
@@ -1180,13 +1292,10 @@ def write_task_readme_file(conn: sqlite3.Connection, task_id: int) -> None:
             "```",
         ])
 
-    readme_path = folder_path / "00_事项要求与进展.md"
-    readme_path.write_text("\n".join(md_lines) + "\n", encoding="utf-8")
-    new_mtime = round(readme_path.stat().st_mtime, 2)
-    conn.execute("UPDATE tasks SET readme_mtime = ? WHERE id = ?", (new_mtime, task_id))
+    return _write_readme(conn, "tasks", row, folder_path / "00_事项要求与进展.md", md_lines)
 
 
-def write_archive_readme_file(conn: sqlite3.Connection, archive_id: int) -> None:
+def write_archive_readme_file(conn: sqlite3.Connection, archive_id: int) -> Optional[bool]:
     """在【资料存档】归档包物理文件夹中生成/更新 `00_存档说明与纪要.md`"""
     row = conn.execute("SELECT * FROM archives WHERE id = ?", (archive_id,)).fetchone()
     if not row:
@@ -1226,13 +1335,10 @@ def write_archive_readme_file(conn: sqlite3.Connection, archive_id: int) -> None
     else:
         md_lines.append("- （可将录音、现场照片、PPT课件或Word纪要直接放入此文件夹）")
 
-    readme_path = folder_path / "00_存档说明与纪要.md"
-    readme_path.write_text("\n".join(md_lines) + "\n", encoding="utf-8")
-    new_mtime = round(readme_path.stat().st_mtime, 2)
-    conn.execute("UPDATE archives SET readme_mtime = ? WHERE id = ?", (new_mtime, archive_id))
+    return _write_readme(conn, "archives", row, folder_path / "00_存档说明与纪要.md", md_lines)
 
 
-def write_record_readme_file(conn: sqlite3.Connection, record_id: int) -> None:
+def write_record_readme_file(conn: sqlite3.Connection, record_id: int) -> Optional[bool]:
     """在【重要事项记录】物理文件夹中生成/更新 `00_重要事项内容.md`"""
     row = conn.execute("SELECT * FROM important_records WHERE id = ?", (record_id,)).fetchone()
     if not row:
@@ -1257,10 +1363,7 @@ def write_record_readme_file(conn: sqlite3.Connection, record_id: int) -> None:
         "## 正文内容",
         (row["content_md"] or "").strip() or "（详见本目录下挂载的 Word / PDF / Excel 原件）",
     ]
-    readme_path = folder_path / "00_重要事项内容.md"
-    readme_path.write_text("\n".join(md_lines) + "\n", encoding="utf-8")
-    new_mtime = round(readme_path.stat().st_mtime, 2)
-    conn.execute("UPDATE important_records SET readme_mtime = ? WHERE id = ?", (new_mtime, record_id))
+    return _write_readme(conn, "important_records", row, folder_path / "00_重要事项内容.md", md_lines)
 
 
 def _extract_anchor_id(readme_path: Path, tag_name: str = "gw_task_id") -> Optional[int]:
@@ -1908,14 +2011,8 @@ def sync_filesystem(force: bool = False) -> Dict[str, int]:
                                 t_obj["category"] = cat_name
                                 stats["moved_tasks"] += 1
 
-                            if readme_f.is_file():
-                                disk_rm_mtime = round(readme_f.stat().st_mtime, 2)
-                                db_rm_mtime = float(t_obj.get("readme_mtime") or 0.0)
-                                if db_rm_mtime > 0 and abs(disk_rm_mtime - db_rm_mtime) > 0.5:
-                                    if _parse_and_reverse_sync_readme(conn, anchored_tid, readme_f):
-                                        stats["reverse_synced_tasks"] += 1
-                                elif db_rm_mtime == 0:
-                                    conn.execute("UPDATE tasks SET readme_mtime = ? WHERE id = ?", (disk_rm_mtime, anchored_tid))
+                            if _import_readme(conn, "tasks", t_obj, readme_f):
+                                stats["reverse_synced_tasks"] += 1
 
                             task_folder_map[rel_dir] = t_obj
 
@@ -1926,8 +2023,10 @@ def sync_filesystem(force: bool = False) -> Dict[str, int]:
                         if f_abs.exists() and f_abs.is_dir() and not f_abs.is_symlink():
                             task_folder_map[f_rel] = t_obj
                             readme_f = f_abs / "00_事项要求与进展.md"
-                            if not readme_f.exists() or _extract_anchor_id(readme_f, "gw_task_id") is None:
+                            if not readme_f.exists():
                                 write_task_readme_file(conn, tid)
+                            elif _extract_anchor_id(readme_f, "gw_task_id") != tid:
+                                stats["conflicts"] = stats.get("conflicts", 0) + 1
 
                 dirty_task_readme_ids: Set[int] = set()
                 for cat_dir in sorted(ws_root.iterdir()):
@@ -2020,11 +2119,7 @@ def sync_filesystem(force: bool = False) -> Dict[str, int]:
                                                         existing_docs[new_rp] = rec_m
                                         arch_obj["folder_rel_path"] = rel_bundle
                                         arch_obj["category"] = acat_name
-                                    if rm_path.is_file():
-                                        disk_mtime = round(rm_path.stat().st_mtime, 2)
-                                        db_mtime = float(arch_obj.get("readme_mtime") or 0.0)
-                                        if db_mtime > 0 and abs(disk_mtime - db_mtime) > 0.5:
-                                            _parse_and_reverse_sync_archive_readme(conn, aid, rm_path)
+                                    _import_readme(conn, "archives", arch_obj, rm_path)
                                 else:
                                     folder_title = bundle_dir.name
                                     m_dt = re.match(r"^(\d{4}-\d{2}-\d{2})[_\s]+(.+)$", folder_title)
@@ -2106,11 +2201,7 @@ def sync_filesystem(force: bool = False) -> Dict[str, int]:
                                                         existing_docs[new_rp] = rec_m
                                         rec_obj["folder_rel_path"] = rel_rec
                                         rec_obj["category"] = rcat_name
-                                    if rm_path.is_file():
-                                        disk_mtime = round(rm_path.stat().st_mtime, 2)
-                                        db_mtime = float(rec_obj.get("readme_mtime") or 0.0)
-                                        if db_mtime > 0 and abs(disk_mtime - db_mtime) > 0.5:
-                                            _parse_and_reverse_sync_record_readme(conn, rid, rm_path)
+                                    _import_readme(conn, "important_records", rec_obj, rm_path)
                                 else:
                                     cur_r = conn.execute(
                                         """
@@ -3292,6 +3383,7 @@ def append_files_to_archive(archive_id: int, files_list: List[Dict[str, Any]], n
             a_row = conn.execute("SELECT * FROM archives WHERE id = ?", (archive_id,)).fetchone()
             if not a_row:
                 return None
+            a_row = _before_readme_edit(conn, "archives", a_row, {})
             bundle_dir = ws_root / a_row["folder_rel_path"]
             bundle_dir.mkdir(parents=True, exist_ok=True)
             tags = json.loads(a_row["tags_json"] or "[]")
@@ -3406,6 +3498,7 @@ def upsert_important_record(payload: Dict[str, Any], record_id: Optional[int] = 
                 existing_row = conn.execute("SELECT * FROM important_records WHERE title = ?", (title,)).fetchone()
 
             if existing_row:
+                existing_row = _before_readme_edit(conn, "important_records", existing_row, payload)
                 rid = int(existing_row["id"])
                 old_cat = existing_row["category"]
                 old_title = existing_row["title"]
@@ -4383,6 +4476,8 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
             handler(path, *args)
         except WorkspaceUnavailable as e:
             self._send_json({"error": str(e), "code": "workspace_offline"}, status=409)
+        except ReadmeConflict as e:
+            self._send_json({"error": str(e), "code": "readme_conflict"}, status=409)
 
     def do_GET(self) -> None:
         if not self._guard_ip():
@@ -6417,6 +6512,8 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                         t = conn.execute("SELECT * FROM tasks WHERE id = ?", (tid,)).fetchone()
                         if not t:
                             continue
+                        if action in ("archive", "reopen", "move_category", "set_priority"):
+                            t = _before_readme_edit(conn, "tasks", t, {})
                         if action == "archive":
                             new_cat, new_rel = _move_task_folder_to_category(
                                 conn, ws_root, tid, t["category"], new_status="archived",
@@ -7249,7 +7346,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                     if not row:
                         self._send_json({"error": "资料存档包不存在"}, status=404)
                         return
-                    a = dict(row)
+                    a = dict(_before_readme_edit(conn, "archives", row, body))
                     new_title = sanitize_filename(body.get("title") if body.get("title") is not None else a["title"])
                     new_date = str(body.get("archive_date") if body.get("archive_date") is not None else a["archive_date"]).strip()
                     new_cat = sanitize_filename(body.get("category") if body.get("category") is not None else a["category"])
@@ -7394,7 +7491,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                         self._send_json({"error": "事项不存在"}, status=404)
                         return
 
-                    t = dict(row)
+                    t = dict(_before_readme_edit(conn, "tasks", row, body))
                     new_title = sanitize_filename(body.get("title") if body.get("title") is not None else t["title"])
                     new_cat = sanitize_filename(body.get("category") if body.get("category") is not None else t["category"])
                     new_status = body.get("status") if body.get("status") is not None else t["status"]
@@ -7516,7 +7613,9 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                             task_id,
                         ),
                     )
-                    write_task_readme_file(conn, task_id)
+                    if set(body) - {"is_pinned", "is_collapsed"}:
+                        if write_task_readme_file(conn, task_id) is False:
+                            raise ReadmeConflict("本地说明在保存时发生变化，已保留原件。请先同步再重试。")
                     sync_schedules_on_task_status_change(conn, task_id, t["status"], new_status)
                     conn.commit()
                     updated_row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()

@@ -357,3 +357,63 @@ class WorkspaceTest(unittest.TestCase):
         self.sync()
         self.assertFalse(self.query("SELECT * FROM tasks"))
         self.assertEqual([r["task_id"] for r in self.query("SELECT task_id FROM schedules")], [None, None])
+
+    def test_pending_local_text_merges_with_pin_and_independent_web_progress(self):
+        t = self.new_task()
+        rm = self.ws / t["folder_rel_path"] / "00_事项要求与进展.md"
+        url = "/api/tasks/%d" % t["id"]
+        self.edit_readme(rm, "初始摘要", "本地新摘要", preserve_time=True)
+        original = rm.read_bytes()
+        self.request("PUT", url, {"is_pinned": True})
+        self.assertEqual(rm.read_bytes(), original)
+        self.assertEqual(self.query("SELECT summary FROM tasks")[0]["summary"], "本地新摘要")
+        self.edit_readme(rm, "本地新摘要", "离线摘要", preserve_time=True)
+        self.edit_readme(rm, "- （暂无进展记录）", "- 本地同事补录", preserve_time=True)
+        self.request("PUT", url, {"append_progress": "页面补录"})
+        self.sync()
+        row = self.query("SELECT summary,progress_json FROM tasks")[0]
+        self.assertEqual(row["summary"], "离线摘要")
+        self.assertEqual([r["text"] for r in json.loads(row["progress_json"])], ["页面补录", "本地同事补录"])
+        for text in ("离线摘要", "本地同事补录", "页面补录"):
+            self.assertIn(text, rm.read_text(encoding="utf8"))
+
+    def test_same_field_in_two_editors_never_overwrites_local_readme(self):
+        for table, item, target, field, old in [
+            ("tasks", self.new_task(), "tasks", "summary", "初始摘要"),
+            ("archives", app.create_archive_record({"title": "会议存档", "notes_md": "原纪要"}),
+             "archives", "notes_md", "原纪要"),
+            ("important_records", app.upsert_important_record({"title": "记录", "content_md": "原正文"}),
+             "records", "content_md", "原正文")
+        ]:
+            with self.subTest(table=table):
+                rm = self.ws / item["folder_rel_path"] / app._README_SPECS[table][0]
+                self.edit_readme(rm, old, "本地必须保留", preserve_time=True)
+                before = rm.read_bytes()
+                response = self.request("PUT", "/api/%s/%d" % (target, item["id"]), {field: "网页修改"}, status=409)
+                self.assertEqual(response["code"], "readme_conflict")
+                self.assertEqual(rm.read_bytes(), before)
+                self.sync()
+                self.assertEqual(self.query("SELECT " + field + " FROM " + table)[0][field], "本地必须保留")
+
+    def test_local_change_between_edit_and_write_aborts_web_overwrite(self):
+        t = self.new_task()
+        rm = self.ws / t["folder_rel_path"] / "00_事项要求与进展.md"
+        original = app._write_readme
+        def edit_while_saving(*args):
+            self.edit_readme(rm, "初始摘要", "保存时的本地编辑")
+            return original(*args)
+        with mock.patch.object(app, "_write_readme", side_effect=edit_while_saving):
+            self.request("PUT", "/api/tasks/%d" % t["id"], {"summary": "过期网页"}, status=409)
+        self.assertIn("保存时的本地编辑", rm.read_text(encoding="utf8"))
+        self.sync()
+        self.assertEqual(self.query("SELECT summary FROM tasks")[0]["summary"], "保存时的本地编辑")
+
+    def test_failed_link_update_rolls_back_import_and_retries(self):
+        t = self.new_task()
+        rm = self.ws / t["folder_rel_path"] / "00_事项要求与进展.md"
+        self.edit_readme(rm, "🔄 进行中", "✅ 已完成（归档）")
+        with mock.patch.object(app, "sync_schedules_on_task_status_change", side_effect=RuntimeError("fixture")):
+            self.sync()
+        self.assertEqual(self.query("SELECT status FROM tasks")[0]["status"], "in_progress")
+        self.sync()
+        self.assertEqual(self.query("SELECT status FROM tasks")[0]["status"], "archived")
