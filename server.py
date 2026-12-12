@@ -51,6 +51,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Set, Tuple
 
+import gw_runtime
 from gw_parser import (
     extract_document_text,
     extract_structured_preview,
@@ -98,7 +99,7 @@ from schedule_store import (
     build_schedule_digest,
 )
 
-VERSION = (Path(__file__).resolve().parent / "VERSION").read_text(encoding="utf-8").strip() if (Path(__file__).resolve().parent / "VERSION").exists() else "3.4.0"
+VERSION = (Path(__file__).resolve().parent / "VERSION").read_text(encoding="utf-8").strip() if (Path(__file__).resolve().parent / "VERSION").exists() else "未标记"
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data"
 DB_PATH = DATA_DIR / "workbench.db"
@@ -4429,6 +4430,11 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
         path = parsed_url.path
         qs = urllib.parse.parse_qs(parsed_url.query)
 
+        if path == gw_runtime.READY_PATH and self._is_localhost():
+            state = getattr(self.server, "gw_state", {})
+            self._send_json(state, status=200 if state.get("phase") == "ready" else 503)
+            return
+
         if path.startswith("/api/"):
             self._run_workspace_api(self.handle_api_get, path, qs)
             return
@@ -8013,44 +8019,50 @@ def purge_demo_data(delete_disk: bool = True) -> Dict[str, int]:
 
 
 def run_server(port: Optional[int] = None) -> None:
-    # 本机补丁：start.sh 用 `nohup … > data/server.log` 启动，stdout 被重定向成块缓冲，
-    # 启动横幅要等缓冲区写满才落盘，导致日志长期为空、出问题无从排查。改为行缓冲。
-    try:
-        sys.stdout.reconfigure(line_buffering=True)
-    except Exception:
-        pass
-    cfg = load_config()
-    init_db()
-    # 示例数据只在首次全新部署时灌一次；正常使用环境（含本机升级后的库）绝不会自动生成
-    seed_demo_data_if_empty()
-    sync_filesystem(force=True)
-    check_and_spawn_all_recurring()
-    start_background_sync_thread(interval=15.0)
+    listen_port = gw_runtime.resolve_port(DATA_DIR, port)
+    address = "127.0.0.1" if os.getenv("GW_LOCAL_ONLY") == "1" else "0.0.0.0"
+    # 先取得实例锁并绑定端口。端口占用时绝不先迁移数据库、生成示例或同步文件。
+    with gw_runtime.bound_service(DATA_DIR, address, listen_port, WorkbenchHTTPRequestHandler) as httpd:
+        cfg = load_config()
+        init_db()
+        if gw_runtime.stop_requested(httpd, DATA_DIR):
+            return
+        is_available = globals().get("workspace_is_available")
+        available = is_available is None or is_available()
+        if available:
+            seed_demo_data_if_empty()
+            sync_filesystem(force=True)
+            if gw_runtime.stop_requested(httpd, DATA_DIR):
+                return
+            check_and_spawn_all_recurring()
 
-    listen_port = port or int(cfg.get("port", 8090))
-    lan_ip = get_lan_ip()
-    server = ThreadingHTTPServer(("0.0.0.0", listen_port), WorkbenchHTTPRequestHandler)
-    print("=" * 72)
-    print(f"  🚀 公文与材料智能工作台 (GW-Workbench v{VERSION}) 已启动")
-    print(f"  👉 本机主理人直连 (自动免密编辑 & WPS直连): http://127.0.0.1:{listen_port}")
-    print(f"  👉 局域网同事访问地址: http://{lan_ip}:{listen_port}")
-    _wl_rules = parse_whitelist_rules(cfg.get("ip_whitelist"))
-    if _wl_rules:
-        print(f"  🛡️  IP 白名单已启用，允许 {len(_wl_rules)} 条规则；不在名单内的访问将被直接断开")
-    else:
-        print("  ⚠️  IP 白名单为空，局域网内任意设备均可尝试访问（仅受密码保护）")
-    print(f"  📂 本地物理资料库目录: {get_workspace_root(cfg)}")
-    print(f"  🤖 原生 MCP Server 启动命令: python3 {(BASE_DIR / 'wb.py')} mcp")
-    print("=" * 72)
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        print("\n正在关闭服务...")
-        _BG_SYNC_STOP.set()
-        server.server_close()
+        def announce():
+            print(f"公文与材料智能工作台 (GW-Workbench v{VERSION}) 已启动")
+            print(f"本机访问：http://127.0.0.1:{listen_port}")
+            if address == "0.0.0.0":
+                print(f"局域网访问：http://{get_lan_ip()}:{listen_port}")
+                rules = parse_whitelist_rules(cfg.get("ip_whitelist"))
+                print(f"IP 白名单已启用，允许 {len(rules)} 条规则。" if rules else
+                      "提醒：IP 白名单为空，请确认局域网访问设置。")
+            if available:
+                print(f"本地资料库：{get_workspace_root(cfg)}")
+            else:
+                print("资料库未挂载或身份不一致，已暂停同步。请在本机设置中重新定位原资料库。")
+            print(f"原生 MCP Server 启动命令：python3 {BASE_DIR / 'wb.py'} mcp", flush=True)
+
+        _BG_SYNC_STOP.clear()
+        worker = start_background_sync_thread(interval=15.0)
+        try:
+            gw_runtime.serve(httpd, DATA_DIR, announce)
+        finally:
+            print("正在等待已接收的请求和后台任务完成…", flush=True)
+            _BG_SYNC_STOP.set()
+            worker.join()
 
 
 if __name__ == "__main__":
-    import sys
-    custom_port = int(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1].isdigit() else None
-    run_server(custom_port)
+    try:
+        run_server(gw_runtime.resolve_port(DATA_DIR, sys.argv[1] if len(sys.argv) > 1 else None))
+    except (ValueError, RuntimeError, OSError) as exc:
+        print(f"工作台启动或运行失败：{exc}", file=sys.stderr)
+        sys.exit(1)

@@ -2809,7 +2809,12 @@ def main() -> None:
     p_mcp.set_defaults(func=lambda _args: run_mcp_stdio_server())
 
     args = parser.parse_args()
-    args.func(args)
+    from gw_runtime import cli_lock, InstanceBusy
+    try:
+        with cli_lock(DATA_DIR):
+            args.func(args)
+    except InstanceBusy:
+        parser.error("工作台正在备份或维护，请在维护结束后再试。")
 
 
 if __name__ == "__main__":
