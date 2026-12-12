@@ -2799,6 +2799,51 @@ def _id_batches(conn: sqlite3.Connection, ids: List[int]):
         yield ids[offset:offset + size]
 
 
+# 工作台导航与筛选要覆盖所有待办，但卡片正文、空目录扫描只属于当前页。
+# 旧 API 默认仍给出原有完整结构；compact 模式中的文件行按 columns 描述，传输一次。
+_TASK_PAGE_SIZE = 40
+
+
+def _workbench_index(conn: sqlite3.Connection) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    tasks = []
+    for row in conn.execute(
+            "SELECT id,title,category,doc_number,issuing_org,priority,deadline,status,is_pinned,"
+            "is_collapsed,folder_rel_path,created_at,updated_at,completed_at,"
+            "COALESCE(raw_notice_text,'')<>'' AS has_notice FROM tasks ORDER BY is_pinned DESC,id DESC"):
+        task = dict(row)
+        task["deadline_info"] = compute_deadline_badge(task["deadline"], task["status"])
+        tasks.append(task)
+    files = conn.execute(
+        # 标准相对路径可由已下发的父目录和文件名无损拼回；非标准/多层目录原样保留。
+        "SELECT d.id,d.task_id,d.filename,d.doc_role,d.sub_folder,d.is_starred,d.is_pinned,d.file_size,"
+        "d.updated_at,CASE WHEN d.rel_path=t.folder_rel_path||'/'||d.filename THEN NULL "
+        "ELSE d.rel_path END AS rel_path FROM documents d JOIN tasks t ON t.id=d.task_id "
+        "ORDER BY d.is_starred DESC,d.id DESC"
+    )
+    return tasks, {"columns": [d[0] for d in files.description], "rows": [tuple(r) for r in files]}
+
+
+def _workbench_details(conn: sqlite3.Connection, ids: List[int], root: Path) -> List[Dict[str, Any]]:
+    """仅补本页卡片字段。通知原文由单条详情接口读取，不能拿摘要冒充可编辑正文。"""
+    data = []
+    for batch in _id_batches(conn, ids):
+        marks = ",".join("?" for _ in batch)
+        rows = conn.execute(
+            "SELECT id,source_channel,summary,checklist_json,progress_json,folder_rel_path,status "
+            f"FROM tasks WHERE id IN ({marks})", batch)
+        for row in rows:
+            rel = row["folder_rel_path"] or ""
+            folders = _list_task_subfolders_cached(root, rel) if rel and row["status"] != "archived" else []
+            data.append({
+                "id": row["id"], "source_channel": row["source_channel"], "summary": row["summary"],
+                "checklist": json.loads(row["checklist_json"] or "[]"),
+                "progress_logs": json.loads(row["progress_json"] or "[]"),
+                "folder_abs_path": _fast_abs_path(root, rel),
+                "material_folders": [{"name": name} for name in folders],
+            })
+    return data
+
+
 def _docs_for_owners(conn: sqlite3.Connection, owner: str, ids: List[int],
                      root: Path) -> Dict[int, List[Dict[str, Any]]]:
     if owner not in ("task_id", "archive_id", "record_id"):
@@ -4685,6 +4730,8 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                 return
             # v3.4.1 性能优化：WAL 读并发不抢写锁；默认只下发关联附件与置顶文件，4000+ 历史公文库改走 /api/docs 服务端分页
             include_all_docs = (qs.get("include_all_docs") or [""])[0] == "1"
+            compact = not include_all_docs and (qs.get("compact") or [""])[0] == "1"
+            file_index = None
             with _SYNC_STATE_LOCK:
                 sync_stats = dict(_LAST_SYNC_STATS)
             categories = list_physical_categories(scope="task")
@@ -4696,7 +4743,15 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                 conn.execute("BEGIN")
                 revision = _state_revision(conn, cfg, can_edit, (categories, archive_categories, record_categories))
                 search_mode = "fts5" if _has_fts(conn) else "literal"
-                if include_all_docs:
+                if compact:
+                    tasks, file_index = _workbench_index(conn)
+                    # 存档与重要事项的附件同样只传一份；媒体及标签由资料卡片使用。
+                    doc_rows = conn.execute(
+                        "SELECT id,task_id,archive_id,record_id,filename,rel_path,category,doc_role,"
+                        "sub_folder,file_type,file_size,mtime,tags_json,is_starred,is_pinned,created_at,updated_at "
+                        "FROM documents WHERE (task_id IS NULL AND is_pinned=1) "
+                        "OR archive_id IS NOT NULL OR record_id IS NOT NULL ORDER BY is_starred DESC,id DESC")
+                elif include_all_docs:
                     doc_rows = conn.execute(f"SELECT {DOC_LIGHT_COLS} FROM documents ORDER BY is_starred DESC, id DESC").fetchall()
                 else:
                     doc_rows = conn.execute(
@@ -4711,19 +4766,20 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                 docs_by_task: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
                 docs_by_archive: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
                 docs_by_record: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
-                for _d in docs:
-                    if _d.get("task_id"):
-                        docs_by_task[int(_d["task_id"])].append(_d)
-                    if _d.get("archive_id"):
-                        docs_by_archive[int(_d["archive_id"])].append(_d)
-                    if _d.get("record_id"):
-                        docs_by_record[int(_d["record_id"])].append(_d)
+                if not compact:
+                    for _d in docs:
+                        if _d.get("task_id"):
+                            docs_by_task[int(_d["task_id"])].append(_d)
+                        if _d.get("archive_id"):
+                            docs_by_archive[int(_d["archive_id"])].append(_d)
+                        if _d.get("record_id"):
+                            docs_by_record[int(_d["record_id"])].append(_d)
 
-                rows = conn.execute("SELECT * FROM tasks ORDER BY is_pinned DESC, id DESC").fetchall()
-                tasks = [
-                    serialize_task(conn, r, include_refs=False, preloaded_docs=docs, ws_root=ws_root, docs_by_task=docs_by_task)
-                    for r in rows
-                ]
+                    rows = conn.execute("SELECT * FROM tasks ORDER BY is_pinned DESC, id DESC").fetchall()
+                    tasks = [
+                        serialize_task(conn, r, include_refs=False, preloaded_docs=docs, ws_root=ws_root, docs_by_task=docs_by_task)
+                        for r in rows
+                    ]
 
                 def task_sort_key(t: Dict[str, Any]):
                     status_order = {"in_progress": 0, "pending": 1, "archived": 2}.get(t["status"], 1)
@@ -4768,6 +4824,8 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
             self._send_json({
                 "version": VERSION,
                 "state_hash": revision,
+                "task_file_index": file_index,
+                "task_page_size": _TASK_PAGE_SIZE,
                 "search_mode": search_mode,
                 "can_view": can_view,
                 "can_edit": can_edit,
@@ -4805,6 +4863,18 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/tasks":
+            if (qs.get("view") or [""])[0] == "workbench":
+                raw_ids = (qs.get("ids") or [""])[0].split(",")
+                if (len(raw_ids) > _TASK_PAGE_SIZE or
+                        any(not re.fullmatch(r"[1-9][0-9]{0,17}", v) for v in raw_ids)):
+                    self._send_json({"error": f"请一次指定 1 至 {_TASK_PAGE_SIZE} 个有效事项编号"}, status=400)
+                    return
+                ids = list(dict.fromkeys(int(v) for v in raw_ids))
+                with db_conn() as conn:
+                    conn.execute("BEGIN")
+                    rows = _workbench_details(conn, ids, get_workspace_root(cfg))
+                self._send_json({"tasks": rows})
+                return
             status_filter = (qs.get("status") or [""])[0]
             cat_filter = (qs.get("category") or [""])[0]
             ws_root = get_workspace_root(cfg)
@@ -6550,6 +6620,22 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
             action = str(body.get("action") or "").strip()
             if not task_ids:
                 self._send_json({"error": "请选择至少一条待办事项"}, status=400)
+                return
+            if action == "collapse_page":
+                if len(task_ids) > _TASK_PAGE_SIZE or not isinstance(body.get("is_collapsed"), bool):
+                    self._send_json({"error": "请指定当前页事项和折叠状态"}, status=400)
+                    return
+                ids = list(dict.fromkeys(task_ids))
+                with DB_LOCK, db_conn() as conn:
+                    # 仅保存视图偏好，不触发业务改名、更新时间、日程联动或重写说明。
+                    rows = conn.executemany("UPDATE tasks SET is_collapsed=? WHERE id=?",
+                                            [(int(body["is_collapsed"]), tid) for tid in ids])
+                    if rows.rowcount != len(ids):
+                        conn.rollback()
+                        self._send_json({"error": "事项已变化，请刷新后重试"}, status=409)
+                        return
+                    conn.commit()
+                self._send_json({"ok": True, "updated": len(ids)})
                 return
             ws_root = get_workspace_root(cfg)
             now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")

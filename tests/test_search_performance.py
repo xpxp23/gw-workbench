@@ -52,6 +52,33 @@ class SearchPerformance(unittest.TestCase):
                 return json.load(res)
         return get
 
+    def test_compact_index_keeps_filters_and_defers_only_detail(self):
+        app, get = self.app, self.http()
+        with app.db_conn() as c:
+            c.execute("INSERT INTO tasks(id,title,folder_rel_path,raw_notice_text,summary,created_at,updated_at) "
+                      "VALUES(1,'测试','01/新任务','完整通知','摘要',?,?)", (self.stamp, self.stamp))
+            c.execute("INSERT INTO documents(task_id,filename,rel_path,doc_role,created_at,updated_at) "
+                      "VALUES (1,'附件.txt','01/新任务/二级/附件.txt','draft',?,?)", (self.stamp, self.stamp))
+            c.commit()
+        base = get("/api/bootstrap?compact=1")
+        self.assertNotIn("raw_notice_text", base["tasks"][0])
+        self.assertNotIn("summary", base["tasks"][0])
+        self.assertTrue(base["tasks"][0]["has_notice"])
+        files = base["task_file_index"]
+        f = dict(zip(files["columns"], files["rows"][0]))
+        self.assertEqual(f["rel_path"], "01/新任务/二级/附件.txt")
+        self.assertEqual(f["filename"], "附件.txt")
+        page = get("/api/tasks?view=workbench&ids=1")["tasks"][0]
+        self.assertEqual(page["summary"], "摘要")
+        self.assertNotIn("raw_notice_text", page)
+        self.assertEqual(get("/api/tasks/1")["task"]["raw_notice_text"], "完整通知")
+        for suffix in ("", "?compact=1&include_all_docs=1"):
+            legacy = get("/api/bootstrap" + suffix)
+            self.assertEqual(legacy["tasks"][0]["raw_notice_text"], "完整通知")
+            self.assertEqual(legacy["tasks"][0]["drafted_files"][0]["filename"], "附件.txt")
+            self.assertEqual(len(legacy["documents"]), 1)
+            self.assertEqual(legacy["state_hash"], base["state_hash"])
+
     def test_exact_cjk_title_literal_and_late_excerpt(self):
         first = self.add_doc("A.txt", "会议纪要，甲组。")
         self.add_doc("B.txt", "会议纪要，乙组。")

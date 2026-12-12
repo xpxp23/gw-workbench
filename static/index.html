@@ -2931,6 +2931,12 @@
       transition: width 0.12s linear;
     }
 
+    .task-pager { display:flex; align-items:center; justify-content:center; flex-wrap:wrap;
+      gap:8px 12px; padding:10px 4px; color:var(--text-secondary); font-size:13px; scroll-margin-top:86px; }
+    .task-pager input { width:4.8em; padding:4px; border:1px solid var(--border); border-radius:6px;
+      background:var(--surface); color:inherit; font:inherit; }
+    .task-pager button:disabled { opacity:.5; cursor:default; }
+    #tasksContainer[aria-busy="true"] { opacity:.65; pointer-events:none; }
   </style>
 </head>
 <body>
@@ -3187,7 +3193,7 @@
           <button class="btn btn-sm wb-min-only" id="btnFoldAllMin" onclick="toggleAllMinFold()" title="把所有卡片收成一行标题，先扫标题再展开">
             <svg class="ico ico-sm"><use href="#ico-chev-ud"/></svg> <span id="btnFoldAllMinLabel">全部收起</span>
           </button>
-          <button class="btn btn-sm wb-full-only" id="btnCollapseAll" onclick="toggleCollapseAllTasks()" title="一键折叠或展开全部事项卡片（状态自动记忆）"><svg class="ico ico-sm"><use href="#ico-chev-ud"/></svg> 折叠/展开</button>
+          <button class="btn btn-sm wb-full-only" id="btnCollapseAll" onclick="toggleCollapseAllTasks()" title="折叠或展开当前页事项卡片（编辑模式下保存）"><svg class="ico ico-sm"><use href="#ico-chev-ud"/></svg> 本页折叠/展开</button>
           <button class="btn btn-sm wb-full-only" id="viewModeCardBtn" onclick="setTaskViewMode('card')"><svg class="ico ico-sm"><use href="#ico-cards"/></svg> 卡片</button>
           <button class="btn btn-sm wb-full-only" id="viewModeTableBtn" onclick="setTaskViewMode('table')"><svg class="ico ico-sm"><use href="#ico-table"/></svg> 台账表</button>
         </div>
@@ -5243,9 +5249,91 @@
     let _bootstrapSeq = 0;
     let _LAST_BOOTSTRAP_AT = 0;
 
+    // 轻量索引覆盖全库筛选、排序和定位；只为可见页读卡片详情。
+    function unpackWorkbenchIndex(data) {
+      const index = data.task_file_index;
+      if (!index) return data;  // 兼容旧版服务端
+      const tasks = new Map(data.tasks.map(t => [t.id, t]));
+      const archives = new Map(data.archives.map(a => [a.id, a]));
+      const records = new Map(data.important_records.map(r => [r.id, r]));
+      tasks.forEach(t => {
+        t.incoming_files = [];
+        t.drafted_files = [];
+        t._indexOnly = true;
+        t._deferredNotice = true;
+        t.is_pinned = !!t.is_pinned;
+        t.is_collapsed = !!t.is_collapsed;
+      });
+      const docs = new Map(data.documents.map(d => [d.id, d]));
+      for (const row of index.rows) {
+        const file = {};
+        index.columns.forEach((key, col) => { file[key] = row[col]; });
+        const task = tasks.get(file.task_id);
+        if (!task) continue;
+        if (file.rel_path === null) file.rel_path = task.folder_rel_path + '/' + file.filename;
+        file.category = task.category;
+        file.is_pinned = !!file.is_pinned;
+        file.is_starred = !!file.is_starred;
+        const doc = docs.get(file.id) || file;
+        docs.set(file.id, doc);
+        (doc.doc_role === 'incoming' ? task.incoming_files : task.drafted_files).push(doc);
+      }
+      data.documents = Array.from(docs.values()).sort((a, b) => Number(b.is_starred) - Number(a.is_starred) || b.id - a.id);
+      for (const doc of data.documents) {
+        const a = archives.get(doc.archive_id);
+        if (a) {
+          a.files.push(doc);
+          const group = {image: 'images', audio: 'audios', video: 'videos'}[doc.media_kind] || 'other_docs';
+          a[group].push(doc);
+        }
+        const r = records.get(doc.record_id);
+        if (r) r.files.push(doc);
+      }
+      delete data.task_file_index;
+      return data;
+    }
+
+    const _fullTaskRequests = new WeakMap();
+    async function requireTaskDetail(taskId, needNotice = false) {
+      const current = (STATE.tasks || []).find(t => t.id === taskId);
+      if (!current || (!current._indexOnly && !(needNotice && current._deferredNotice))) return current;
+      // 不把索引/摘要当成正文填入编辑器；读失败时停止，不允许空内容覆盖。
+      if (!_fullTaskRequests.has(current)) {
+        const job = apiFetch(`/api/tasks/${taskId}`).then(data => {
+          if (!data.task || data.task.id !== taskId || typeof data.task.raw_notice_text === 'undefined') {
+            throw new Error('事项详情不完整，请重试');
+          }
+          const active = STATE.tasks.find(t => t.id === taskId);
+          if (active !== current) return active && !active._indexOnly && !active._deferredNotice ? active : null;
+          return Object.assign(current, data.task, {_indexOnly: false, _deferredNotice: false});
+        }).catch(err => { showToast('未能读取事项详情：' + err.message); return null; })
+          .finally(() => _fullTaskRequests.delete(current));
+        _fullTaskRequests.set(current, job);
+      }
+      return _fullTaskRequests.get(current);
+    }
+
+    const _taskPageRequests = new WeakMap();
+    async function fillTaskPage(list) {
+      const pending = list.filter(t => t._indexOnly);
+      const fresh = pending.filter(t => !_taskPageRequests.has(t));
+      if (fresh.length) {
+        const job = apiFetch('/api/tasks?view=workbench&ids=' + fresh.map(t => t.id).join(',')).then(res => {
+          const details = new Map((res.tasks || []).map(t => [t.id, t]));
+          if (fresh.some(t => !details.has(t.id))) throw new Error('事项已变化，请刷新列表');
+          // 仅回填这次快照中的原对象，不能覆盖已刷新、已编辑的较新对象。
+          for (const t of fresh) {
+            if (t._indexOnly) Object.assign(t, details.get(t.id), {_indexOnly: false});
+          }
+        }).finally(() => fresh.forEach(t => _taskPageRequests.delete(t)));
+        fresh.forEach(t => _taskPageRequests.set(t, job));
+      }
+      await Promise.all(new Set(pending.map(t => _taskPageRequests.get(t))));
+    }
+
     function renderActiveTabOnly() {
       const tab = STATE.activeMainTab || 'workbench';
-      if (tab === 'workbench' && DIRTY_TABS.workbench) { renderTasks(); renderWorkbenchScheduleBar(); DIRTY_TABS.workbench = false; }
+      if (tab === 'workbench' && DIRTY_TABS.workbench) { const view = renderTasks(); renderWorkbenchScheduleBar(); DIRTY_TABS.workbench = false; return view; }
       else if (tab === 'schedule' && DIRTY_TABS.schedule) { renderScheduleModule(); DIRTY_TABS.schedule = false; }
       else if (tab === 'archives' && DIRTY_TABS.archives) { renderArchives(); DIRTY_TABS.archives = false; }
       else if (tab === 'records' && DIRTY_TABS.records) { renderRecordsModule(); DIRTY_TABS.records = false; }
@@ -5257,7 +5345,7 @@
     async function loadBootstrap() {
       const seq = ++_bootstrapSeq;
       try {
-        const data = await apiFetch('/api/bootstrap');
+        const data = unpackWorkbenchIndex(await apiFetch('/api/bootstrap?compact=1'));
         if (seq !== _bootstrapSeq) return;
         const recovery = document.getElementById('workspaceRecovery');
         if (data.workspace_error) {
@@ -5271,9 +5359,15 @@
           return;
         }
         recovery.style.display = 'none';
+        // 如果其他操作触发刷新而办理抽屉仍打开，不能把其细项替换成空索引。
+        if (STATE.drawerMode === 'task' && STATE.taskDetailId && document.getElementById('previewDrawer')?.style.display === 'flex') {
+          const active = data.tasks.find(t => t.id === STATE.taskDetailId);
+          if (active && active._indexOnly) await fillTaskPage([active]);
+          if (seq !== _bootstrapSeq) return;
+        }
         STATE = { ...STATE, ...data };
         _LAST_BOOTSTRAP_AT = Date.now();
-        apiFetch('/api/state-hash').then(r => { if (r && r.hash) window._LAST_STATE_HASH = r.hash; }).catch(() => {});
+        window._LAST_STATE_HASH = data.state_hash || '';
         document.getElementById('loginModalBackdrop').style.display = 'none';
         renderHeaderAndAuth();
         renderCategorySelectors();
@@ -5281,9 +5375,8 @@
         renderLanBanner();
         updateMemoriesNavBadge();
         updateScheduleNavBadge();
-        renderWorkbenchScheduleBar();
         Object.keys(DIRTY_TABS).forEach(k => { DIRTY_TABS[k] = true; });
-        renderActiveTabOnly();
+        await renderActiveTabOnly();
       } catch (err) {
         console.warn(err);
         if (err && err.message && err.message !== '需要密码登录') {
@@ -5324,8 +5417,9 @@
       const cardEl = document.getElementById(`task_card_${updatedTask.id}`);
       const stillMatches = doesTaskMatchCurrentFilter(updatedTask);
       let samePosition = false;
-      if (cardEl && cardEl.parentNode && stillMatches) {
-        const ordered = sortTaskList((STATE.tasks || []).filter(doesTaskMatchCurrentFilter));
+      if (cardEl && cardEl.parentNode && stillMatches && !STATE.minQuickKw && !STATE.minExtFilter) {
+        const size = STATE.task_page_size || 40;
+        const ordered = filteredTaskList().slice((_taskPage - 1) * size, _taskPage * size);
         if (STATE.browseMode === 'minimal') {
           const curMonth = localYearMonthStr();
           const groupKey = updatedTask.is_pinned ? 'pinned' : (taskReceivedDate(updatedTask).startsWith(curMonth) ? 'month' : 'earlier');
@@ -5674,11 +5768,11 @@
     }
 
     // ==================== TAB 1: 工作台待办渲染与局部更新 ====================
-    function setTaskStatusFilter(status, btnEl) {
+    function setTaskStatusFilter(status, btnEl, anchorId) {
       STATE.taskStatusFilter = status;
       document.querySelectorAll('#wbStatusPills .filter-pill').forEach(b => b.classList.remove('active'));
       if (btnEl) btnEl.classList.add('active');
-      renderTasks();
+      return renderTasks({anchorId});
     }
 
     function setTaskViewMode(mode) {
@@ -5703,14 +5797,14 @@
       return bestId;
     }
 
-    function setBrowseMode(mode) {
+    async function setBrowseMode(mode) {
       const anchorTaskId = _findTopVisibleTaskId();
       STATE.browseMode = (mode === 'full') ? 'full' : 'minimal';
       try { localStorage.setItem('gw_browse_mode', STATE.browseMode); } catch (e) {}
       if (typeof clearTaskSelection === 'function') clearTaskSelection();
       applyBrowseModeChrome();
       DIRTY_TABS.workbench = true;
-      renderTasks();
+      if (!await renderTasks({anchorId: anchorTaskId})) return;
       if (anchorTaskId) {
         setTimeout(() => {
           const el = document.getElementById(`task_card_${anchorTaskId}`);
@@ -5801,7 +5895,7 @@
         collapseBtn.classList.toggle('is-disabled', isTable);
         collapseBtn.title = isTable
           ? '折叠/展开只对「卡片」模式有效，当前是台账表模式'
-          : '一键折叠或展开全部事项卡片（状态自动记忆）';
+          : '折叠或展开当前页事项卡片（编辑模式下保存）';
       }
       const sortSel = document.getElementById('wbSortSelect');
       if (sortSel && sortSel.value !== (STATE.taskSort || 'received_desc')) {
@@ -6190,7 +6284,7 @@
       const folderNames = (isDraftCol && taskObj) ? getTaskMaterialFolderNames(taskObj) : [];
 
       if (list.length === 0 && folderNames.length === 0) {
-        if (!isDraftCol && taskObj && taskObj.raw_notice_text) {
+        if (!isDraftCol && taskObj && (taskObj.has_notice || taskObj.raw_notice_text)) {
           return `<div class="min-empty-inline"><span>无来文附件</span><a href="javascript:void(0)" onclick="event.stopPropagation();previewTaskRawNotice(${taskId})" style="color:var(--primary);font-weight:600;">查看原通知全文 ↗</a></div>`;
         }
         return `<div class="min-empty-inline">${emptyText}</div>`;
@@ -6353,39 +6447,14 @@
       `;
     }
 
-    function renderMinimalBrowse(filtered) {
+    function renderMinimalBrowse(list, allMatches) {
       const container = document.getElementById('tasksContainer');
-      const kw = (STATE.minQuickKw || '').trim().toLowerCase();
-      const extF = STATE.minExtFilter || '';
-
-      let list = filtered;
-      if (kw) {
-        list = list.filter(t => {
-          const filesHay = [...(t.incoming_files || []), ...(t.drafted_files || [])].map(f => `${f.filename} ${f.sub_folder || ''}`).join(' ');
-          const hay = `${t.title} ${t.category || ''} ${t.issuing_org || ''} ${t.doc_number || ''} ${filesHay}`.toLowerCase();
-          return hay.includes(kw);
-        });
-      }
-      if (extF) {
-        list = list.filter(t => {
-          const allF = [...(t.incoming_files || []), ...(t.drafted_files || [])];
-          return allF.some(f => matchExtFilter(f.filename, extF));
-        });
-      }
-
       const onlyActive = STATE.taskStatusFilter === 'active';
       const allLink = onlyActive
         ? ` · 当前只看未办结，找历史请点 <a href="javascript:void(0)" onclick="switchTaskFilterToAll()" style="color:var(--primary);font-weight:700;">全部</a>`
         : '';
-      if (list.length === 0) {
-        container.innerHTML = `<div style="background:var(--surface);padding:44px;text-align:center;border-radius:12px;border:1px solid var(--border);color:var(--text-muted);font-size:14px;">
-          当前筛选条件下没有可浏览的事项文件。${allLink}
-        </div>`;
-        return;
-      }
-
       let incTotal = 0, draftTotal = 0;
-      list.forEach(t => {
+      allMatches.forEach(t => {
         incTotal += (t.incoming_files || []).length;
         draftTotal += (t.drafted_files || []).length;
       });
@@ -6417,7 +6486,7 @@
 
       container.innerHTML = `
         <div class="min-bar">
-          <span>共 <b>${list.length}</b> 个事项 · 来文原件 <b>${incTotal}</b> 份 · 我写的材料 <b>${draftTotal}</b> 份
+          <span>共 <b>${allMatches.length}</b> 个事项 · 来文原件 <b>${incTotal}</b> 份 · 我写的材料 <b>${draftTotal}</b> 份
             <span style="font-size:12px;color:var(--text-muted);">（${SORT_LABELS[STATE.taskSort] || SORT_LABELS.received_desc}）</span>
           </span>
           <span class="min-bar-hint">点击事项行展开文件，点击文件名预览，右键更多操作${allLink}</span>
@@ -6431,25 +6500,119 @@
       setTaskStatusFilter('all', btn);
     }
 
-    function renderTasks() {
+    let _taskPage = 1;
+    let _taskFilterKey = '';
+    let _taskRenderSeq = 0;
+    let _visibleTaskIds = [];
+
+    function filteredTaskList() {
+      let list = (STATE.tasks || []).filter(doesTaskMatchCurrentFilter);
+      const minimal = STATE.browseMode === 'minimal';
+      const kw = minimal ? (STATE.minQuickKw || '').trim().toLowerCase() : '';
+      const ext = minimal ? STATE.minExtFilter : '';
+      if (kw || ext) {
+        list = list.filter(t => {
+          const files = [...(t.incoming_files || []), ...(t.drafted_files || [])];
+          if (ext && !files.some(f => matchExtFilter(f.filename, ext))) return false;
+          if (!kw) return true;
+          const names = files.map(f => `${f.filename} ${f.sub_folder || ''}`).join(' ');
+          return `${t.title} ${t.category || ''} ${t.issuing_org || ''} ${t.doc_number || ''} ${names}`.toLowerCase().includes(kw);
+        });
+      }
+      list = sortTaskList(list);
+      if (!minimal) return list;
+      // 先做全局分组再切页；否则“本月”会被分散到历史组后面，定位也会偏移。
+      const month = localYearMonthStr();
+      const groups = [[], [], []];
+      for (const t of list) groups[t.is_pinned ? 0 : taskReceivedDate(t).startsWith(month) ? 1 : 2].push(t);
+      return groups[0].concat(groups[1], groups[2]);
+    }
+
+    function resetTaskFilters() {
+      document.getElementById('wbCatFilter').value = '';
+      document.getElementById('minQuickFilterInput').value = '';
+      STATE.minQuickKw = STATE.minExtFilter = '';
+      document.querySelectorAll('#minExtPills .min-ext-pill').forEach(b => b.classList.toggle('active', b.dataset.ext === ''));
+      switchTaskFilterToAll();
+    }
+
+    function taskEmptyHtml() {
+      const blank = !(STATE.tasks || []).length;
+      return `<div style="background:var(--surface);padding:36px;text-align:center;border-radius:12px;border:1px solid var(--border);color:var(--text-muted);">
+        ${blank ? '还没有待办' : '当前筛选条件下没有事项'}
+        ${blank ? (STATE.can_edit ? '<button class="btn btn-sm btn-primary" onclick="toggleOmniboxPanel(true)">新建待办</button>' : '')
+          : '<button class="btn btn-sm" onclick="resetTaskFilters()">清除筛选，查看全部</button>'}
+      </div>`;
+    }
+
+    function taskPagerHtml(count, size) {
+      if (count <= size) return '';
+      const pages = Math.ceil(count / size);
+      const start = (_taskPage - 1) * size + 1;
+      return `<nav class="task-pager" aria-label="待办分页">
+        <span>第 ${start}–${Math.min(count, start + size - 1)} 项，共 ${count} 项</span>
+        <button class="btn btn-sm" ${_taskPage === 1 ? 'disabled' : ''} onclick="goToTaskPage(${_taskPage - 1})">上一页</button>
+        <label>第 <input aria-label="跳转页码" type="number" min="1" max="${pages}" value="${_taskPage}"
+          onchange="goToTaskPage(this.value)" onkeydown="if(event.key==='Enter'){event.preventDefault();this.blur();}"> / ${pages} 页</label>
+        <button class="btn btn-sm" ${_taskPage === pages ? 'disabled' : ''} onclick="goToTaskPage(${_taskPage + 1})">下一页</button>
+      </nav>`;
+    }
+
+    async function goToTaskPage(value) {
+      _taskPage = Math.max(1, Math.floor(Number(value)) || 1);
+      if (await renderTasks()) {
+        const top = document.querySelector('#tasksContainer .task-pager');
+        if (top) top.scrollIntoView({block: 'start'});
+      }
+    }
+
+    async function renderTasks(options = {}) {
+      const seq = ++_taskRenderSeq;
       applyBrowseModeChrome();
       applyTaskToolbarState();
-      const filtered = sortTaskList((STATE.tasks || []).filter(doesTaskMatchCurrentFilter));
+      const list = filteredTaskList();
       const container = document.getElementById('tasksContainer');
-      if (STATE.browseMode === 'minimal') {
-        renderMinimalBrowse(filtered);
-        return;
+      const size = STATE.task_page_size || 40;
+      const key = JSON.stringify([STATE.taskStatusFilter, document.getElementById('wbCatFilter').value,
+        STATE.taskSort, STATE.browseMode, STATE.minQuickKw, STATE.minExtFilter]);
+      if (key !== _taskFilterKey) _taskPage = 1;
+      _taskFilterKey = key;
+      const anchor = options.anchorId ? list.findIndex(t => t.id === options.anchorId) : -1;
+      if (anchor >= 0) _taskPage = 1 + Math.floor(anchor / size);
+      _taskPage = Math.max(1, Math.min(_taskPage, Math.ceil(list.length / size)));
+      const page = list.slice((_taskPage - 1) * size, _taskPage * size);
+      const pager = taskPagerHtml(list.length, size);
+      _visibleTaskIds = [];
+      if (page.some(t => t._indexOnly)) {
+        container.setAttribute('aria-busy', 'true');
+        if (!container.children.length) container.innerHTML = '<div role="status">正在读取本页事项…</div>';
+        try {
+          await fillTaskPage(page);
+        } catch (err) {
+          if (seq !== _taskRenderSeq) return false;
+          container.removeAttribute('aria-busy');
+          container.innerHTML = `<div role="alert">${escapeHtml(err.message || '本页未能加载')}
+            <button class="btn btn-sm" onclick="loadBootstrap()">刷新重试</button></div>`;
+          return false;
+        }
       }
-      if (filtered.length === 0) {
-        container.innerHTML = `<div style="background:var(--surface);padding:34px;text-align:center;border-radius:10px;border:1px solid var(--border);color:var(--text-muted);">当前筛选条件下暂无工作事项。</div>`;
-        return;
-      }
-
-      if (STATE.taskViewMode === 'table') {
-        renderTasksTable(container, filtered);
+      if (seq !== _taskRenderSeq) return false;
+      container.removeAttribute('aria-busy');
+      _visibleTaskIds = page.map(t => t.id);
+      if (!page.length) {
+        container.innerHTML = taskEmptyHtml();
+      } else if (STATE.browseMode === 'minimal') {
+        renderMinimalBrowse(page, list);
+      } else if (STATE.taskViewMode === 'table') {
+        renderTasksTable(container, page);
       } else {
-        container.innerHTML = `<div class="tasks-grid">` + filtered.map(buildSingleTaskCardHtml).join('') + `</div>`;
+        container.innerHTML = '<div class="tasks-grid">' + page.map(buildSingleTaskCardHtml).join('') + '</div>';
       }
+      if (pager) {
+        container.insertAdjacentHTML('afterbegin', pager);
+        container.insertAdjacentHTML('beforeend', pager);
+      }
+      return true;
     }
 
     function buildFullFileItemHtml(f, taskId, role) {
@@ -6619,7 +6782,7 @@
       `).join('') || `<li style="color:var(--text-muted);font-size:12px;">暂无进展记录</li>`;
 
       const incFilesHtml = (t.incoming_files || []).map(f => buildFullFileItemHtml(f, t.id, 'incoming')).join('')
-        || `<div style="color:var(--text-muted);font-size:12px;">${t.raw_notice_text ? `<span class="file-name-link" onclick="previewTaskRawNotice(${t.id})">查看原始微信/通知文本</span>` : '无独立附件'}</div>`;
+        || `<div style="color:var(--text-muted);font-size:12px;">${(t.has_notice || t.raw_notice_text) ? `<span class="file-name-link" onclick="previewTaskRawNotice(${t.id})">查看原始微信/通知文本</span>` : '无独立附件'}</div>`;
 
       const draftFilesHtml = buildFullDraftColumnHtml(t);
 
@@ -6683,7 +6846,7 @@
 
           <div class="task-summary">
             <strong>核心要求：</strong><span ${STATE.can_edit ? `ondblclick="startInlineEditTaskField(this, ${t.id}, 'summary')" title="双击就地修改核心要求" style="cursor:text;"` : ''}>${escapeHtml(t.summary || '暂无摘要')}</span>
-            ${t.raw_notice_text ? `<span style="margin-left:10px;color:var(--primary);cursor:pointer;font-weight:600;" onclick="previewTaskRawNotice(${t.id})">[查看通知原文]</span>` : ''}
+            ${(t.has_notice || t.raw_notice_text) ? `<span style="margin-left:10px;color:var(--primary);cursor:pointer;font-weight:600;" onclick="previewTaskRawNotice(${t.id})">[查看通知原文]</span>` : ''}
           </div>
           ${buildTaskLinkedSchedulesHtml(t.id)}
 
@@ -7339,16 +7502,24 @@
     }
 
     async function toggleCollapseAllTasks() {
-      const anyExpanded = (STATE.tasks || []).some(t => !t.is_collapsed);
-      (STATE.tasks || []).forEach(t => { t.is_collapsed = anyExpanded; });
-      renderTasks();
-      if (STATE.can_edit) {
-        for (const t of (STATE.tasks || []).slice(0, 15)) {
-          apiFetch(`/api/tasks/${t.id}`, {
-            method: 'PUT',
-            body: JSON.stringify({ is_collapsed: anyExpanded })
-          }).catch(() => {});
+      const ids = new Set(_visibleTaskIds);
+      const page = (STATE.tasks || []).filter(t => ids.has(t.id));
+      if (!page.length || STATE.taskViewMode === 'table') return;
+      const collapse = page.some(t => !t.is_collapsed);
+      const btn = document.getElementById('btnCollapseAll');
+      btn.disabled = true;
+      try {
+        if (STATE.can_edit) {
+          const res = await apiFetch('/api/tasks/batch', {method: 'POST',
+            body: JSON.stringify({action: 'collapse_page', task_ids: Array.from(ids), is_collapsed: collapse})});
+          if (!res.ok || res.updated !== page.length) throw new Error('状态未全部保存，请刷新后重试');
         }
+        (STATE.tasks || []).forEach(t => { if (ids.has(t.id)) t.is_collapsed = collapse; });
+        await renderTasks();
+      } catch (err) {
+        showToast('折叠状态未更改：' + err.message);
+      } finally {
+        btn.disabled = STATE.taskViewMode === 'table';
       }
     }
 
@@ -7753,8 +7924,8 @@
       openDocPreview(docId);
     }
 
-    function openTaskDetailDrawer(taskId) {
-      const t = (STATE.tasks || []).find(x => x.id === taskId);
+    async function openTaskDetailDrawer(taskId) {
+      const t = await requireTaskDetail(taskId);
       if (!t) { showToast('未找到该事项'); return; }
       if (!canLeaveEditor()) return;
       resetDrawerEditor();
@@ -7818,7 +7989,7 @@
       `).join('') || `<li style="color:var(--text-muted);font-size:12px;">暂无进展记录</li>`;
 
       const incFilesHtml = (t.incoming_files || []).map(f => buildFullFileItemHtml(f, t.id, 'incoming')).join('')
-        || `<div class="td-drop-empty">${t.raw_notice_text ? `<span class="file-name-link" onclick="previewTaskRawNotice(${t.id})">查看原始微信/通知文本</span>` : (STATE.can_edit ? '拖入来文原件到此处' : '无来文原件')}</div>`;
+        || `<div class="td-drop-empty">${(t.has_notice || t.raw_notice_text) ? `<span class="file-name-link" onclick="previewTaskRawNotice(${t.id})">查看原始微信/通知文本</span>` : (STATE.can_edit ? '拖入来文原件到此处' : '无来文原件')}</div>`;
       const draftFilesHtml = buildFullDraftColumnHtml(t);
 
       const cachedRefs = STATE.taskRefsCache[t.id] || (t.reference_docs && t.reference_docs.length ? t.reference_docs : null);
@@ -7861,7 +8032,7 @@
         <div class="td-section">
           <div class="td-section-head">
             <span>核心要求与摘要</span>
-            ${t.raw_notice_text ? `<button class="btn btn-xs" onclick="previewTaskRawNotice(${t.id})">查看通知原文</button>` : ''}
+            ${(t.has_notice || t.raw_notice_text) ? `<button class="btn btn-xs" onclick="previewTaskRawNotice(${t.id})">查看通知原文</button>` : ''}
           </div>
           <div style="font-size:13.5px;line-height:1.65;color:var(--text);" ${STATE.can_edit ? `ondblclick="startInlineEditTaskField(this, ${t.id}, 'summary')" title="双击就地修改核心要求"` : ''}>${escapeHtml(t.summary || '暂无摘要（双击补充）')}</div>
           ${buildTaskLinkedSchedulesHtml(t.id)}
@@ -8765,8 +8936,8 @@
       }
     }
 
-    function copyTaskFolderPath(taskId) {
-      const t = (STATE.tasks || []).find(x => x.id === taskId);
+    async function copyTaskFolderPath(taskId) {
+      const t = await requireTaskDetail(taskId);
       if (t) copyText(t.folder_abs_path, '已复制本事项本地文件夹路径！');
     }
 
@@ -9714,7 +9885,7 @@
       return true;
     }
 
-    function locateTaskCard(taskId) {
+    async function locateTaskCard(taskId) {
       clearSearch();
       switchMainTab('workbench');
       const t = STATE.tasks.find(x => x.id === taskId);
@@ -9740,9 +9911,9 @@
         t.is_collapsed = false;
         if (!doesTaskMatchCurrentFilter(t)) {
           const allBtn = document.querySelector('#wbStatusPills .filter-pill[data-status="all"]');
-          setTaskStatusFilter('all', allBtn);
+          if (!await setTaskStatusFilter('all', allBtn, taskId)) return;
         } else {
-          renderTasks();
+          if (!await renderTasks({anchorId: taskId})) return;
         }
       }
       setTimeout(() => {
@@ -10010,7 +10181,8 @@
       if (!val) { box.textContent = '暂无对照内容'; return; }
       if (val.startsWith('task_raw_')) {
         const tid = parseInt(val.replace('task_raw_', ''));
-        const t = (STATE.tasks || []).find(x => x.id === tid);
+        const t = await requireTaskDetail(tid, true);
+        if (mySeq !== _splitRefReqSeq) return;
         if (t) {
           const chkStr = (t.checklist || []).map((c, i) => `${i+1}. [${c.done ? '√' : ' '}] ${c.text}`).join('\n');
           box.textContent =
@@ -10256,8 +10428,8 @@
       }
     }
 
-    function openOnlineEditorForTask(taskId, enableSplit = true) {
-      const t = (STATE.tasks || []).find(x => x.id === taskId);
+    async function openOnlineEditorForTask(taskId, enableSplit = true) {
+      const t = await requireTaskDetail(taskId);
       if (!t) return;
       if (!STATE.can_edit || !canLeaveEditor()) return;
       STATE.drawerDoc = null;
@@ -10503,8 +10675,8 @@
       openLocalPath('file', STATE.drawerDoc.id);
     }
 
-    function previewTaskRawNotice(taskId) {
-      const t = STATE.tasks.find(x => x.id === taskId);
+    async function previewTaskRawNotice(taskId) {
+      const t = await requireTaskDetail(taskId, true);
       if (!t) return;
       if (!canLeaveEditor()) return;
       resetDrawerEditor();
@@ -10580,8 +10752,8 @@
       copyText(p, '已复制本机物理路径！');
     }
 
-    function copyAgentDraftingPrompt(taskId) {
-      const t = STATE.tasks.find(x => x.id === taskId);
+    async function copyAgentDraftingPrompt(taskId) {
+      const t = await requireTaskDetail(taskId);
       if (!t) return;
       const refs = (t.reference_docs || []).map(r => `- 参考旧稿《${r.filename}》 (本地路径: ${STATE.workspace_root}/${r.rel_path})`).join('\n');
       const chk = (t.checklist || []).map((c, i) => `${i+1}. ${c.text}`).join('\n');
@@ -10653,12 +10825,12 @@
       markModalClean('taskModalBackdrop');
     }
 
-    function openEditTaskModal(taskId) {
+    async function openEditTaskModal(taskId) {
       if (!STATE.can_edit) {
         previewTaskRawNotice(taskId);
         return;
       }
-      const t = STATE.tasks.find(x => x.id === taskId);
+      const t = await requireTaskDetail(taskId, true);
       if (!t) return;
       document.getElementById('taskModalTitle').textContent = `编辑工作事项 #${t.id}`;
       document.getElementById('editTaskId').value = t.id;
@@ -11388,7 +11560,7 @@
             _LAST_BOOTSTRAP_AT = Date.now();
             return;
           }
-          if (st && st.hash) window._LAST_STATE_HASH = st.hash;
+          // 只在成功加载同一快照后更新版本；失败时下一次回切仍可重试。
         } catch (_) {
           return;
         }
@@ -11622,10 +11794,10 @@
       copyText(txt, '已复制待办摘要，可直接粘贴发微信或手机！');
     }
 
-    function copyHumanTaskSummary(taskId) {
-      const t = (STATE.tasks || []).find(x => x.id === taskId);
+    async function copyHumanTaskSummary(taskId) {
+      const t = await requireTaskDetail(taskId);
       if (!t) return;
-      const latest = (t.progress_logs && t.progress_logs.length) ? t.progress_logs[t.progress_logs.length - 1].text : '推进中';
+      const latest = (t.progress_logs && t.progress_logs.length) ? t.progress_logs[0].text : '推进中';
       const parts = [
         `【事项】#${t.id} ${t.title}`,
         t.doc_number ? `【文号】${t.doc_number}` : '',
