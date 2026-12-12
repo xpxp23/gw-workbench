@@ -2811,6 +2811,12 @@
     }
     .search-tab-pill:hover { border-color: var(--primary); color: var(--primary); }
     .search-tab-pill.active { background: var(--primary-fill); color: #fff; border-color: var(--primary-fill); }
+    #searchReturnBar:not([hidden]) {
+      display:flex; gap:10px; align-items:center; flex-wrap:wrap;
+      position:sticky; z-index:110; padding:6px 12px; background:var(--surface);
+      color:var(--text-secondary); border-bottom:1px solid var(--border); font-size:12px;
+    }
+    .search-res-item > :first-child { min-width:0; overflow-wrap:anywhere; }
     .search-res-item {
       cursor: pointer;
       transition: border-color 0.14s, background 0.14s, transform 0.12s;
@@ -3397,6 +3403,10 @@
         </div>
       </header>
 
+      <div id="searchReturnBar" hidden>
+        <button type="button" class="btn btn-sm" id="returnSearchBtn" onclick="returnToSearch()">← 返回搜索结果</button>
+        <span id="searchReturnHint"></span>
+      </div>
       <main class="container">
         <div class="lan-pinned-list" id="lanPinnedList"></div>
 
@@ -6444,6 +6454,7 @@
 
     // ==================== 极简浏览折叠与布局 ====================
     function isMinFolded(taskId) {
+      if (_searchVisit?.kind === 'task' && _searchVisit.expanded === taskId) return false;
       if (STATE.minLayout === 'list') {
         // 速查清单模式默认收起为单行，展开的 ID 记在 minListExpanded
         if (!window._MIN_LIST_EXPANDED) window._MIN_LIST_EXPANDED = new Set();
@@ -6457,6 +6468,11 @@
     }
 
     function toggleMinFold(taskId, cardEl) {
+      if (_searchVisit?.expanded === taskId) {
+        _searchVisit.expanded = null;
+        if (STATE.minLayout === 'list') window._MIN_LIST_EXPANDED?.add(taskId);
+        else STATE.minFold = (STATE.minFold || []).filter(id => id !== taskId);
+      }
       const targetEl = cardEl || document.getElementById(`task_card_${taskId}`);
       if (STATE.minLayout === 'list') {
         if (!window._MIN_LIST_EXPANDED) window._MIN_LIST_EXPANDED = new Set();
@@ -6810,7 +6826,7 @@
     }
 
     function buildMinimalFileRows(files, emptyText, taskId, maxShow = 4, isDraftCol = false, taskObj = null) {
-      const extF = STATE.minExtFilter || '';
+      const extF = _searchVisit?.expanded === taskId ? '' : STATE.minExtFilter || '';
       const list = (files || []).filter(f => matchExtFilter(f.filename, extF));
       const folderNames = (isDraftCol && taskObj) ? getTaskMaterialFolderNames(taskObj) : [];
 
@@ -7111,11 +7127,16 @@
       applyBrowseModeChrome();
       updateTaskFocus();
       applyTaskToolbarState();
-      const list = filteredTaskList();
+      let list = filteredTaskList();
       const container = document.getElementById('tasksContainer');
       const size = STATE.task_page_size || 40;
       const key = JSON.stringify([STATE.taskStatusFilter, document.getElementById('wbCatFilter').value,
         STATE.taskSort, STATE.browseMode, STATE.minQuickKw, STATE.minExtFilter]);
+      if (_searchVisit?.kind === 'task' && _searchVisit.filterKey === key &&
+          !list.some(t => t.id === _searchVisit.id)) {
+        list = STATE.tasks.filter(t => t.id === _searchVisit.id);
+        document.getElementById('searchReturnHint').textContent = '临时显示筛选范围外的事项';
+      }
       if (key !== _taskFilterKey) _taskPage = 1;
       _taskFilterKey = key;
       const anchor = options.anchorId ? list.findIndex(t => t.id === options.anchorId) : -1;
@@ -7268,7 +7289,7 @@
         t.completed_at ? `办结于：${t.completed_at}` : ''
       ].filter(Boolean);
 
-      if (t.is_collapsed) {
+      if (t.is_collapsed && _searchVisit?.expanded !== t.id) {
         return `
           <article class="task-card level-${dl.level} ${isSelected ? 'selected-card' : ''}" id="task_card_${t.id}" style="padding:10px 15px;">
             <div class="task-header" style="align-items:center;">
@@ -8287,6 +8308,7 @@
     }
 
     async function toggleTaskCollapse(taskId, isCollapsed) {
+      if (_searchVisit?.expanded === taskId) _searchVisit.expanded = null;
       const t = STATE.tasks.find(x => x.id === taskId);
       if (t) {
         t.is_collapsed = isCollapsed;
@@ -10470,6 +10492,106 @@
     let _LAST_SEARCH_PAYLOAD = null;
     let _SEARCH_ACTIVE_TAB = 'all';
 
+    // 历史里只放一次性编号，关键词、结果、原栏目均仅在当前页面内保存。
+    let _searchVisit = null;
+    let _visitSeq = 0;
+    const _returnBar = document.getElementById('searchReturnBar');
+
+    async function visitSearchResult(kind, id, trigger) {
+      const hit = trigger.closest('.search-res-item');
+      if (!hit || !_LAST_SEARCH_PAYLOAD) return;
+      const visit = _searchVisit = {
+        seq: ++_visitSeq, kind, id, expanded: kind === 'task' ? id : null,
+        tab: STATE.activeMainTab, page: _taskPage, filterKey: _taskFilterKey,
+        scroll: window.scrollY, top: document.getElementById('searchResultsBox').scrollTop,
+        row: Array.from(document.querySelectorAll('#searchMatchedContent .search-res-item')).indexOf(hit),
+        arch: {category:STATE.archCategoryFilter, query:document.getElementById('archSearchInput').value,
+          collapsed:{...STATE.archCollapsedGroups}, detail:STATE.archDetailId},
+        sch: {category:document.getElementById('schCatFilter').value, view:STATE.schViewMode,
+          range:STATE.schRange, located:_schLocatedId, offset:_schWindowOffset}
+      };
+      closeSearchPaletteOnly();
+      try { history.pushState({gwSearchVisit:visit.seq}, ''); } catch (_) { /* 内嵌浏览器用返回按钮 */ }
+      document.getElementById('searchReturnHint').textContent = '临时定位';
+      _returnBar.hidden = false;
+      _returnBar.style.top = document.querySelector('.topbar').offsetHeight + 'px';
+      document.getElementById('returnSearchBtn').focus({preventScroll:true});
+      if (kind === 'archive') return locateArchiveCard(id);
+      if (kind === 'schedule') return locateScheduleItem(id, true);
+
+      // 只让此次定位穿过筛选：分类、快筛、页码偏好、折叠记录都不写回。
+      switchMainTab('workbench');
+      if (!STATE.tasks.some(t => t.id === id)) { showToast('该事项已变化，请刷新后再试'); return; }
+      if (!await renderTasks({anchorId:id}) || _searchVisit !== visit) return;
+      const el = document.getElementById(`task_card_${id}`);
+      if (!el) return;
+      el.classList.add('pulse-locate');
+      el.scrollIntoView({block:'center'});
+    }
+
+    function returnToSearch() {
+      if (!_searchVisit || _searchVisit.returning) return;
+      if (history.state?.gwSearchVisit === _searchVisit.seq) {
+        _searchVisit.returning = true;
+        history.back();
+      } else restoreSearchVisit(true);
+    }
+
+    function restoreSearchVisit(reopen) {
+      const visit = _searchVisit;
+      if (!visit) return;
+      _searchVisit = null;
+      _returnBar.hidden = true;
+      if (visit.kind === 'task') {
+        if (_taskFilterKey === visit.filterKey) _taskPage = visit.page;
+        DIRTY_TABS.workbench = true;
+      } else if (visit.kind === 'archive') {
+        STATE.archCategoryFilter = visit.arch.category;
+        STATE.archCollapsedGroups = visit.arch.collapsed;
+        STATE.archDetailId = visit.arch.detail;
+        document.getElementById('archSearchInput').value = visit.arch.query;
+        DIRTY_TABS.archives = true;
+      } else if (visit.kind === 'schedule') {
+        STATE.schViewMode = visit.sch.view;
+        STATE.schRange = visit.sch.range;
+        _schLocatedId = visit.sch.located;
+        document.getElementById('schCatFilter').value = visit.sch.category;
+        DIRTY_TABS.schedule = true;
+      }
+      switchMainTab(visit.tab);
+      if (visit.kind === 'schedule' && visit.tab === 'schedule' && visit.sch.offset) renderScheduleModule(visit.sch.offset);
+      window.scrollTo(0, visit.scroll);
+      if (!reopen || !_LAST_SEARCH_PAYLOAD) return;
+      const input = document.getElementById('globalSearchInput');
+      input.focus({preventScroll:true});
+      openSearchPalette();
+      const row = document.querySelectorAll('#searchMatchedContent .search-res-item')[visit.row];
+      if (row) {
+        _searchKbdIdx = visit.row;
+        row.classList.add('is-kbd-active');
+      }
+      document.getElementById('searchResultsBox').scrollTop = visit.top;
+    }
+
+    window.addEventListener('popstate', () => {
+      if (!_searchVisit || history.state?.gwSearchVisit === _searchVisit.seq) return;
+      if (activeLayer()) {
+        _searchVisit.returning = false;
+        // 不让后退覆盖正在编辑的弹窗或草稿。退出弹窗后仍可回到该行。
+        try { history.pushState({gwSearchVisit:_searchVisit.seq}, ''); } catch (_) {}
+        showToast('请先关闭当前窗口，再返回搜索结果。');
+        return;
+      }
+      restoreSearchVisit(true);
+    });
+
+    function leaveSearchVisit() {
+      if (!_searchVisit) return;
+      const pushed = !_searchVisit.returning && history.state?.gwSearchVisit === _searchVisit.seq;
+      restoreSearchVisit(false);
+      if (pushed) history.back();
+    }
+
     function cancelSearchWork() {
       ++_searchReqSeq;
       clearTimeout(window._searchTimer);
@@ -10481,6 +10603,7 @@
     }
 
     function positionSearchPalette() {
+      if (!_returnBar.hidden) _returnBar.style.top = document.querySelector('.topbar').offsetHeight + 'px';
       const box = document.getElementById('searchResultsBox');
       if (box.style.display !== 'block') return;
       const top = document.querySelector('.topbar').getBoundingClientRect().bottom + 8;
@@ -10490,6 +10613,7 @@
     window.addEventListener('resize', positionSearchPalette);
 
     function openSearchPalette() {
+      leaveSearchVisit();
       const box = document.getElementById('searchResultsBox');
       const bd = document.getElementById('searchPaletteBackdrop');
       const clr = document.getElementById('clearSearchBtn');
@@ -10517,6 +10641,7 @@
     }
 
     function prepareSearch() {
+      leaveSearchVisit();
       cancelSearchWork();
       _LAST_SEARCH_PAYLOAD = null;
       document.getElementById('aiSearchAnswerWrap').textContent = '';
@@ -10663,7 +10788,7 @@
 
       if ((tab === 'all' || tab === 'tasks') && tasks.length > 0) {
         html += _renderSearchGroupSlice(tasks, 'tasks', t => `
-          <div class="search-res-item" onclick="locateTaskCard(${t.id})" style="background:var(--surface-alt);border:1px solid var(--border);padding:8px 12px;border-radius:8px;display:flex;justify-content:space-between;align-items:center;gap:10px;">
+          <div class="search-res-item" onclick="visitSearchResult('task', ${t.id}, this)" style="background:var(--surface-alt);border:1px solid var(--border);padding:8px 12px;border-radius:8px;display:flex;justify-content:space-between;align-items:center;gap:10px;">
             <div style="min-width:0;">
               <strong>[待办事项] ${highlightKeywordsHtml(t.title, kws)}</strong>
               <span class="badge badge-routine" style="margin-left:6px;">${escapeHtml(t.category)}</span>
@@ -10672,7 +10797,7 @@
             </div>
             <div style="display:flex;gap:5px;flex-shrink:0;" onclick="event.stopPropagation()">
               <button class="btn btn-xs btn-primary" onclick="closeSearchPaletteOnly();openTaskDetailDrawer(${t.id});">详情办理</button>
-              <button class="btn btn-xs" onclick="locateTaskCard(${t.id})">定位</button>
+              <button class="btn btn-xs" onclick="visitSearchResult('task', ${t.id}, this)">定位</button>
               <a class="btn btn-xs" href="/api/tasks/${t.id}/zip">ZIP</a>
             </div>
           </div>
@@ -10681,13 +10806,13 @@
 
       if ((tab === 'all' || tab === 'schedules') && schedules && schedules.length > 0) {
         html += _renderSearchGroupSlice(schedules, 'schedules', s => `
-          <div class="search-res-item" onclick="closeSearchPaletteOnly();locateScheduleItem(${s.id});" style="background:var(--surface-alt);border:1px ${s.is_auto_weak ? 'dashed' : 'solid'} var(--border-strong);padding:8px 12px;border-radius:8px;display:flex;justify-content:space-between;align-items:center;gap:10px;">
+          <div class="search-res-item" onclick="visitSearchResult('schedule', ${s.id}, this);" style="background:var(--surface-alt);border:1px ${s.is_auto_weak ? 'dashed' : 'solid'} var(--border-strong);padding:8px 12px;border-radius:8px;display:flex;justify-content:space-between;align-items:center;gap:10px;">
             <div>
               <span class="badge badge-normal">📅 日程 · ${escapeHtml(s.category || '会议')}</span>
               <strong style="margin-left:6px;">${highlightKeywordsHtml(s.title, kws)}</strong>
               <span style="font-size:12px;color:var(--text-muted);margin-left:8px;">${escapeHtml(s.start_date)}${s.end_date ? ' ~ ' + escapeHtml(s.end_date) : ''} ${s.all_day ? '全天' : escapeHtml(s.start_time || '')} ${s.location ? '· ' + escapeHtml(s.location) : ''}</span>
             </div>
-            <button class="btn btn-xs btn-primary" onclick="event.stopPropagation();closeSearchPaletteOnly();locateScheduleItem(${s.id});">直达日程</button>
+            <button class="btn btn-xs btn-primary" onclick="event.stopPropagation();visitSearchResult('schedule', ${s.id}, this);">直达日程</button>
           </div>
         `, 5);
       }
@@ -10707,14 +10832,14 @@
 
       if ((tab === 'all' || tab === 'archives') && archives.length > 0) {
         html += _renderSearchGroupSlice(archives, 'archives', a => `
-          <div class="search-res-item" onclick="locateArchiveCard(${a.id});closeSearchPaletteOnly();" style="background:var(--teal-soft);border:1px solid rgba(13,148,136,0.3);padding:8px 12px;border-radius:8px;display:flex;justify-content:space-between;align-items:center;gap:10px;">
+          <div class="search-res-item" onclick="visitSearchResult('archive', ${a.id}, this);" style="background:var(--teal-soft);border:1px solid rgba(13,148,136,0.3);padding:8px 12px;border-radius:8px;display:flex;justify-content:space-between;align-items:center;gap:10px;">
             <div style="min-width:0;">
               <strong>[资料存档包] ${highlightKeywordsHtml(a.title, kws)}</strong>
               <span class="badge badge-teal" style="margin-left:6px;">${escapeHtml(a.archive_date)}</span>
               <span class="badge badge-routine">${escapeHtml(a.category)} (${typeof a.file_count === 'number' ? a.file_count : (a.files || []).length}份附件)</span>
               <div style="font-size:12px;color:var(--text-secondary);margin-top:2px;">${highlightKeywordsHtml(a.match_snippet || (a.notes_md || '').slice(0, 140), kws)}</div>
             </div>
-            <button class="btn btn-xs btn-teal" onclick="event.stopPropagation();locateArchiveCard(${a.id});closeSearchPaletteOnly();">定位</button>
+            <button class="btn btn-xs btn-teal" onclick="event.stopPropagation();visitSearchResult('archive', ${a.id}, this);">定位</button>
           </div>
         `, 5);
       }
@@ -10826,6 +10951,7 @@
     }
 
     function clearSearch() {
+      leaveSearchVisit();
       closeSearchPaletteOnly();
       document.getElementById('globalSearchInput').value = '';
       document.getElementById('searchMatchedContent').textContent = '';
@@ -13104,7 +13230,7 @@
     }
 
     // 首页只保留近 3 日和待办关联摘要；月历、议程独立加载对应时间窗口。
-    let _schWindowSeq = 0, _schLocatedId = 0;
+    let _schWindowSeq = 0, _schLocatedId = 0, _schWindowOffset = 0;
     let _schWindowRows = [], _schSelectedDay = '';
     const SCH_PAGE_SIZE = 200;
 
@@ -13146,6 +13272,7 @@
     }
 
     async function renderScheduleModule(offset = 0) {
+      _schWindowOffset = offset;
       const seq = ++_schWindowSeq;
       const snapshot = STATE;
       const month = STATE.schViewMode === 'month';
@@ -13561,8 +13688,8 @@
       await deleteScheduleById(sid);
     }
 
-    async function locateScheduleItem(sid) {
-      clearSearch();
+    async function locateScheduleItem(sid, fromSearch = false) {
+      if (!fromSearch) clearSearch();
       _schLocatedId = Number(sid);
       document.getElementById('schCatFilter').value = '';
       STATE.schViewMode = 'agenda';
