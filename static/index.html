@@ -1772,13 +1772,27 @@
     /* 任务批量操作条 */
     .task-batch-bar {
       position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%);
-      z-index: 450; background: #0f172a; color: #fff;
+      z-index: 145; background: #0f172a; color: #fff;
       padding: 9px 14px; border-radius: 12px;
       box-shadow: 0 12px 32px rgba(15,23,42,0.38);
       display: none; align-items: center; gap: 8px; font-size: 12.5px; flex-wrap: wrap;
       max-width: 94vw;
     }
-    .task-batch-bar.show { display: flex; }
+    .task-batch-bar.show { display: flex; width: max-content; max-height: 40vh; overflow: auto; }
+    .task-batch-bar .btn { min-height: 28px; }
+    .task-batch-bar .batch-select { max-width: 100%; }
+    #taskBatchScope { color: #fde68a; }
+    .task-sel-cb { flex: none; width: 16px; height: 16px; cursor: pointer; accent-color: var(--primary); }
+    #tasksContainer .selected-card { outline: 2px solid var(--primary); outline-offset: -2px; }
+    #taskBatchTargets { max-height: 35vh; overflow-y: auto; padding: 6px 8px 6px 30px; margin-top: 8px;
+      overflow-wrap: anywhere; background: var(--surface-alt); border-radius: 6px; }
+    #taskBatchTargets li { padding: 3px 0; }
+    .task-include-hidden { display: flex; gap: 6px; align-items: center; cursor: pointer; margin: 8px 0; }
+    @media (max-width: 720px) {
+      .task-batch-bar.show { width: 96vw; bottom: 6px; gap: 5px; padding: 8px; }
+      .task-batch-bar .btn, .task-batch-bar .batch-select { min-height: 36px; }
+      .task-sel-cb { width: 22px; height: 22px; }
+    }
 
     .toast-undo-btn {
       margin-left: 10px; padding: 2px 9px; border-radius: 5px;
@@ -2998,18 +3012,18 @@
   </div>
 
   <div id="taskBatchBar" class="task-batch-bar">
-    <span>已选 <strong id="taskBatchCount">0</strong> 项待办</span>
+    <span role="status">已选 <strong id="taskBatchCount">0</strong> 项 · <span id="taskBatchScope"></span></span>
     <button class="btn btn-xs btn-success" onclick="batchTasksAction('archive')">办结归档</button>
     <button class="btn btn-xs batch-btn-muted" onclick="batchTasksAction('reopen')">恢复进行中</button>
     <button class="btn btn-xs batch-btn-muted" onclick="batchTasksAction('pin')">置顶</button>
     <button class="btn btn-xs batch-btn-muted" onclick="batchTasksAction('unpin')">取消置顶</button>
-    <select id="taskBatchPrioSelect" class="form-control batch-select" onchange="if(this.value){batchTasksSetPriority(this.value);this.value='';}">
+    <select aria-label="批量设置优先级" id="taskBatchPrioSelect" class="form-control batch-select" onchange="if(this.value){batchTasksSetPriority(this.value);this.value='';}">
       <option value="">设优先级...</option>
       <option value="紧急">设为紧急</option>
       <option value="重要">设为重要</option>
       <option value="普通">设为普通</option>
     </select>
-    <select id="taskBatchCatSelect" class="form-control batch-select">
+    <select aria-label="批量移动分类" id="taskBatchCatSelect" class="form-control batch-select">
       <option value="">批量移至分类...</option>
     </select>
     <button class="btn btn-xs btn-primary" onclick="batchTasksMoveCategory()">移动</button>
@@ -3232,6 +3246,12 @@
       </div>
 
       <div id="tasksContainer"></div>
+      <div id="taskBatchUndo" class="task-batch-bar">
+        <span id="taskBatchResult" role="status"></span>
+        <button id="taskBatchUndoBtn" class="btn btn-xs batch-btn-muted" onclick="undoTaskArchive()"
+                title="24 小时内恢复原状态和本次联动日程，后续有变更则不覆盖">撤销本次归档</button>
+        <button class="btn btn-xs batch-btn-muted" aria-label="关闭本次归档回执" onclick="rememberArchiveReceipt(null)">关闭</button>
+      </div>
     </section>
 
     <!-- ==================== TAB 1.5 (v3.4.0 新增): 日程安排 ==================== -->
@@ -5578,6 +5598,7 @@
         clearTaskSelection();
       }
       STATE.activeMainTab = tab;
+      updateTaskBatchBar();
       const tabMap = {
         workbench: 'Workbench',
         schedule: 'Schedule',
@@ -6355,6 +6376,7 @@
                  ondragover="onMinFoldedDragOver(event, ${t.id}, this)"
                  ondragleave="onMinFoldedDragLeave(event, ${t.id}, this)">
           <div class="min-list-head" onclick="toggleMinFold(${t.id}, this.parentElement)">
+            ${taskSelectionInput(t)}
             <span class="min-list-chevron">${ico('chev-r')}</span>
             <span class="badge ${badgeClass}">${escapeHtml(dl.label)}</span>
             ${t.is_pinned ? `<span class="badge badge-warning">置顶</span>` : ''}
@@ -6415,6 +6437,7 @@
                  ondragover="onMinFoldedDragOver(event, ${t.id}, this)"
                  ondragleave="onMinFoldedDragLeave(event, ${t.id}, this)">
           <div class="min-card-head" onclick="toggleMinFold(${t.id}, this.parentElement)" title="点击整行展开或收起">
+            ${taskSelectionInput(t)}
             <span class="badge ${badgeClass}" style="margin-top:2px;">${escapeHtml(dl.label)}</span>
             ${t.is_pinned ? `<span class="badge badge-warning" style="margin-top:2px;">置顶</span>` : ''}
             <div class="min-card-title">${escapeHtml(t.title)}</div>
@@ -6595,6 +6618,7 @@
         } catch (err) {
           if (seq !== _taskRenderSeq) return false;
           container.removeAttribute('aria-busy');
+          updateTaskBatchBar();
           container.innerHTML = `<div role="alert">${escapeHtml(err.message || '本页未能加载')}
             <button class="btn btn-sm" onclick="loadBootstrap()">刷新重试</button></div>`;
           return false;
@@ -6616,6 +6640,7 @@
         container.insertAdjacentHTML('afterbegin', pager);
         container.insertAdjacentHTML('beforeend', pager);
       }
+      updateTaskBatchBar();
       return true;
     }
 
@@ -6733,7 +6758,7 @@
           <article class="task-card level-${dl.level} ${isSelected ? 'selected-card' : ''}" id="task_card_${t.id}" style="padding:10px 15px;">
             <div class="task-header" style="align-items:center;">
               <div class="task-title-line" style="flex:1;">
-                ${STATE.can_edit ? `<input type="checkbox" class="task-sel-cb" ${isSelected ? 'checked' : ''} onchange="toggleTaskSelect(${t.id}, this.checked)" style="margin-right:4px;cursor:pointer;" />` : ''}
+                ${taskSelectionInput(t)}
                 <span class="badge ${badgeClass}">${escapeHtml(dl.label)}</span>
                 <span class="task-title" onclick="toggleTaskCollapse(${t.id}, false)">${escapeHtml(t.title)}</span>
                 <span class="badge badge-routine">清单 ${doneCnt}/${totalCnt} (${pct}%)</span>
@@ -6811,7 +6836,7 @@
           <div class="task-header">
             <div class="task-title-wrap">
               <div class="task-title-line">
-                ${STATE.can_edit ? `<input type="checkbox" class="task-sel-cb" ${isSelected ? 'checked' : ''} onchange="toggleTaskSelect(${t.id}, this.checked)" title="多选用于批量归档或改分类" style="margin-right:4px;cursor:pointer;" />` : ''}
+                ${taskSelectionInput(t)}
                 <span class="badge ${badgeClass} ${STATE.can_edit ? 'badge-clickable' : ''}" ${STATE.can_edit ? `onclick="openInlineDeadlinePicker(this, ${t.id}, '${escapeJsAttr(t.deadline || '')}')" title="点击快速修改截止日期"` : ''}>${escapeHtml(dl.label)}</span>
                 ${t.priority === '紧急'
                   ? `<span class="badge badge-danger ${STATE.can_edit ? 'badge-clickable' : ''}" ${STATE.can_edit ? `onclick="cycleTaskPriority(${t.id}, '紧急')" title="点击切换紧急程度"` : ''}>${ico('flame')} 紧急</span>`
@@ -6980,7 +7005,7 @@
                 const drList = t.drafted_files || [];
                 return `
                   <tr id="task_card_${t.id}">
-                    <td><span class="badge badge-${dl.level}">${escapeHtml(dl.label)}</span></td>
+                    <td>${taskSelectionInput(t)} <span class="badge badge-${dl.level}">${escapeHtml(dl.label)}</span></td>
                     <td style="white-space:nowrap;font-size:12px;color:var(--text-secondary);">${escapeHtml(taskReceivedDate(t))}</td>
                     <td>
                       <div><strong>${escapeHtml(t.category)}</strong></div>
@@ -7384,7 +7409,15 @@
       showToast(`优先级已切换为：${next}`);
     }
 
+    function taskSelectionInput(t) {
+      if (!STATE.can_edit) return '';
+      return `<input type="checkbox" class="task-sel-cb" ${window._SELECTED_TASK_IDS.has(t.id) ? 'checked' : ''}
+        aria-label="选择事项：${escapeHtml(t.title)}" title="选择事项，用于批量办理"
+        onclick="event.stopPropagation()" onchange="toggleTaskSelect(${t.id}, this.checked)" />`;
+    }
+
     function toggleTaskSelect(taskId, checked) {
+      if (!STATE.can_edit) return;
       if (checked) window._SELECTED_TASK_IDS.add(taskId);
       else window._SELECTED_TASK_IDS.delete(taskId);
       const card = document.getElementById(`task_card_${taskId}`);
@@ -7392,73 +7425,155 @@
       updateTaskBatchBar();
     }
 
+    let _taskBatchBusy = false;
+    let _archiveReceipt = null;
+    try { _archiveReceipt = JSON.parse(sessionStorage.getItem('gw_last_archive') || 'null'); } catch (_) {}
+
+    function rememberArchiveReceipt(receipt) {
+      _archiveReceipt = receipt;
+      try {
+        if (receipt) sessionStorage.setItem('gw_last_archive', JSON.stringify(receipt));
+        else sessionStorage.removeItem('gw_last_archive');
+      } catch (_) {} // A restricted browser can still undo in this page.
+      updateTaskBatchBar();
+    }
+
     function updateTaskBatchBar() {
       const bar = document.getElementById('taskBatchBar');
-      const cnt = window._SELECTED_TASK_IDS.size;
-      if (!bar) return;
-      bar.classList.toggle('show', cnt > 0);
-      const cntEl = document.getElementById('taskBatchCount');
-      if (cntEl) cntEl.textContent = cnt;
-      const sel = document.getElementById('taskBatchCatSelect');
-      if (sel && sel.options.length <= 1 && (STATE.categories || []).length) {
-        STATE.categories.forEach(c => {
-          const opt = document.createElement('option');
-          opt.value = c; opt.textContent = c;
-          sel.appendChild(opt);
-        });
-      }
+      const panel = document.getElementById('taskBatchUndo');
+      const selected = window._SELECTED_TASK_IDS;
+      if (!STATE.can_edit) selected.clear();
+      const visible = _visibleTaskIds.filter(id => selected.has(id)).length;
+      const total = selected.size;
+      bar.classList.toggle('show', total > 0 && STATE.activeMainTab === 'workbench');
+      document.getElementById('taskBatchCount').textContent = total;
+      document.getElementById('taskBatchScope').textContent = `可见 ${visible} / 隐藏 ${total - visible}`;
+      const undo = _archiveReceipt && STATE.can_edit && !total && _archiveReceipt.expires * 1000 > Date.now();
+      panel.classList.toggle('show', !!undo);
+      if (undo) document.getElementById('taskBatchResult').textContent = _archiveReceipt.message;
+      // The last row must remain reachable even when the narrow-screen toolbar wraps.
+      const dock = total ? bar : panel;
+      document.getElementById('tasksContainer').style.paddingBottom = dock.offsetHeight ? (dock.offsetHeight + 30) + 'px' : '';
     }
 
     function clearTaskSelection() {
       window._SELECTED_TASK_IDS.clear();
       document.querySelectorAll('.task-sel-cb').forEach(cb => { cb.checked = false; });
-      document.querySelectorAll('.task-card.selected-card').forEach(c => c.classList.remove('selected-card'));
+      document.querySelectorAll('#tasksContainer .selected-card').forEach(c => c.classList.remove('selected-card'));
       updateTaskBatchBar();
     }
 
-    async function batchTasksAction(action) {
-      const ids = Array.from(window._SELECTED_TASK_IDS);
-      if (!ids.length) return;
-      const res = await apiFetch('/api/tasks/batch', { method: 'POST', body: JSON.stringify({ task_ids: ids, action }) });
-      clearTaskSelection();
-      await loadBootstrap();
-      showToast(`已批量处理 ${res.updated_count || ids.length} 项待办`);
-    }
-
-    async function batchTasksMoveCategory() {
-      const ids = Array.from(window._SELECTED_TASK_IDS);
-      const cat = document.getElementById('taskBatchCatSelect')?.value || '';
-      if (!ids.length || !cat) { showToast('请先选择目标业务分类'); return; }
-      const res = await apiFetch('/api/tasks/batch', { method: 'POST', body: JSON.stringify({ task_ids: ids, action: 'move_category', category: cat }) });
-      clearTaskSelection();
-      await loadBootstrap();
-      showToast(`已将 ${res.updated_count || ids.length} 项待办移至 ${cat}`);
-    }
-
-    async function batchTasksSetPriority(priority) {
-      const ids = Array.from(window._SELECTED_TASK_IDS);
-      if (!ids.length || !priority) return;
-      const res = await apiFetch('/api/tasks/batch', { method: 'POST', body: JSON.stringify({ task_ids: ids, action: 'set_priority', priority }) });
-      clearTaskSelection();
-      await loadBootstrap();
-      showToast(`已将 ${res.updated_count || ids.length} 项待办设为【${priority}】`);
-    }
-
-    async function batchTasksDelete() {
-      const ids = Array.from(window._SELECTED_TASK_IDS);
-      if (!ids.length) return;
-      const dlg = await showCustomDialog({
-        title: '批量删除待办事项',
-        message: `确定删除已勾选的 ${ids.length} 项待办吗？`,
-        checkLabel: '同时删除本机硬盘对应事项文件夹（不可恢复）',
-        checkDefault: false,
-        danger: true
+    async function confirmBatchScope(label, deleting) {
+      const visible = new Set(_visibleTaskIds);
+      const chosen = (STATE.tasks || []).filter(t => window._SELECTED_TASK_IDS.has(t.id))
+        .map(t => ({id: t.id, title: t.title, status: t.status}));
+      if (chosen.length !== window._SELECTED_TASK_IDS.size) {
+        clearTaskSelection();
+        showToast('所选事项已变化，请刷新并重新选择。');
+        return null;
+      }
+      const here = chosen.filter(t => visible.has(t.id));
+      const hidden = chosen.length - here.length;
+      const dialog = showCustomDialog({
+        title: '核对批量操作范围',
+        message: `${label} · 可见 ${here.length} 项 / 隐藏 ${hidden} 项`,
+        checkLabel: deleting ? '同时删除本机硬盘对应事项文件夹（不可恢复）' : null,
+        danger: deleting
       });
-      if (!dlg || !dlg.confirmed) return;
-      const res = await apiFetch('/api/tasks/batch', { method: 'POST', body: JSON.stringify({ task_ids: ids, action: 'delete', delete_disk: !!dlg.checked }) });
-      clearTaskSelection();
-      await loadBootstrap();
-      showToast(`已批量删除 ${res.deleted_count || ids.length} 项待办`);
+      const message = document.getElementById('customDialogMessage');
+      const confirm = document.getElementById('customDialogConfirmBtn');
+      const list = document.createElement('ol');
+      list.id = 'taskBatchTargets';
+      list.tabIndex = 0;
+      list.setAttribute('aria-label', '本次将处理的事项');
+      let targets = here;
+      function update(includeHidden) {
+        targets = includeHidden ? chosen : here;
+        list.textContent = '';
+        for (const t of targets) {
+          const item = document.createElement('li');
+          item.textContent = (visible.has(t.id) ? '' : '〔隐藏〕') + t.title + ' · #' + t.id;
+          list.appendChild(item);
+        }
+        if (!targets.length) list.textContent = '当前页没有勾选项。要处理其他页或已筛掉的事项，请先勾选“包含隐藏项”。';
+        confirm.textContent = `确认${label}（${targets.length} 项）`;
+        confirm.disabled = !targets.length;
+      }
+      if (hidden) {
+        const include = document.createElement('label');
+        include.className = 'task-include-hidden';
+        include.innerHTML = '<input id="taskBatchIncludeHidden" type="checkbox"> 包含隐藏项（跨页或筛选外）';
+        include.firstChild.onchange = ev => update(ev.target.checked);
+        message.appendChild(include);
+      }
+      message.appendChild(list);
+      update(false);
+      const result = await dialog;
+      confirm.disabled = false;
+      if (!result || !result.confirmed || !targets.length) return null;
+      return {task_ids: targets.map(t => t.id), expected_tasks: targets, delete_disk: !!result.checked};
+    }
+
+    async function batchTasksAction(action, extra = {}) {
+      if (_taskBatchBusy || !STATE.can_edit || !window._SELECTED_TASK_IDS.size) return;
+      if (document.getElementById('tasksContainer').hasAttribute('aria-busy')) {
+        showToast('正在更新列表，请稍后再核对操作范围。');
+        return;
+      }
+      const label = { archive: '办结归档', reopen: '恢复进行中', pin: '置顶', unpin: '取消置顶',
+        delete: '删除', move_category: '移至 ' + extra.category, set_priority: '设为' + extra.priority }[action];
+      _taskBatchBusy = true;
+      try {
+        const scope = await confirmBatchScope(label, action === 'delete');
+        if (!scope || !STATE.can_edit) return;
+        const res = await apiFetch('/api/tasks/batch', {method:'POST',
+          body: JSON.stringify({ action, ...extra, ...scope })});
+        if (!res.ok) throw new Error('服务未确认本次操作，请刷新核对');
+        const message = `${label}：完成 ${res.updated_count} 项` +
+          (res.skipped_count ? `，跳过已办结 ${res.skipped_count} 项` : '');
+        clearTaskSelection();
+        if (res.undo_token) {
+          rememberArchiveReceipt({token: res.undo_token, expires: res.undo_expires, message});
+        } else {
+          showToast(message);
+        }
+        await loadBootstrap();
+      } catch (err) {
+        showToast(err.message || '操作未完成，请刷新核对。', 5500);
+      } finally {
+        _taskBatchBusy = false;
+      }
+    }
+
+    async function undoTaskArchive() {
+      if (!_archiveReceipt || _taskBatchBusy || !STATE.can_edit) return;
+      _taskBatchBusy = true;
+      try {
+        const res = await apiFetch('/api/tasks/batch', {method:'POST',
+          body: JSON.stringify({action: 'undo_archive', undo_token: _archiveReceipt.token})});
+        if (!res.ok) throw new Error('服务未确认本次撤销，请刷新核对');
+        rememberArchiveReceipt(null);
+        await loadBootstrap();
+        showToast(`已撤销本次归档，${res.updated_count} 项已恢复原状态`);
+      } catch (err) {
+        showToast(err.message || '撤销未完成，请核对列表。', 5500);
+      } finally {
+        _taskBatchBusy = false;
+      }
+    }
+
+    function batchTasksMoveCategory() {
+      const category = document.getElementById('taskBatchCatSelect').value;
+      if (!category) { showToast('请先选择目标业务分类'); return; }
+      return batchTasksAction('move_category', {category});
+    }
+
+    function batchTasksSetPriority(priority) {
+      return batchTasksAction('set_priority', {priority});
+    }
+
+    function batchTasksDelete() {
+      return batchTasksAction('delete');
     }
 
     async function quickAppendProgressFromEl(taskId, el) {
