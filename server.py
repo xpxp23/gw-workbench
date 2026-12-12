@@ -47,6 +47,7 @@ from datetime import datetime, date, timedelta
 from http import cookies
 
 import workbench_progress
+from gw_downloads import RangeNotSatisfiable, ZipNames, byte_range
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Dict, Any, List, NamedTuple, Optional, Set, Tuple
@@ -84,7 +85,7 @@ from memory_store import (
     toggle_memory,
     upsert_memory,
 )
-from digest_service import build_tasks_digest, compute_digest_etag
+from digest_service import build_tasks_digest
 from schedule_store import (
     init_schedule_tables,
     normalize_task_deadline,
@@ -99,7 +100,6 @@ from schedule_store import (
     maybe_auto_create_schedule_for_task,
     sync_schedules_on_task_status_change,
     cleanup_schedules_on_task_delete,
-    compute_schedule_digest_etag,
     build_schedule_digest,
 )
 
@@ -4773,6 +4773,123 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
         except CategoryMoveError as e:
             self._send_json({"error": str(e), "code": "category_move_conflict"}, status=409)
 
+    def _send_zip_export(self, entries, download_name: str) -> None:
+        if not entries:
+            self._send_json({"error": "没有可下载的文件。"}, status=409)
+            return
+        names = ZipNames(sanitize_filename)
+        with tempfile.SpooledTemporaryFile(max_size=16 * 1024 * 1024) as spooled:
+            try:
+                with zipfile.ZipFile(spooled, "w", zipfile.ZIP_DEFLATED) as archive:
+                    for file_path, components in entries:
+                        if file_path.is_symlink() or not file_path.is_file():
+                            raise OSError("打包中的原件已移动或不可读")
+                        archive.write(file_path, arcname=names.member(components))
+            except OSError:
+                self._send_json({"error": "打包失败，可能有文件被移动或正在占用。请刷新列表后重试。"}, status=409)
+                return
+            length = spooled.tell()
+            spooled.seek(0)
+            encoded_name = urllib.parse.quote(download_name, safe="")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Length", str(length))
+            self.send_header("Content-Disposition", f"attachment; filename*=UTF-8''{encoded_name}")
+            self.end_headers()
+            self._copy_download_bytes(spooled, length)
+
+    def _copy_download_bytes(self, stream, length: int) -> None:
+        try:
+            while length:
+                chunk = stream.read(min(length, 65536))
+                if not chunk:
+                    self.close_connection = True
+                    return
+                self.wfile.write(chunk)
+                length -= len(chunk)
+        except OSError:
+            # 断线/取消下载后不能重发头部，原文件也不受影响。
+            self.close_connection = True
+
+    def _send_media(self, file_path: Path, type_name: str, filename: str) -> None:
+        try:
+            stream = file_path.open("rb")
+        except OSError:
+            self.send_error(404, "Media Unavailable")
+            return
+        with stream:
+            file_size = os.fstat(stream.fileno()).st_size
+            # 未发布强校验器时不能确认 If-Range 仍匹配，保守回完整文件。
+            range_header = "" if self.headers.get("If-Range") else self.headers.get("Range")
+            try:
+                span = byte_range(range_header, file_size)
+            except RangeNotSatisfiable:
+                self.send_response(416)
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Content-Range", f"bytes */{file_size}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            if span is not None:
+                start, end = span
+                try:
+                    stream.seek(start)
+                except OSError:
+                    self.send_error(409, "Media Unavailable")
+                    return
+                length = end - start + 1
+                self.send_response(206)
+                self.send_header("Content-Range", f"bytes {start}-{end}/{file_size}")
+            else:
+                length = file_size
+                self.send_response(200)
+            self.send_header("Content-Type", type_name)
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(length))
+            if type_name == "image/svg+xml":
+                self.send_header("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Disposition", f"inline; filename*=UTF-8''{urllib.parse.quote(filename, safe='')}")
+            self.end_headers()
+            self._copy_download_bytes(stream, length)
+
+    def _digest_response(self, result, etag: str, plain_text: bool = False) -> None:
+        status = 304 if result is None else 200
+        self.send_response(status)
+        self.send_header("ETag", etag)
+        self.send_header("Cache-Control", "private, no-cache")
+        self.send_header("Vary", "Cookie, X-View-Password, X-Edit-Password, X-Agent-Token")
+        if result is None:
+            self.end_headers()
+            return
+        if plain_text:
+            body = (result.get("text") or "").encode("utf-8")
+            content_type = "text/plain; charset=utf-8"
+        else:
+            body = json.dumps({**result, "etag": etag}, ensure_ascii=False).encode("utf-8")
+            content_type = "application/json; charset=utf-8"
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        try:
+            self.wfile.write(body)
+        except OSError:
+            self.close_connection = True
+
+    def _conditional_digest(self, qs, can_edit: bool, kind: str, build) -> None:
+        # 同一个读快照生成校验码和摘要；使用提交修订号而不是秒级 updated_at。
+        today = date.today()
+        with db_conn() as conn:
+            conn.execute("BEGIN")
+            revision = conn.execute("SELECT generation,revision FROM workbench_state WHERE id=1").fetchone()
+            key = [kind, list(revision), today.isoformat(), can_edit, qs]
+            etag = 'W/"' + hashlib.sha256(json.dumps(key, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:24] + '"'
+            candidates = {re.sub(r"^W/", "", item.strip())
+                          for item in (self.headers.get("If-None-Match") or "").split(",")}
+            result = None if "*" in candidates or etag[2:] in candidates else build(conn, today, etag)
+        plain = (qs.get("format") or ["json"])[0].lower() in ("text", "plain", "md")
+        self._digest_response(result, etag, plain)
+
     def do_GET(self) -> None:
         if not self._guard_ip():
             return
@@ -5374,60 +5491,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                     ".webp": "image/webp",
                 }.get(ext, "application/octet-stream")
 
-            file_size = file_path.stat().st_size
-            range_hdr = self.headers.get("Range")
-            encoded_name = urllib.parse.quote(row["filename"])
-
-            if range_hdr and range_hdr.startswith("bytes="):
-                try:
-                    r_part = range_hdr.split("=", 1)[1].split(",")[0].strip()
-                    start_s, end_s = r_part.split("-", 1)
-                    if not start_s and end_s:
-                        suffix_len = int(end_s)
-                        start = max(0, file_size - suffix_len)
-                        end = file_size - 1
-                    else:
-                        start = int(start_s) if start_s else 0
-                        end = int(end_s) if end_s else (file_size - 1)
-                    end = min(end, file_size - 1)
-                    if 0 <= start <= end < file_size:
-                        end = min(end, start + 4 * 1024 * 1024 - 1)
-                        chunk_len = end - start + 1
-                        self.send_response(206)
-                        self.send_header("Content-Type", ctype)
-                        self.send_header("Accept-Ranges", "bytes")
-                        self.send_header("Content-Range", f"bytes {start}-{end}/{file_size}")
-                        self.send_header("Content-Length", str(chunk_len))
-                        self.send_header("Content-Disposition", f"inline; filename*=UTF-8''{encoded_name}")
-                        self.end_headers()
-                        with open(file_path, "rb") as f:
-                            f.seek(start)
-                            remaining = chunk_len
-                            while remaining > 0:
-                                buf_blk = f.read(min(65536, remaining))
-                                if not buf_blk:
-                                    break
-                                self.wfile.write(buf_blk)
-                                remaining -= len(buf_blk)
-                        return
-                except Exception:
-                    pass
-
-            self.send_response(200)
-            self.send_header("Content-Type", ctype)
-            self.send_header("Accept-Ranges", "bytes")
-            self.send_header("Content-Length", str(file_size))
-            if ctype == "image/svg+xml":
-                self.send_header("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'")
-                self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Content-Disposition", f"inline; filename*=UTF-8''{encoded_name}")
-            self.end_headers()
-            with open(file_path, "rb") as f:
-                while True:
-                    buf_blk = f.read(65536)
-                    if not buf_blk:
-                        break
-                    self.wfile.write(buf_blk)
+            self._send_media(file_path, ctype, row["filename"])
             return
 
         m_dl = re.match(r"^/api/docs/(\d+)/download$", path)
@@ -5465,130 +5529,65 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/docs/batch-zip":
             ids_raw = (qs.get("ids") or [""])[0]
-            doc_ids = [int(x) for x in ids_raw.split(",") if x.strip().isdigit()]
+            fields = [x.strip() for x in ids_raw.split(",") if x.strip()]
+            if not fields or any(not re.fullmatch(r"[0-9]{1,19}", x) or int(x) > 9223372036854775807 for x in fields):
+                self._send_json({"error": "请选择有效的文件后重试。"}, status=400)
+                return
+            doc_ids = list(dict.fromkeys(map(int, fields)))
             ws_root = get_workspace_root(cfg)
-            zip_entries: List[Tuple[Path, str]] = []
-            if doc_ids:
-                with DB_LOCK:
-                    with db_conn() as conn:
-                        for i_blk in range(0, len(doc_ids), 500):
-                            chunk_ids = doc_ids[i_blk:i_blk + 500]
-                            placeholders = ",".join("?" for _ in chunk_ids)
-                            rows_z = conn.execute(
-                                f"SELECT filename, rel_path, category FROM documents WHERE id IN ({placeholders})",
-                                chunk_ids,
-                            ).fetchall()
-                            for r in rows_z:
-                                fp = ws_root / r["rel_path"]
-                                if not fp.is_symlink() and _is_safe_subpath(fp, ws_root) and fp.is_file():
-                                    zip_entries.append((fp, f"{r['category']}/{r['filename']}"))
-            with tempfile.SpooledTemporaryFile(max_size=16 * 1024 * 1024) as spooled:
-                with zipfile.ZipFile(spooled, "w", zipfile.ZIP_DEFLATED) as zf:
-                    for fp, arc in zip_entries:
-                        zf.write(fp, arcname=arc)
-                zsize = spooled.tell()
-                spooled.seek(0)
-                zip_name = urllib.parse.quote(f"公文与材料批量打包_{datetime.now().strftime('%Y%m%d_%H%M')}.zip")
-                self.send_response(200)
-                self.send_header("Content-Type", "application/zip")
-                self.send_header("Content-Length", str(zsize))
-                self.send_header("Content-Disposition", f"attachment; filename*=UTF-8''{zip_name}")
-                self.end_headers()
-                while True:
-                    blk = spooled.read(65536)
-                    if not blk:
-                        break
-                    self.wfile.write(blk)
+            by_id = {}
+            with db_conn() as conn:
+                for batch in _id_batches(conn, doc_ids):
+                    placeholders = ",".join("?" * len(batch))
+                    rows = conn.execute(
+                        f"SELECT id, filename, rel_path, category FROM documents WHERE id IN ({placeholders})", batch
+                    )
+                    by_id.update((r["id"], r) for r in rows)
+            entries = []
+            for doc_id in doc_ids:
+                row = by_id.get(doc_id)
+                fp = ws_root / row["rel_path"] if row else None
+                if fp is None or fp.is_symlink() or not _is_safe_subpath(fp, ws_root) or not fp.is_file():
+                    self._send_json({"error": "部分所选文件已移动、删除或不可读取；未生成不完整的压缩包。请刷新后重试。"}, status=409)
+                    return
+                entries.append((fp, (row["category"] or "未分类", row["filename"])))
+            self._send_zip_export(entries, f"公文与材料批量打包_{datetime.now().strftime('%Y%m%d_%H%M')}.zip")
             return
 
-        m_tzip = re.match(r"^/api/tasks/(\d+)/zip$", path)
-        if m_tzip:
-            task_id = int(m_tzip.group(1))
-            with DB_LOCK:
-                with db_conn() as conn:
-                    write_task_readme_file(conn, task_id)
-                    conn.commit()
-                    row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        m_folder_zip = re.match(r"^/api/(tasks|archives)/(\d+)/zip$", path)
+        if m_folder_zip:
+            table, item_id = m_folder_zip.groups()  # 明确的两个路由，不接受外部表名
+            with db_conn() as conn:
+                row = conn.execute(f"SELECT title, folder_rel_path FROM {table} WHERE id=?", (int(item_id),)).fetchone()
             if not row:
-                self.send_error(404, "Task Not Found")
+                self.send_error(404, "Folder Not Found")
                 return
             ws_root = get_workspace_root(cfg)
             folder_path = ws_root / row["folder_rel_path"]
-            if not row["folder_rel_path"] or not _is_safe_subpath(folder_path, ws_root):
+            if not row["folder_rel_path"] or folder_path.is_symlink() or not _is_safe_subpath(folder_path, ws_root):
                 self.send_error(403, "Forbidden Path")
                 return
-            with tempfile.SpooledTemporaryFile(max_size=16 * 1024 * 1024) as spooled:
-                with zipfile.ZipFile(spooled, "w", zipfile.ZIP_DEFLATED) as zf:
-                    if folder_path.exists() and folder_path.is_dir():
-                        for f in folder_path.rglob("*"):
-                            if f.is_symlink() or not f.is_file():
-                                continue
-                            if f.name.startswith("~$") or f.name == ".gitkeep":
-                                continue
-                            if not _is_safe_subpath(f, folder_path):
-                                continue
-                            zf.write(f, arcname=str(f.relative_to(folder_path)))
-                zsize = spooled.tell()
-                spooled.seek(0)
-                zip_name = urllib.parse.quote(f"{row['title']}_全套公文与材料.zip")
-                self.send_response(200)
-                self.send_header("Content-Type", "application/zip")
-                self.send_header("Content-Length", str(zsize))
-                self.send_header(
-                    "Content-Disposition",
-                    f"attachment; filename=\"{zip_name}\"; filename*=UTF-8''{zip_name}",
-                )
-                self.end_headers()
-                while True:
-                    blk = spooled.read(65536)
-                    if not blk:
-                        break
-                    self.wfile.write(blk)
-            return
-
-        m_azip = re.match(r"^/api/archives/(\d+)/zip$", path)
-        if m_azip:
-            aid = int(m_azip.group(1))
-            with DB_LOCK:
-                with db_conn() as conn:
-                    write_archive_readme_file(conn, aid)
-                    conn.commit()
-                    row = conn.execute("SELECT * FROM archives WHERE id = ?", (aid,)).fetchone()
-            if not row:
-                self.send_error(404, "Archive Not Found")
+            if not folder_path.is_dir():
+                self._send_json({"error": "原资料目录不可用，请先恢复资料目录连接。"}, status=409)
                 return
-            ws_root = get_workspace_root(cfg)
-            folder_path = ws_root / row["folder_rel_path"]
-            if not row["folder_rel_path"] or not _is_safe_subpath(folder_path, ws_root):
-                self.send_error(403, "Forbidden Path")
+            entries = []
+            try:
+                def onerror(error):
+                    raise error
+                for parent, dirs, files in os.walk(folder_path, onerror=onerror, followlinks=False):
+                    dirs[:] = sorted(n for n in dirs if not (Path(parent) / n).is_symlink())
+                    for name in sorted(files):
+                        if name == ".gitkeep" or name.startswith(("~$", ".gw-text-")):
+                            continue
+                        f = Path(parent) / name
+                        if not f.is_symlink() and f.is_file() and _is_safe_subpath(f, folder_path):
+                            entries.append((f, f.relative_to(folder_path).parts))
+            except OSError:
+                self._send_json({"error": "无法完整读取资料目录，请检查权限后重试。"}, status=409)
                 return
-            with tempfile.SpooledTemporaryFile(max_size=16 * 1024 * 1024) as spooled:
-                with zipfile.ZipFile(spooled, "w", zipfile.ZIP_DEFLATED) as zf:
-                    if folder_path.exists() and folder_path.is_dir():
-                        for f in folder_path.rglob("*"):
-                            if f.is_symlink() or not f.is_file():
-                                continue
-                            if f.name.startswith("~$") or f.name == ".gitkeep":
-                                continue
-                            if not _is_safe_subpath(f, folder_path):
-                                continue
-                            zf.write(f, arcname=str(f.relative_to(folder_path)))
-                zsize = spooled.tell()
-                spooled.seek(0)
-                zip_name = urllib.parse.quote(f"{row['title']}_资料存档包.zip")
-                self.send_response(200)
-                self.send_header("Content-Type", "application/zip")
-                self.send_header("Content-Length", str(zsize))
-                self.send_header(
-                    "Content-Disposition",
-                    f"attachment; filename=\"{zip_name}\"; filename*=UTF-8''{zip_name}",
-                )
-                self.end_headers()
-                while True:
-                    blk = spooled.read(65536)
-                    if not blk:
-                        break
-                    self.wfile.write(blk)
+            # GET 下载只打包实际原件；不生成、不改写说明，不更新数据库。
+            suffix = "全套公文与材料" if table == "tasks" else "资料存档包"
+            self._send_zip_export(entries, f"{row['title']}_{suffix}.zip")
             return
 
         if path == "/api/search":
@@ -5722,86 +5721,28 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
 
         # v3.3.5: 移动端低成本待办摘要导出（零扫盘、严格只读、强 ETag 304 缓存）
         if path in ("/api/tasks/digest", "/api/export/mobile-digest"):
-            _q_sig = hashlib.md5(
-                "|".join(
-                    f"{k}={','.join(qs.get(k) or [])}"
-                    for k in ("preset", "ids", "category", "due", "status", "priority", "query", "template", "limit", "max_chars", "include_done_today", "format")
-                ).encode("utf-8")
-            ).hexdigest()[:8]
-            with DB_LOCK:
-                with db_conn() as conn:
-                    base_etag = compute_digest_etag(conn).strip('"')
-                    etag = f'"{base_etag}-{_q_sig}"'
-                    if self.headers.get("If-None-Match") == etag:
-                        self.send_response(304)
-                        self.send_header("ETag", etag)
-                        self.end_headers()
-                        return
-                    lim_raw = (qs.get("limit") or ["15"])[0]
-                    mc_raw = (qs.get("max_chars") or ["1500"])[0]
-                    res = build_tasks_digest(
-                        conn,
-                        preset=(qs.get("preset") or ["all"])[0],
-                        ids=(qs.get("ids") or [""])[0],
-                        category=(qs.get("category") or [""])[0],
-                        due=(qs.get("due") or [""])[0],
-                        status=(qs.get("status") or ["active"])[0],
-                        priority=(qs.get("priority") or [""])[0],
-                        query=(qs.get("query") or [""])[0],
-                        template=(qs.get("template") or ["mobile"])[0],
-                        limit=int(lim_raw) if str(lim_raw).isdigit() else 15,
-                        max_chars=int(mc_raw) if str(mc_raw).isdigit() else 1500,
-                        include_done_today=(qs.get("include_done_today") or ["0"])[0] in ("1", "true", "yes"),
-                    )
-            fmt = (qs.get("format") or ["json"])[0].lower()
-            if fmt in ("text", "plain", "md"):
-                raw = (res.get("text") or "").encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "text/plain; charset=utf-8")
-                self.send_header("Content-Length", str(len(raw)))
-                self.send_header("ETag", etag)
-                self.send_header("Cache-Control", "no-cache")
-                self.end_headers()
-                self.wfile.write(raw)
-                return
-            self._send_json(res)
+            def take(k, default):
+                return (qs.get(k) or [default])[0]
+            def bounded(k, default):
+                raw = take(k, "")
+                return int(raw) if re.fullmatch(r"[0-9]{1,6}", raw) else default
+            self._conditional_digest(qs, can_edit, "tasks", lambda conn, today, tag: build_tasks_digest(
+                conn, preset=take("preset", "all"), ids=take("ids", ""), category=take("category", ""),
+                due=take("due", ""), status=take("status", "active"), priority=take("priority", ""),
+                query=take("query", ""), template=take("template", "mobile"), limit=bounded("limit", 15),
+                max_chars=bounded("max_chars", 1500), today=today, cache_tag=tag,
+                include_done_today=take("include_done_today", "0") in ("1", "true", "yes"),
+            ))
             return
 
-        # v3.4.0: 日程安排 GET 接口（含移动端低 Token 速览）
         if path == "/api/schedules/digest":
             rng = (qs.get("range") or ["upcoming"])[0]
             inc_weak = (qs.get("include_weak") or ["1"])[0] not in ("0", "false", "no")
-            mc_raw = (qs.get("max_chars") or ["1500"])[0]
-            max_chars = int(mc_raw) if str(mc_raw).isdigit() else 1500
-            fmt = (qs.get("format") or ["json"])[0].lower()
-            with DB_LOCK:
-                with db_conn() as conn:
-                    q_sig = f"{rng}|{int(inc_weak)}|{int(can_edit)}|{max_chars}|{fmt}"
-                    etag = compute_schedule_digest_etag(conn, query_sig=q_sig)
-                    if self.headers.get("If-None-Match") == etag:
-                        self.send_response(304)
-                        self.send_header("ETag", etag)
-                        self.end_headers()
-                        return
-                    res = build_schedule_digest(
-                        conn,
-                        range_mode=rng,
-                        include_weak=inc_weak,
-                        include_private=can_edit,
-                        max_chars=max_chars,
-                    )
-            if fmt in ("text", "plain", "md"):
-                raw = (res.get("text") or "").encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "text/plain; charset=utf-8")
-                self.send_header("Content-Length", str(len(raw)))
-                self.send_header("ETag", etag)
-                self.send_header("Cache-Control", "no-cache")
-                self.end_headers()
-                self.wfile.write(raw)
-                return
-            res["etag"] = etag
-            self._send_json(res)
+            raw = (qs.get("max_chars") or ["1500"])[0]
+            max_chars = int(raw) if re.fullmatch(r"[0-9]{1,6}", raw) else 1500
+            self._conditional_digest(qs, can_edit, "schedules", lambda conn, today, tag: build_schedule_digest(
+                conn, range_mode=rng, include_weak=inc_weak, include_private=can_edit, max_chars=max_chars, today=today, cache_tag=tag,
+            ))
             return
 
         sch_detail = re.fullmatch(r"/api/schedules/(\d+)", path)

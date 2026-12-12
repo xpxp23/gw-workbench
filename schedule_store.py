@@ -754,9 +754,11 @@ def build_schedule_digest(
     include_weak: bool = True,
     include_private: bool = True,
     max_chars: int = 1500,
+    today: Optional[date] = None,
+    cache_tag: Optional[str] = None,
 ) -> Dict[str, Any]:
     """生成适合手机竖屏与 Agent 直接回复的极简纯文本日程速览。"""
-    today = date.today()
+    today = today or date.today()
     mode = (range_mode or "upcoming").strip().lower()
     if mode == "today":
         s_d = today.strftime("%Y-%m-%d")
@@ -824,7 +826,7 @@ def build_schedule_digest(
         text = text[: lim_chars - 18].rstrip() + "\n…（内容已截断）"
         truncated = True
 
-    etag = compute_schedule_digest_etag(
+    etag = cache_tag or compute_schedule_digest_etag(
         conn,
         query_sig=f"{mode}|{int(include_weak)}|{int(include_private)}|{lim_chars}",
     )

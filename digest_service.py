@@ -138,12 +138,14 @@ def build_tasks_digest(
     limit: int = 15,
     max_chars: int = 1500,
     include_done_today: bool = False,
+    today: Optional[date] = None,
+    cache_tag: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     构建手机端低成本待办摘要（纯只读、零扫盘）。
     返回: {ok, template, total_matched, shown_count, omitted_count, etag, text, items}
     """
-    today = date.today()
+    today = today or date.today()
     today_str = today.strftime("%Y-%m-%d")
     mmdd_today = today.strftime("%m-%d")
 
@@ -356,7 +358,7 @@ def build_tasks_digest(
         "total_matched": total_matched,
         "shown_count": shown_count,
         "omitted_count": omitted_count,
-        "etag": compute_digest_etag(conn),
+        "etag": cache_tag or compute_digest_etag(conn),
         "text": text,
         "items": compact_items,
     }
