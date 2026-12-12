@@ -5777,6 +5777,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
             filename = sanitize_filename(body.get("filename") or "新建材料草稿.md")
             if Path(filename).suffix.lower() not in text_editor.TEXT_EXTENSIONS:
                 filename += ".md"
+            draft_type = "CSV表格(.csv)" if filename.lower().endswith(".csv") else "文本/Markdown"
             raw_sf = str(body.get("sub_folder") or "").strip()
             sub_folder_clean = sanitize_filename(raw_sf) if raw_sf else ""
 
@@ -5844,15 +5845,16 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                                 task_id, archive_id, record_id, filename, rel_path, category, doc_role, sub_folder,
                                 file_type, file_size, mtime, extracted_text,
                                 tags_json, is_starred, is_pinned, created_at, updated_at, content_hash
-                            ) VALUES (?, NULL, NULL, ?, ?, ?, 'draft', ?, '文本/Markdown', ?, ?, ?, '[]', 0, 0, ?, ?, ?)
+                            ) VALUES (?, NULL, NULL, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, '[]', 0, 0, ?, ?, ?)
                             ON CONFLICT(rel_path) DO UPDATE SET
+                                file_type=excluded.file_type,
                                 file_size=excluded.file_size,
                                 mtime=excluded.mtime,
                                 extracted_text=excluded.extracted_text,
                                 content_hash=excluded.content_hash,
                                 updated_at=excluded.updated_at
                             """,
-                            (int(task_id), dest_path.name, rel_file, t_row["category"], sub_folder_clean, st.st_size, st.st_mtime, content, now_str, now_str, content_sig),
+                            (int(task_id), dest_path.name, rel_file, t_row["category"], sub_folder_clean, draft_type, st.st_size, st.st_mtime, content, now_str, now_str, content_sig),
                         )
                         new_doc_id = int(conn.execute("SELECT id FROM documents WHERE rel_path = ?", (rel_file,)).fetchone()["id"])
                         _sync_fts_doc(conn, new_doc_id)
@@ -5879,15 +5881,16 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                                 task_id, archive_id, record_id, filename, rel_path, category, doc_role, sub_folder,
                                 file_type, file_size, mtime, extracted_text,
                                 tags_json, is_starred, is_pinned, created_at, updated_at, content_hash
-                            ) VALUES (NULL, NULL, NULL, ?, ?, ?, 'draft', '', '文本/Markdown', ?, ?, ?, '[]', 0, 0, ?, ?, ?)
+                            ) VALUES (NULL, NULL, NULL, ?, ?, ?, 'draft', '', ?, ?, ?, ?, '[]', 0, 0, ?, ?, ?)
                             ON CONFLICT(rel_path) DO UPDATE SET
+                                file_type=excluded.file_type,
                                 file_size=excluded.file_size,
                                 mtime=excluded.mtime,
                                 extracted_text=excluded.extracted_text,
                                 content_hash=excluded.content_hash,
                                 updated_at=excluded.updated_at
                             """,
-                            (dest_path.name, rel_file, cat, st.st_size, st.st_mtime, content, now_str, now_str, content_sig),
+                            (dest_path.name, rel_file, cat, draft_type, st.st_size, st.st_mtime, content, now_str, now_str, content_sig),
                         )
                         new_doc_id = int(conn.execute("SELECT id FROM documents WHERE rel_path = ?", (rel_file,)).fetchone()["id"])
                         _sync_fts_doc(conn, new_doc_id)

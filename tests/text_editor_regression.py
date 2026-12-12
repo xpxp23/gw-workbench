@@ -12,6 +12,7 @@ import shutil
 import sys
 import tempfile
 import threading
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
@@ -147,6 +148,24 @@ def regress(s, port, ws):
         assert exc.status == 409 and path.read_bytes() == b"desktop"
     other = request(port, "save-text", dict(content="desktop", filename=path.name))["document"]
     assert other["id"] != doc_id and path.read_bytes() == b"desktop"
+    # 真实内置排版器必须使用最新 CSV 原件，而不是 DB 中较早的抽取文本。
+    task = s.create_task_record(dict(title="合成材料", auto_ai=False, summary="合成例子", status="pending", files=[]))
+    draft = request(port, "save-text", dict(content="旧索引", filename="关联稿.csv", task_id=task["id"]))["document"]
+    assert draft["task_id"] == task["id"] and draft["file_type"] == "CSV表格(.csv)"
+    csv_path = ws / draft["rel_path"]
+    csv_text = "  格式,一  \r\n\r\n最新内容,末行测试  \r\n\r\n"
+    csv_path.write_bytes(csv_text.encode("gb18030"))
+    src = request(port, str(draft["id"]) + "/edit-source")
+    assert src["encoding"] == "GB18030" and src["content"] == csv_text
+    exported = request(port, str(draft["id"]) + "/format-gw", {"expected_revision": src["revision"]})["document"]
+    assert exported["task_id"] == task["id"]
+    with zipfile.ZipFile(ws / exported["rel_path"]) as docx:
+        xml = docx.read("word/document.xml").decode()
+        assert "末行测试" in xml and "旧索引" not in xml
+    new_text = csv_text.replace("末行测试", "末行编辑结果")
+    saved = request(port, "save-text", dict(content=new_text.replace("\r\n", "\n"), doc_id=draft["id"],
+                                             expected_revision=src["revision"]))
+    assert saved["task"]["id"] == task["id"] and csv_path.read_bytes() == new_text.encode("gb18030")
     print("OK: HTTP, encodings, limits, conflicts, exact export, failed writes, backup and new copies")
     return doc_id, path
 
