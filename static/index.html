@@ -393,6 +393,59 @@
       gap: 6px;
     }
 
+    #omniboxPanel .omnibox-textarea { min-width: 0; line-height: 1.55; }
+    #omniboxPanel .file-pill, #taskModalBackdrop .file-pill {
+      max-width: 100%; overflow-wrap: anywhere; color: var(--text-secondary);
+    }
+    .intake-remove {
+      background: transparent; color: inherit; border: none; padding: 4px;
+      display: inline-flex; align-items: center; justify-content: center;
+      min-width: 28px; min-height: 28px; border-radius: 4px; cursor: pointer;
+    }
+    .intake-note:not([hidden]) {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px;
+      padding: 9px 12px; font-size: 13px; border: 1px solid var(--border-strong);
+      background: var(--surface); border-radius: 8px;
+    }
+    .intake-note > span { flex: 1 1 240px; overflow-wrap: anywhere; }
+    #taskCreatedNotice { border-left: 3px solid var(--success); }
+    #intakePendingNotice { border-left: 3px solid var(--warning); }
+    .intake-error { color: var(--danger); font-size: 13px; overflow-wrap: anywhere; }
+    .intake-error:empty, #omniBusyLabel:empty { display: none; }
+    #omniBusyLabel { font-size: 12px; color: var(--text-secondary); }
+    #taskModalBackdrop .modal {
+      display: flex; flex-direction: column; min-width: 0;
+      padding: 0; overflow: hidden; max-height: min(92vh, calc(100vh - 32px));
+    }
+    #taskModalBackdrop .modal-header { flex: none; margin: 0; padding: 12px 16px; }
+    #taskFormBody {
+      padding: 14px 16px; min-height: 0; overflow-y: auto;
+      overscroll-behavior: contain; scroll-padding-block: 8px;
+    }
+    #taskFormBody .form-grid { gap: 12px; }
+    #taskFormBody .form-group { min-width: 0; margin: 0; }
+    #taskFormBody .form-control { min-width: 0; width: 100%; }
+    #taskFormBody [aria-invalid="true"] { border-color: var(--danger); }
+    #taskFormBody details { grid-column: 1 / -1; min-width: 0; }
+    #taskFormBody summary { cursor: pointer; font-size: 13px; font-weight: 600; padding: 6px 0; }
+    #taskFormBody .task-file-choose { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    #taskFormBody .form-group[hidden] { display: none; }
+    .task-form-foot { flex: none; padding: 10px 16px; border-top: 1px solid var(--border); }
+    .task-form-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; justify-content: end; }
+    #btnDeleteTask { margin-right: auto; }
+    #taskSaveError:not(:empty) { max-height: 12vh; overflow-y: auto; margin-bottom: 8px; }
+    @media (max-width: 920px) {
+      #omniboxPanel .omnibox-top { flex-direction: column; align-items: stretch; }
+      #omniboxPanel .omnibox-textarea { flex: none; width: 100%; min-height: 92px; font-size: 15px; }
+      #omniboxPanel .omnibox-controls { min-width: 0; }
+      #omniboxPanel .omnibox-controls .btn, #omniboxPanel .omnibox-controls select,
+      #taskModalBackdrop .btn, .intake-note .btn, .intake-remove { min-height: 44px; }
+      #taskModalBackdrop .form-control { min-height: 44px; font-size: 15px; }
+      #taskModalBackdrop .task-form-foot, #taskModalBackdrop .modal-header { padding: 8px 10px; }
+      #taskFormBody { padding: 12px; }
+      #taskModalBackdrop .task-form-actions { gap: 5px; }
+    }
+
     /* 过滤工具栏（融合 KPI 计数） */
     .filter-bar {
       display: flex;
@@ -3187,27 +3240,39 @@
            ondragleave="this.classList.remove('dragover');"
            ondrop="handleOmniboxDrop(event)">
         <div class="omnibox-top">
-          <textarea id="omniText" class="omnibox-textarea"
+          <textarea id="omniText" class="omnibox-textarea" aria-label="通知文本" aria-describedby="omniError"
             onfocus="document.getElementById('omniboxPanel').classList.add('expanded')"
+            oninput="omniTextRevision++; document.getElementById('omniError').textContent='';"
             onpaste="handleOmniboxPaste(event)"
-            placeholder="极速投喂待办：粘贴【微信群通知文字 / 电话记录 / Ctrl+V 粘贴截图】，或将上级来文 (.ofd/.docx/.pdf/.wps) 拖入此处，AI 一键拆解文号、截止期与待办清单！"></textarea>
+            placeholder="粘贴通知文字、截图或拖入来文。可直接建档，也可先核对标题和日期。"></textarea>
           <div class="omnibox-controls">
-            <label class="btn btn-sm" style="cursor:pointer;" title="挂载来文原件或截图">
-              传文件
-              <input type="file" id="omniFileInput" multiple style="display:none;" onchange="handleOmniFileSelect(this.files); this.value='';" />
-            </label>
-            <select id="omniSourceSelect" class="form-control" style="width:auto;padding:4px 7px;font-size:12px;">
+            <button type="button" class="btn btn-sm" onclick="document.getElementById('omniFileInput').click()" title="添加来文原件或截图">传文件</button>
+            <input type="file" id="omniFileInput" multiple hidden onchange="handleOmniFileSelect(this.files); this.value='';" />
+            <select id="omniSourceSelect" aria-label="来源渠道" class="form-control" style="width:auto;padding:4px 7px;font-size:12px;">
               <option value="">自动识别渠道</option>
               <option value="上级来文">上级来文</option>
               <option value="微信群">微信群</option>
               <option value="电话通知">电话通知</option>
               <option value="自建">日常自建</option>
             </select>
-            <button class="btn btn-primary btn-sm" onclick="quickCreateFromOmnibox(false)">一键入库</button>
-            <button class="btn btn-sm" onclick="quickCreateFromOmnibox(true)">微调入库</button>
+            <button class="btn btn-primary btn-sm" id="omniQuickBtn" onclick="quickCreateFromOmnibox(false)">一键入库</button>
+            <button class="btn btn-sm" id="omniReviewBtn" onclick="quickCreateFromOmnibox(true)">微调入库</button>
           </div>
         </div>
-        <div class="pending-files-bar" id="omniPendingFiles"></div>
+        <div class="pending-files-bar" id="omniPendingFiles" aria-live="polite"></div>
+        <div id="omniBusyLabel" role="status"></div>
+        <div id="omniError" class="intake-error" role="alert"></div>
+      </div>
+      <div class="intake-note" id="intakePendingNotice" hidden>
+        <span id="intakePendingMessage" role="status"></span>
+        <button class="btn btn-sm" id="intakeResume"></button>
+        <button class="btn btn-sm" onclick="dismissPendingIntake()">放弃上一份</button>
+      </div>
+      <div class="intake-note" id="taskCreatedNotice" hidden>
+        <span id="omniCreatedMessage" role="status"></span>
+        <button class="btn btn-sm btn-primary" id="omniOpenCreated">打开新事项</button>
+        <button class="btn btn-sm" id="omniOpenRefs">找旧稿</button>
+        <button class="btn btn-sm" aria-label="关闭建档回执" onclick="document.getElementById('taskCreatedNotice').hidden=true">关闭</button>
       </div>
 
       <div class="filter-bar">
@@ -3833,71 +3898,92 @@
   </div>
 
   <!-- 弹窗：新建/编辑工作事项 -->
-  <div class="modal-backdrop" id="taskModalBackdrop">
+  <div class="modal-backdrop" id="taskModalBackdrop"
+       ondrop="event.preventDefault(); if (modalDraft && !intakeEl('taskSaveBtn').disabled) handleOmniFileSelect(event.dataTransfer.files,true)">
     <div class="modal">
       <div class="modal-header">
         <span id="taskModalTitle">编辑工作事项</span>
         <button class="btn btn-sm" onclick="tryCloseModalByBackdrop('taskModalBackdrop')" title="关闭" aria-label="关闭"><svg class="ico ico-sm"><use href="#ico-x"/></svg></button>
       </div>
       <input type="hidden" id="editTaskId" />
-      <div class="form-grid">
-        <div class="form-group full">
-          <label>事项名称 *（修改后将自动同步重命名本地物理文件夹）</label>
-          <input type="text" id="editTaskTitleInput" class="form-control" />
-        </div>
-        <div class="form-group">
-          <label>来源渠道</label>
-          <select id="editTaskSource" class="form-control">
-            <option value="上级来文">上级来文</option>
-            <option value="微信群">微信群</option>
-            <option value="电话通知">电话通知</option>
-            <option value="周期性工作">周期性工作</option>
-            <option value="自建">日常自建</option>
-          </select>
-        </div>
-        <div class="form-group">
-          <label>所属物理分类目录（修改后自动移动本地文件夹）</label>
-          <select id="editTaskCat" class="form-control"></select>
-        </div>
-        <div class="form-group">
-          <label>发文字号（非正式通知可留空）</label>
-          <input type="text" id="editTaskDocNum" class="form-control" placeholder="如：鲁应急发〔2026〕42号" />
-        </div>
-        <div class="form-group">
-          <label>来文/通知单位</label>
-          <input type="text" id="editTaskOrg" class="form-control" placeholder="如：市应急管理局 / 县安委办" />
-        </div>
-        <div class="form-group">
-          <label>紧急程度</label>
-          <select id="editTaskPriority" class="form-control">
-            <option value="普通">普通</option>
-            <option value="重要">重要</option>
-            <option value="紧急">紧急</option>
-          </select>
-        </div>
-        <div class="form-group">
-          <label>截止日期（留空则为常态化/持续事项）</label>
-          <input type="date" id="editTaskDeadline" class="form-control" aria-describedby="deadlineReview" />
-        </div>
-        <div id="deadlineReview" class="form-group full" style="display:none;" role="status"></div>
-        <div class="form-group full">
-          <label>核心工作要求摘要</label>
-          <textarea id="editTaskSummary" class="form-control" rows="2"></textarea>
-        </div>
-        <div class="form-group full">
-          <label>待办细项清单（每行一条）</label>
-          <textarea id="editTaskChecklist" class="form-control" rows="4" placeholder="每行一条具体待办要求..."></textarea>
-        </div>
-        <div class="form-group full">
-          <label>原始通知文本留存（微信群/电话原文或公文正文）</label>
-          <textarea id="editTaskRawText" class="form-control" rows="4"></textarea>
+      <div id="taskFormBody">
+        <div class="form-grid">
+          <div class="form-group full">
+            <label for="editTaskTitleInput">事项名称（必填）</label>
+            <input type="text" id="editTaskTitleInput" class="form-control" required aria-describedby="taskTitleError taskFolderHint" oninput="clearIntakeFieldError(this,'taskTitleError')" />
+            <span class="intake-error" id="taskTitleError" role="alert"></span>
+          </div>
+          <div class="form-group">
+            <label for="editTaskDeadline">截止日期（留空即不设截止日期）</label>
+            <input type="date" id="editTaskDeadline" class="form-control" aria-describedby="deadlineReview taskDateError" />
+            <span class="intake-error" id="taskDateError" role="alert"></span>
+          </div>
+          <div class="form-group">
+            <label for="editTaskPriority">紧急程度</label>
+            <select id="editTaskPriority" class="form-control">
+              <option value="普通">普通</option>
+              <option value="重要">重要</option>
+              <option value="紧急">紧急</option>
+            </select>
+          </div>
+          <div id="deadlineReview" class="form-group full" style="display:none;" role="status"></div>
+          <div class="form-group full" id="taskNewFiles" hidden>
+            <div class="task-file-choose">
+              <button class="btn btn-sm" onclick="document.getElementById('taskModalFileInput').click()">添加来文附件</button>
+              <span id="taskFileState" role="status">随本次建档一起保存</span>
+              <input type="file" multiple hidden id="taskModalFileInput" onchange="handleOmniFileSelect(this.files,true); this.value='';" />
+              <input type="hidden" id="taskFileRevision" />
+            </div>
+            <div class="pending-files-bar" id="taskPendingFiles" aria-live="polite"></div>
+          </div>
+          <div class="form-group">
+            <label for="editTaskSource">来源渠道</label>
+            <select id="editTaskSource" class="form-control">
+              <option value="上级来文">上级来文</option>
+              <option value="微信群">微信群</option>
+              <option value="电话通知">电话通知</option>
+              <option value="周期性工作">周期性工作</option>
+              <option value="自建">日常自建</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="editTaskCat">所属分类</label>
+            <select id="editTaskCat" class="form-control" aria-describedby="taskFolderHint"></select>
+          </div>
+          <div class="form-group full" id="taskFolderHint" hidden>修改名称或分类会同时重命名或移动本地事项文件夹。</div>
+          <div class="form-group full">
+            <label for="editTaskSummary">核心工作要求摘要</label>
+            <textarea id="editTaskSummary" class="form-control" rows="2"></textarea>
+          </div>
+          <div class="form-group full">
+            <label for="editTaskChecklist">待办细项清单（每行一条）</label>
+            <textarea id="editTaskChecklist" class="form-control" rows="3" placeholder="每行一条具体待办要求…"></textarea>
+          </div>
+          <details id="taskExtraFields">
+            <summary tabindex="0">公文信息与原始通知</summary>
+            <div class="form-grid">
+              <div class="form-group">
+                <label for="editTaskDocNum">发文字号（可留空）</label>
+                <input type="text" id="editTaskDocNum" class="form-control" placeholder="如：示办发〔2026〕42号" />
+              </div>
+              <div class="form-group">
+                <label for="editTaskOrg">来文或通知单位</label>
+                <input type="text" id="editTaskOrg" class="form-control" placeholder="如：综合办公室" />
+              </div>
+              <div class="form-group full">
+                <label for="editTaskRawText">原始通知文本</label>
+                <textarea id="editTaskRawText" class="form-control" rows="4"></textarea>
+              </div>
+            </div>
+          </details>
         </div>
       </div>
-      <div style="display:flex;justify-content:space-between;margin-top:12px;">
-        <button class="btn btn-danger-ghost btn-sm" id="btnDeleteTask" onclick="deleteCurrentTask()">删除事项</button>
-        <div style="display:flex;gap:8px;">
-          <button class="btn" onclick="tryCloseModalByBackdrop('taskModalBackdrop')">取消</button>
-          <button class="btn btn-primary" onclick="saveTaskModal()">保存修改</button>
+      <div class="task-form-foot">
+        <div class="intake-error" id="taskSaveError" role="alert"></div>
+        <div class="task-form-actions">
+          <button class="btn btn-danger-ghost btn-sm" id="btnDeleteTask" onclick="deleteCurrentTask()">删除事项</button>
+          <button class="btn" id="taskCancelBtn" onclick="tryCloseModalByBackdrop('taskModalBackdrop')">取消</button>
+          <button class="btn btn-primary" id="taskSaveBtn" onclick="saveTaskModal()">保存修改</button>
         </div>
       </div>
     </div>
@@ -5554,12 +5640,15 @@
         modeBadge.className = 'mode-pill mode-edit';
         modeBadge.innerHTML = `${ico('edit')} 编辑模式`;
         if (omniboxBtn) omniboxBtn.style.display = 'inline-flex';
+        document.getElementById('intakePendingNotice').hidden = !omniPending;
         if (archIntake) archIntake.style.display = 'block';
       } else {
         modeBadge.className = 'mode-pill mode-view';
         modeBadge.innerHTML = `${ico('lock')} 浏览模式`;
         if (omniboxBtn) omniboxBtn.style.display = 'none';
         if (omnibox) omnibox.classList.remove('is-open');
+        document.getElementById('taskCreatedNotice').hidden = true;
+        document.getElementById('intakePendingNotice').hidden = true;
         if (archIntake) archIntake.style.display = 'none';
       }
     }
@@ -5594,7 +5683,11 @@
       const catOptions = (STATE.categories || []).map(c => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('');
       ['editTaskCat', 'libUploadCat', 'scanTargetCatSelect', 'editDocCategory', 'batchMoveCatSelect', 'recCategory'].forEach(id => {
         const el = document.getElementById(id);
-        if (el) el.innerHTML = catOptions;
+        if (!el) return;
+        const editing = id === 'editTaskCat' && document.getElementById('taskModalBackdrop').style.display === 'flex';
+        const selected = el.value;
+        el.innerHTML = catOptions;
+        if (editing) el.value = selected;
       });
 
       const taskBatchCatSel = document.getElementById('taskBatchCatSelect');
@@ -5710,108 +5803,232 @@
       });
     }
 
-    async function handleOmniFileSelect(fileList) {
-      for (const f of fileList) {
-        const b64 = await fileToBase64(f);
-        STATE.omniFiles.push({
-          filename: f.name,
-          content_base64: b64,
-          doc_role: 'incoming'
-        });
-      }
-      renderOmniPendingFiles();
+    // 提交、核对与网络重试只操作对应草稿的快照，不借用下一份通知。
+    let omniTextRevision = 0;
+    let omniBusy = false, omniReading = 0, modalReading = 0;
+    let omniPending = null, omniAttempt = null, modalDraft = null, modalFiles = [], modalAttempt = null;
+    const intakeEl = id => document.getElementById(id);
+
+    function intakeOperation(previous, payload) {
+      const fields = JSON.stringify({ ...payload, files: undefined });
+      const files = payload.files || [];
+      if (previous && previous.fields === fields && sameIntakeFiles(previous.files, files)) return previous;
+      const random = new Uint32Array(4);
+      window.crypto.getRandomValues(random);
+      const id = Array.from(random, n => n.toString(16).padStart(8, '0')).join('');
+      return { id, fields, files: files.slice() };
     }
 
-    async function handleOmniboxPaste(ev) {
-      if (!ev.clipboardData || !ev.clipboardData.files || ev.clipboardData.files.length === 0) return;
-      const files = [];
-      const ts = new Date().toISOString().replace(/[:T\-]/g, '').slice(0, 14);
-      for (const f of ev.clipboardData.files) {
-        let name = f.name;
-        if (!name || name === 'image.png') {
-          const ext = (f.type && f.type.split('/')[1]) || 'png';
-          name = `微信通知截图_${ts}.${ext}`;
-        }
-        const b64 = await fileToBase64(f);
-        STATE.omniFiles.push({
-          filename: name,
-          content_base64: b64,
-          doc_role: 'incoming'
-        });
-        files.push(name);
-      }
-      renderOmniPendingFiles();
-      showToast(`已从剪贴板粘贴附件：${files.join(', ')}`);
+    function sameIntakeFiles(a, b) {
+      return a.length === b.length && a.every((f, i) => f === b[i]);
     }
 
-    async function handleOmniboxDrop(ev) {
-      ev.preventDefault();
-      document.getElementById('omniboxPanel').classList.remove('dragover');
-      if (ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files.length > 0) {
-        await handleOmniFileSelect(ev.dataTransfer.files);
-      }
+    function updateIntakeBusy() {
+      const blocked = !!(omniBusy || omniReading || omniPending);
+      intakeEl('omniQuickBtn').disabled = blocked;
+      intakeEl('omniReviewBtn').disabled = blocked;
+      intakeEl('intakeResume').disabled = !!(omniBusy || omniReading);
+      intakeEl('omniBusyLabel').textContent = omniBusy ? '正在处理上一份，可继续准备下一份通知…'
+        : omniReading ? '正在读取附件，请稍候…' : '';
     }
 
-    function renderOmniPendingFiles() {
-      const bar = document.getElementById('omniPendingFiles');
-      bar.innerHTML = STATE.omniFiles.map((f, idx) => `
-        <span class="file-pill">
-          ${escapeHtml(f.filename)}
-          <span style="cursor:pointer;display:inline-flex;align-items:center;" title="移除待传文件" onclick="STATE.omniFiles.splice(${idx},1);renderOmniPendingFiles();">${ico('x')}</span>
-        </span>
-      `).join('');
-    }
-
-    async function quickCreateFromOmnibox(openModalFirst = false) {
-      const text = document.getElementById('omniText').value.trim();
-      const sourceHint = document.getElementById('omniSourceSelect').value;
-      if (!text && STATE.omniFiles.length === 0) {
-        showToast('请先粘贴微信/电话通知文字、截图，或拖入一份公文文件');
-        return;
-      }
-
-      if (openModalFirst) {
-        showToast('正在解析公文与通知要素...');
-        const firstFile = STATE.omniFiles[0] || {};
-        const res = await apiFetch('/api/ai/parse', {
-          method: 'POST',
-          body: JSON.stringify({
-            text,
-            filename: firstFile.filename || '',
-            content_base64: firstFile.content_base64 || '',
-            source_channel: sourceHint
-          })
-        });
-        openNewTaskModalWithParsed(res.parsed);
-        return;
-      }
-
-      showToast('正在自动解析并创建本地专属事项文件夹...');
-      const res = await apiFetch('/api/tasks', {
-        method: 'POST',
-        body: JSON.stringify({
-          raw_notice_text: text,
-          source_channel: sourceHint,
-          auto_ai: true,
-          review_before_create: true,
-          files: STATE.omniFiles
-        })
+    function renderPendingFiles(modal) {
+      const bar = intakeEl(modal ? 'taskPendingFiles' : 'omniPendingFiles');
+      const files = modal ? modalFiles : STATE.omniFiles;
+      bar.textContent = '';
+      files.forEach(file => {
+        const chip = document.createElement('span');
+        chip.className = 'file-pill';
+        chip.appendChild(document.createTextNode(file.filename));
+        const remove = document.createElement('button');
+        remove.className = 'intake-remove';
+        remove.type = 'button';
+        remove.setAttribute('aria-label', '移除待传文件：' + file.filename);
+        remove.innerHTML = ico('x');
+        remove.onclick = () => {
+          const idx = files.indexOf(file);
+          if (idx < 0) return;
+          files.splice(idx, 1);
+          if (modal) intakeEl('taskFileRevision').value = String(Number(intakeEl('taskFileRevision').value) + 1);
+          renderPendingFiles(modal);
+        };
+        chip.appendChild(remove);
+        bar.appendChild(chip);
       });
-      if (res.requires_confirmation) {
-        openNewTaskModalWithParsed(res.parsed);
-        showToast('截止日期需要核对，尚未建档。');
+    }
+
+    async function handleOmniFileSelect(fileList, modal = false, pasted = false) {
+      // FileList 会随控件清空或拖放结束而变化，异步读取前必须先快照。
+      const selected = Array.from(fileList || []);
+      if (!selected.length) return;
+      const stamp = new Date().toISOString().replace(/[:T-]/g, '').slice(0, 14);
+      const error = intakeEl(modal ? 'taskSaveError' : 'omniError');
+      error.textContent = '';
+      if (modal) {
+        modalReading++;
+        intakeEl('taskSaveBtn').disabled = true;
+        intakeEl('taskFileState').textContent = '正在读取附件…';
+      } else {
+        omniReading++;
+        updateIntakeBusy();
+      }
+      try {
+        const batch = [];
+        for (const file of selected) {
+          const name = pasted && (!file.name || file.name === 'image.png')
+            ? '通知截图_' + stamp + '.' + ((file.type || '').split('/')[1] || 'png') : file.name;
+          batch.push({ filename: name, content_base64: await fileToBase64(file), doc_role: 'incoming' });
+        }
+        (modal ? modalFiles : STATE.omniFiles).push(...batch);
+        if (modal) intakeEl('taskFileRevision').value = String(Number(intakeEl('taskFileRevision').value) + 1);
+        renderPendingFiles(modal);
+      } catch (_) {
+        error.textContent = '本批附件读取失败，未加入本次选择。请核对文件后重新选择。';
+      } finally {
+        if (modal) {
+          modalReading--;
+          intakeEl('taskSaveBtn').disabled = !!modalReading;
+          if (!modalReading) intakeEl('taskFileState').textContent = '随本次建档一起保存';
+        } else {
+          omniReading--;
+          updateIntakeBusy();
+        }
+      }
+    }
+
+    function handleOmniboxPaste(ev) {
+      if (ev.clipboardData && ev.clipboardData.files.length) {
+        handleOmniFileSelect(ev.clipboardData.files, false, true);
+      }
+    }
+
+    function handleOmniboxDrop(ev) {
+      ev.preventDefault();
+      intakeEl('omniboxPanel').classList.remove('dragover');
+      if (ev.dataTransfer) handleOmniFileSelect(ev.dataTransfer.files);
+    }
+
+    function intakeSnapshot() {
+      return {
+        text: intakeEl('omniText').value, revision: omniTextRevision,
+        source: intakeEl('omniSourceSelect').value, files: STATE.omniFiles.slice()
+      };
+    }
+
+    function isCurrentIntake(draft) {
+      const now = intakeSnapshot();
+      return now.revision === draft.revision && now.text === draft.text && now.source === draft.source &&
+        sameIntakeFiles(now.files, draft.files);
+    }
+
+    function clearSubmittedIntake(draft) {
+      if (draft.revision === omniTextRevision && intakeEl('omniText').value === draft.text) {
+        intakeEl('omniText').value = '';
+        intakeEl('omniboxPanel').classList.remove('expanded');
+        omniTextRevision++;
+      }
+      STATE.omniFiles = STATE.omniFiles.filter(f => !draft.files.includes(f));
+      renderPendingFiles(false);
+    }
+
+    function setPendingIntake(pending) {
+      omniPending = pending;
+      intakeEl('intakePendingNotice').hidden = !pending;
+      intakeEl('intakeResume').onclick = null;
+      if (pending) {
+        const { parsed, draft, review } = pending;
+        const name = draft.text.trim().slice(0, 42) || draft.files[0]?.filename || '上一份';
+        intakeEl('intakePendingMessage').textContent = parsed
+          ? '上一份「' + name + '」待核对，尚未建档。'
+          : '上一份「' + name + '」未收到确认。请用原内容重试，不会重复建档。';
+        const resume = intakeEl('intakeResume');
+        resume.textContent = parsed ? '继续核对' : '原样重试';
+        resume.onclick = () => {
+          if (parsed) openNewTaskModalWithParsed(parsed, draft);
+          else quickCreateFromOmnibox(review, draft);
+        };
+      }
+      updateIntakeBusy();
+    }
+
+    async function dismissPendingIntake() {
+      if (omniBusy || !omniPending) return;
+      const pending = omniPending;
+      const answer = await showCustomDialog({
+        title: '放弃上一份草稿？', message: '不会删除已经建档的事项，也不会改动你正在输入的新内容。',
+        isConfirm: true, danger: true
+      });
+      if (answer?.confirmed && pending === omniPending && !omniBusy) {
+        omniAttempt = null;
+        setPendingIntake(null);
+      }
+    }
+
+    function showCreatedTask(task, draft) {
+      clearSubmittedIntake(draft);
+      omniAttempt = null;
+      setPendingIntake(null);
+      updateSingleTaskInStateAndDOM(task);
+      const pos = filteredTaskList().findIndex(t => t.id === task.id);
+      const suffix = pos < 0 ? '，当前筛选未显示此事项' :
+        Math.floor(pos / (STATE.task_page_size || 40)) + 1 !== _taskPage ? '，位于其他页' : '';
+      intakeEl('omniCreatedMessage').textContent = '已建档：' + task.title + suffix + '。';
+      intakeEl('omniOpenCreated').onclick = () => openTaskDetailDrawer(task.id);
+      intakeEl('omniOpenRefs').hidden = typeof openTaskReferencesFromReceipt !== 'function';
+      intakeEl('omniOpenRefs').onclick = () => openTaskReferencesFromReceipt(task.id);
+      intakeEl('taskCreatedNotice').hidden = !STATE.can_edit;
+      intakeEl('omniError').textContent = '';
+    }
+
+    async function quickCreateFromOmnibox(openModalFirst = false, retry = null) {
+      if (omniBusy || omniReading || (omniPending && !retry) || !STATE.can_edit) return;
+      const draft = retry || intakeSnapshot();
+      const text = draft.text.trim();
+      const error = intakeEl('omniError');
+      error.textContent = '';
+      if (!text && !draft.files.length) {
+        error.textContent = '请先输入通知文字，或添加来文附件。';
+        intakeEl('omniText').focus();
         return;
       }
-      document.getElementById('omniText').value = '';
-      document.getElementById('omniboxPanel').classList.remove('expanded');
-      STATE.omniFiles = [];
-      renderOmniPendingFiles();
-      if (res.task) {
-        updateSingleTaskInStateAndDOM(res.task);
-      } else {
-        await loadBootstrap();
+      omniBusy = true;
+      updateIntakeBusy();
+      if (!openModalFirst) intakeEl('taskCreatedNotice').hidden = true;
+      try {
+        const first = draft.files[0] || {};
+        const payload = openModalFirst
+          ? { text, filename: first.filename || '', content_base64: first.content_base64 || '', source_channel: draft.source }
+          : { raw_notice_text: text, source_channel: draft.source, auto_ai: true, review_before_create: true, files: draft.files };
+        if (!openModalFirst) {
+          omniAttempt = intakeOperation(omniAttempt, payload);
+          payload.operation_id = omniAttempt.id;
+        }
+        const res = await apiFetch(openModalFirst ? '/api/ai/parse' : '/api/tasks', {
+          method: 'POST', timeoutMs: 120000, body: JSON.stringify(payload)
+        });
+        if (openModalFirst || res.requires_confirmation) {
+          if (!res.parsed || typeof res.parsed !== 'object') throw new Error('通知解析结果不完整');
+          // 延迟返回的解析结果不能覆盖其他表单，或借用下一份通知的附件。
+          if (retry || !isCurrentIntake(draft) || activeLayer() || STATE.activeMainTab !== 'workbench') {
+            clearSubmittedIntake(draft);
+            setPendingIntake({ draft, parsed: res.parsed });
+          } else {
+            openNewTaskModalWithParsed(res.parsed, draft);
+          }
+          return;
+        }
+        if (!res.task?.id) throw new Error('未收到完整的建档回执');
+        showCreatedTask(res.task, draft);
+      } catch (err) {
+        error.textContent = (err.message || '未收到建档结果') + '。原内容已保留，可重试。';
+        if (!isCurrentIntake(draft) || retry) {
+          clearSubmittedIntake(draft);
+          setPendingIntake({ draft, review: openModalFirst });
+        }
+      } finally {
+        omniBusy = false;
+        updateIntakeBusy();
       }
-      showToast('已自动提取填入工作台，并在本地生成专属文件夹！');
     }
 
     // ==================== TAB 1: 工作台待办渲染与局部更新 ====================
@@ -11158,7 +11375,7 @@
       panel.textContent = '';
       panel.dataset.docKind = parsed.doc_kind || '';
       panel.style.display = parsed.deadline_needs_confirmation ? 'flex' : 'none';
-      date.oninput = null;
+      date.oninput = () => clearIntakeFieldError(date, 'taskDateError');
       if (!parsed.deadline_needs_confirmation) return;
       const note = document.createElement('strong');
       note.textContent = (parsed.deadline_warnings || []).join(' ') + ' 可点选或手动填写日期。';
@@ -11166,8 +11383,10 @@
       const skip = document.createElement('input');
       skip.id = 'skipDeadline';
       skip.type = 'checkbox';
-      skip.onchange = () => { if (skip.checked) date.value = ''; };
-      date.oninput = () => { skip.checked = false; };
+      skip.onchange = () => {
+        if (skip.checked) { date.value = ''; clearIntakeFieldError(date, 'taskDateError'); }
+      };
+      date.oninput = () => { skip.checked = false; clearIntakeFieldError(date, 'taskDateError'); };
       for (const candidate of parsed.deadline_candidates || []) {
         const btn = document.createElement('button');
         btn.type = 'button';
@@ -11177,6 +11396,7 @@
         btn.onclick = () => {
           date.value = candidate.date;
           skip.checked = false;
+          clearIntakeFieldError(date, 'taskDateError');
           date.focus();
         };
         panel.appendChild(btn);
@@ -11186,10 +11406,40 @@
       panel.appendChild(label);
     }
 
-    function openNewTaskModalWithParsed(parsed) {
+    function clearIntakeFieldError(control, errorId) {
+      intakeEl(errorId).textContent = '';
+      control.removeAttribute('aria-invalid');
+    }
+
+    function invalidIntakeField(control, errorId, message) {
+      intakeEl(errorId).textContent = message;
+      control.setAttribute('aria-invalid', 'true');
+      control.focus();
+      control.scrollIntoView({block: 'center'});
+    }
+
+    function presentTaskModal(draft) {
+      modalDraft = draft;
+      modalFiles = draft ? draft.files.slice() : [];
+      modalAttempt = null;
+      intakeEl('taskNewFiles').hidden = !draft;
+      intakeEl('taskFolderHint').hidden = !!draft;
+      intakeEl('taskExtraFields').open = !draft;
+      intakeEl('taskFileRevision').value = '0';
+      intakeEl('taskSaveBtn').textContent = draft ? '确认建档' : '保存修改';
+      intakeEl('taskSaveError').textContent = '';
+      clearIntakeFieldError(intakeEl('editTaskTitleInput'), 'taskTitleError');
+      clearIntakeFieldError(intakeEl('editTaskDeadline'), 'taskDateError');
+      renderPendingFiles(true);
+      intakeEl('taskModalBackdrop').style.display = 'flex';
+      intakeEl('taskFormBody').scrollTop = 0;
+      markModalClean('taskModalBackdrop');
+    }
+
+    function openNewTaskModalWithParsed(parsed, draft) {
       ++_taskModalReqSeq;
       renderDeadlineReview(parsed);
-      document.getElementById('taskModalTitle').textContent = '确认/微调 AI 解析结果并入库';
+      document.getElementById('taskModalTitle').textContent = '新建工作事项 · 核对并建档';
       document.getElementById('editTaskId').value = '';
       document.getElementById('editTaskTitleInput').value = parsed.title || '';
       document.getElementById('editTaskSource').value = parsed.source_channel || '上级来文';
@@ -11200,10 +11450,9 @@
       document.getElementById('editTaskDeadline').value = parsed.deadline || '';
       document.getElementById('editTaskSummary').value = parsed.summary || '';
       document.getElementById('editTaskChecklist').value = (parsed.checklist || []).map(c => c.text || c).join('\n');
-      document.getElementById('editTaskRawText').value = parsed.extracted_text || document.getElementById('omniText').value;
+      document.getElementById('editTaskRawText').value = parsed.extracted_text || draft.text;
       document.getElementById('btnDeleteTask').style.display = 'none';
-      document.getElementById('taskModalBackdrop').style.display = 'flex';
-      markModalClean('taskModalBackdrop');
+      presentTaskModal(draft);
     }
 
     async function openEditTaskModal(taskId) {
@@ -11229,29 +11478,35 @@
       document.getElementById('editTaskChecklist').value = (t.checklist || []).map(c => (c.done ? '[x] ' : '') + c.text).join('\n');
       document.getElementById('editTaskRawText').value = t.raw_notice_text || '';
       document.getElementById('btnDeleteTask').style.display = 'inline-flex';
-      document.getElementById('taskModalBackdrop').style.display = 'flex';
-      markModalClean('taskModalBackdrop');
+      presentTaskModal(null);
     }
 
     function closeTaskModal() {
       ++_taskModalReqSeq;
-      document.getElementById('taskModalBackdrop').style.display = 'none';
+      intakeEl('taskModalBackdrop').style.display = 'none';
+      modalDraft = modalAttempt = null;
+      modalFiles = [];
+      intakeEl('taskPendingFiles').textContent = '';
     }
 
     async function saveTaskModal() {
-      const titleVal = document.getElementById('editTaskTitleInput').value.trim();
-      if (!titleVal) { showToast('请填写事项标题'); document.getElementById('editTaskTitleInput').focus(); return; }
-      const deadline = document.getElementById('editTaskDeadline');
-      const skipDeadline = document.getElementById('skipDeadline');
+      const saveBtn = intakeEl('taskSaveBtn');
+      if (saveBtn.disabled || modalReading || !STATE.can_edit) return;
+      const title = intakeEl('editTaskTitleInput');
+      const deadline = intakeEl('editTaskDeadline');
+      const skipDeadline = intakeEl('skipDeadline');
+      intakeEl('taskSaveError').textContent = '';
+      if (!title.value.trim()) return invalidIntakeField(title, 'taskTitleError', '请填写事项名称。');
       if (deadline.validity.badInput || (skipDeadline && !deadline.value && !skipDeadline.checked)) {
-        showToast('请核对截止日期，或勾选“确认不设截止日期”');
-        deadline.focus();
+        return invalidIntakeField(deadline, 'taskDateError', skipDeadline
+          ? '请核对截止日期，或勾选「确认不设截止日期」。' : '请填写有效日期，或清空日期。');
+      }
+      if (!intakeEl('editTaskCat').value) {
+        intakeEl('taskSaveError').textContent = '分类已变化，请重新选择所属分类。';
+        intakeEl('editTaskCat').focus();
         return;
       }
-      const saveBtn = document.querySelector('#taskModalBackdrop .btn-primary');
-      if (saveBtn) saveBtn.disabled = true;
-      try {
-      const id = document.getElementById('editTaskId').value;
+      const id = intakeEl('editTaskId').value;
       const lines = document.getElementById('editTaskChecklist').value.split('\n').map(s => s.trim()).filter(Boolean);
       const checklist = lines.map((ln, idx) => {
         const done = ln.startsWith('[x]') || ln.startsWith('[√]');
@@ -11272,24 +11527,39 @@
         raw_notice_text: document.getElementById('editTaskRawText').value.trim()
       };
 
-      if (!id) {
-        payload.auto_ai = false;
-        payload.doc_kind = document.getElementById('deadlineReview').dataset.docKind;
-        payload.files = STATE.omniFiles;
-        await apiFetch('/api/tasks', { method: 'POST', body: JSON.stringify(payload) });
-        document.getElementById('omniText').value = '';
-        STATE.omniFiles = [];
-        renderOmniPendingFiles();
+      const draft = modalDraft;
+      const seq = _taskModalReqSeq;
+      const controls = Array.from(intakeEl('taskModalBackdrop').querySelectorAll('button, input, textarea, select'))
+        .filter(el => !el.disabled);
+      controls.forEach(el => { el.disabled = true; });
+      saveBtn.textContent = '正在保存…';
+      try {
+        if (!id) {
+          payload.auto_ai = false;
+          payload.doc_kind = intakeEl('deadlineReview').dataset.docKind;
+          payload.files = modalFiles.slice();
+          modalAttempt = intakeOperation(modalAttempt, payload);
+          payload.operation_id = modalAttempt.id;
+        }
+        const res = await apiFetch(id ? '/api/tasks/' + id : '/api/tasks', {
+          method: id ? 'PUT' : 'POST', body: JSON.stringify(payload)
+        });
+        if (!res.task?.id) throw new Error('未收到完整的保存结果');
+        if (seq !== _taskModalReqSeq) return;
         closeTaskModal();
-        await loadBootstrap();
-      } else {
-        const res = await apiFetch(`/api/tasks/${id}`, { method: 'PUT', body: JSON.stringify(payload) });
-        closeTaskModal();
-        updateSingleTaskInStateAndDOM(res.task);
-      }
-      showToast('事项已保存并同步更新本地物理文件夹！');
+        if (!id) {
+          showCreatedTask(res.task, draft);
+        } else {
+          updateSingleTaskInStateAndDOM(res.task);
+          showToast('已保存事项。');
+        }
+      } catch (err) {
+        if (seq === _taskModalReqSeq) {
+          intakeEl('taskSaveError').textContent = (err.message || '未收到保存结果') + '。内容仍保留，可重试。';
+        }
       } finally {
-        if (saveBtn) saveBtn.disabled = false;
+        controls.forEach(el => { el.disabled = false; });
+        saveBtn.textContent = id ? '保存修改' : '确认建档';
       }
     }
 
@@ -11867,6 +12137,7 @@
       if (target && target.closest && (
         target.closest('.arch-tile') ||
         target.closest('#archiveIntakeBox') ||
+        target.closest('#taskModalBackdrop') ||
         target.closest('.task-card') ||
         target.closest('.min-card') ||
         target.closest('.min-list-item') ||
@@ -11920,6 +12191,7 @@
         ev.target.closest('#taskDetailBody') ||
         ev.target.closest('.arch-tile') ||
         ev.target.closest('#omniboxPanel') ||
+        ev.target.closest('#taskModalBackdrop') ||
         ev.target.closest('#archiveIntakeBox')
       )) {
         return;
