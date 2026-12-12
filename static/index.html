@@ -1244,6 +1244,9 @@
       gap: 10px;
     }
 
+    #libBatchBar.read-only select,
+    #libBatchBar.read-only > div:last-child > button:not(.batch-download) { display: none; }
+    #libraryTableBody[aria-busy="true"] { opacity: .6; pointer-events: none; }
     .pagination-bar {
       display: flex;
       align-items: center;
@@ -3273,15 +3276,16 @@
 
           <div class="batch-bar" id="libBatchBar">
             <div>
-              已勾选 <strong id="batchSelectedCount">0</strong> 份文件
-              <button class="btn btn-xs" style="margin-left:8px;" onclick="clearLibSelection()">取消选择</button>
+              已选 <strong id="batchSelectedCount">0</strong> 份
+              <span id="libSelectionScope" role="status"></span>
+              <button class="btn btn-xs" style="margin-left:8px;" onclick="clearLibSelection()">清空全部选择</button>
             </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-              <select id="batchMoveCatSelect" class="form-control" style="padding:2px 8px;font-size:12px;width:auto;"></select>
+              <select aria-label="批量移动到" id="batchMoveCatSelect" class="form-control" style="padding:2px 8px;font-size:12px;width:auto;"></select>
               <button class="btn btn-xs btn-primary" onclick="executeBatchMoveCat()">批量移入该目录</button>
               <button class="btn btn-xs" onclick="executeBatchAddTags()">批量加标签</button>
               <button class="btn btn-xs" onclick="executeBatchStar()">⭐ 设为常用范文</button>
-              <button class="btn btn-xs btn-success" onclick="executeBatchDownloadZip()">批量打包下载 (.zip)</button>
+              <button class="btn btn-xs btn-success batch-download" onclick="executeBatchDownloadZip()">批量打包下载 (.zip)</button>
               <button class="btn btn-xs btn-danger-ghost" onclick="executeBatchDelete()">批量移除</button>
             </div>
           </div>
@@ -3291,7 +3295,7 @@
               <thead>
                 <tr>
                   <th style="width:34px;">
-                    <input type="checkbox" id="libSelectAllChk" onchange="toggleLibSelectAll(this.checked)" />
+                    <input type="checkbox" id="libSelectAllChk" aria-label="全选本页文件" title="仅选择或取消本页文件" onchange="toggleLibSelectAll(this.checked)" />
                   </th>
                   <th>文件名称（点击直接预览 / 可拖拽至左侧分类目录）</th>
                   <th>性质分类</th>
@@ -3315,9 +3319,9 @@
                 <option value="60">60 条</option>
                 <option value="150">150 条</option>
               </select>
-              <button class="btn btn-xs" onclick="changeLibPage(-1)">上一页</button>
+              <button class="btn btn-xs" id="libPrevPage" onclick="changeLibPage(-1)">上一页</button>
               <span id="libPageNumText">1 / 1</span>
-              <button class="btn btn-xs" onclick="changeLibPage(1)">下一页</button>
+              <button class="btn btn-xs" id="libNextPage" onclick="changeLibPage(1)">下一页</button>
             </div>
           </div>
         </div>
@@ -8557,7 +8561,7 @@
     // ==================== TAB 4: 独立【公文与材料库】渲染、拖拽归类、批量操作与分页 ====================
     let _libFetchSeq = 0;
     function getFilteredLibraryDocs() {
-      return STATE.libPageDocs || STATE.documents || [];
+      return STATE.libPageDocs || [];
     }
 
     async function renderLibrary() {
@@ -8571,6 +8575,18 @@
       const mySeq = ++_libFetchSeq;
       const kw = (document.getElementById('libQuickFilterInput')?.value || '').trim();
       const pageSize = STATE.libPageSize || 30;
+      // 同一筛选可跨页选择。切换筛选或资料库时不能把旧选择带进下一批操作。
+      const scope = JSON.stringify([STATE.workspace_root, STATE.can_edit, STATE.libCategoryFilter, STATE.libRoleFilter, kw]);
+      if (STATE.libSelectionScope !== scope) {
+        if (STATE.libSelectedIds.size) showToast('筛选范围已变更，已清空原选择');
+        STATE.libSelectedIds.clear();
+        STATE.libSelectionScope = scope;
+      }
+      const selectAll = document.getElementById('libSelectAllChk');
+      selectAll.disabled = true;
+      tbody.setAttribute('aria-busy', 'true');
+      document.getElementById('libBatchBar').style.display = 'none';
+      tbody.querySelectorAll('input[data-doc-id]').forEach(el => { el.disabled = true; });
       const params = new URLSearchParams();
       params.set('page', String(STATE.libPage || 1));
       params.set('page_size', String(pageSize));
@@ -8583,8 +8599,14 @@
       try {
         res = await apiFetch(`/api/docs?${params.toString()}`);
       } catch (err) {
-        showToast('加载公文库分页失败：' + (err.message || err));
+        if (mySeq !== _libFetchSeq) return;
+        STATE.libPageDocs = [];
+        selectAll.checked = selectAll.indeterminate = false;
+        tbody.innerHTML = '<tr><td colspan="7">未能加载文件。<button class="btn btn-xs" onclick="renderLibrary()">重试</button></td></tr>';
+        showToast('未能加载文件：' + (err.message || err));
         return;
+      } finally {
+        if (mySeq === _libFetchSeq) tbody.removeAttribute('aria-busy');
       }
       if (mySeq !== _libFetchSeq) return;
 
@@ -8633,7 +8655,9 @@
 
       document.getElementById('libPageInfo').textContent = `当前筛选共 ${total} 份文件（服务端秒级分页 · 支持拖拽行至左侧目录归类）`;
       document.getElementById('libPageNumText').textContent = `${STATE.libPage} / ${totalPages}`;
-      renderBatchBar();
+      document.getElementById('libBatchBar').classList.toggle('read-only', !STATE.can_edit);
+      document.getElementById('libPrevPage').disabled = STATE.libPage <= 1;
+      document.getElementById('libNextPage').disabled = STATE.libPage >= totalPages;
 
       const roleLabelMap = {
         draft: '<span class="badge badge-archived">我写的材料</span>',
@@ -8645,7 +8669,10 @@
       };
 
       if (pageSlice.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:28px;color:var(--text-muted);">该筛选条件下暂无公文或材料。</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:28px;color:var(--text-muted);">${totalAll
+          ? '没有符合条件的文件。<button class="btn btn-xs" onclick="clearLibraryFilters()">清除筛选</button>'
+          : ('还没有文件。' + (STATE.can_edit ? '<button class="btn btn-xs" onclick="openUploadLibraryModal()">上传文件</button>' : ''))}</td></tr>`;
+        renderBatchBar();
         return;
       }
 
@@ -8653,7 +8680,7 @@
         <tr draggable="${STATE.can_edit ? 'true' : 'false'}"
             ondragstart="event.dataTransfer.setData('text/plain', '${d.id}')">
           <td>
-            <input type="checkbox" ${STATE.libSelectedIds.has(d.id) ? 'checked' : ''}
+            <input type="checkbox" data-doc-id="${d.id}" aria-label="选择 ${escapeHtml(d.filename)}"
                    onchange="toggleLibDocSelect(${d.id}, this.checked)" />
           </td>
           <td>
@@ -8688,6 +8715,13 @@
           </td>
         </tr>
       `).join('');
+      renderBatchBar();
+    }
+
+    function clearLibraryFilters() {
+      STATE.libCategoryFilter = '';
+      document.getElementById('libQuickFilterInput').value = '';
+      setLibRoleFilter('', document.querySelector('#libRolePills button'));
     }
 
     function changeLibPage(delta) {
@@ -8714,7 +8748,16 @@
       ev.preventDefault();
       ev.currentTarget.classList.remove('drag-target');
       const docId = parseInt(ev.dataTransfer.getData('text/plain'));
-      if (!docId || !targetCat) return;
+      if (!docId || !targetCat || !STATE.can_edit) return;
+      const doc = getFilteredLibraryDocs().find(item => item.id === docId);
+      if (!doc || doc.category === targetCat) return;
+      if (doc.task_id) {
+        const move = await showCustomDialog({
+          title: '移动整个待办文件夹？',
+          message: `《${doc.filename}》属于待办。移动后，该待办和同一文件夹中的所有文件都将转到「${targetCat}」。`
+        });
+        if (!move?.confirmed) return;
+      }
       await apiFetch('/api/docs/batch', {
         method: 'POST',
         body: JSON.stringify({ doc_ids: [docId], action: 'move_category', category: targetCat })
@@ -8730,44 +8773,64 @@
     }
 
     function toggleLibSelectAll(checked) {
-      const pageDocs = getFilteredLibraryDocs().slice((STATE.libPage - 1) * STATE.libPageSize, STATE.libPage * STATE.libPageSize);
-      pageDocs.forEach(d => {
+      // /api/docs 已经分页，不可对本页再次按页码切片。
+      getFilteredLibraryDocs().forEach(d => {
         if (checked) STATE.libSelectedIds.add(d.id);
         else STATE.libSelectedIds.delete(d.id);
       });
-      renderLibrary();
+      renderBatchBar();
     }
 
     function clearLibSelection() {
       STATE.libSelectedIds.clear();
-      const allChk = document.getElementById('libSelectAllChk');
-      if (allChk) allChk.checked = false;
-      renderLibrary();
+      renderBatchBar();
     }
 
     function renderBatchBar() {
-      const bar = document.getElementById('libBatchBar');
-      const cnt = STATE.libSelectedIds.size;
-      document.getElementById('batchSelectedCount').textContent = cnt;
-      bar.style.display = (cnt > 0 && STATE.can_edit) ? 'flex' : 'none';
+      const docs = getFilteredLibraryDocs();
+      const selected = STATE.libSelectedIds;
+      const pageCount = docs.filter(d => selected.has(d.id)).length;
+      const all = document.getElementById('libSelectAllChk');
+      all.disabled = docs.length === 0;
+      all.checked = docs.length > 0 && pageCount === docs.length;
+      all.indeterminate = pageCount > 0 && pageCount < docs.length;
+      document.querySelectorAll('#libraryTableBody input[data-doc-id]').forEach(el => {
+        el.checked = selected.has(Number(el.dataset.docId));
+      });
+      document.getElementById('batchSelectedCount').textContent = selected.size;
+      document.getElementById('libSelectionScope').textContent =
+        `（本页 ${pageCount} / ${docs.length}，其他页 ${selected.size - pageCount}）`;
+      document.getElementById('libBatchBar').style.display = selected.size ? 'flex' : 'none';
+    }
+
+    function librarySelectionLabel() {
+      const here = getFilteredLibraryDocs().filter(d => STATE.libSelectedIds.has(d.id)).length;
+      const elsewhere = STATE.libSelectedIds.size - here;
+      return `${STATE.libSelectedIds.size} 份文件` + (elsewhere ? `（含其他页 ${elsewhere} 份）` : '');
     }
 
     async function executeBatchMoveCat() {
       const targetCat = document.getElementById('batchMoveCatSelect').value;
       const ids = Array.from(STATE.libSelectedIds);
-      await apiFetch('/api/docs/batch', {
+      if (!ids.length || !targetCat) return;
+      const move = await showCustomDialog({
+        title: '批量移动文件',
+        message: `将所选 ${librarySelectionLabel()} 移至「${targetCat}」？属于待办的文件将连同该待办的整个文件夹一起移动。`
+      });
+      if (!move?.confirmed) return;
+      const result = await apiFetch('/api/docs/batch', {
         method: 'POST',
         body: JSON.stringify({ doc_ids: ids, action: 'move_category', category: targetCat })
       });
       clearLibSelection();
       await loadBootstrap();
-      showToast(`已批量移动 ${ids.length} 份文件至【${targetCat}】`);
+      showToast(`已处理 ${result.updated_count} 项移动，目标为「${targetCat}」`);
     }
 
     async function executeBatchAddTags() {
       const dlg = await showCustomDialog({
         title: '批量追加归纳标签',
-        message: '请输入要批量添加的标签（多个标签用空格分隔）：',
+        message: `为 ${librarySelectionLabel()} 添加标签（多个标签用空格分隔）：`,
         inputDefault: '',
         inputPlaceholder: '如：防灾减灾 汇报稿 2026'
       });
@@ -8804,7 +8867,7 @@
       const ids = Array.from(STATE.libSelectedIds);
       const dlg = await showCustomDialog({
         title: '批量移除文件确认',
-        message: `确定要批量移除选中的 ${ids.length} 份文件吗？`,
+        message: `确定要移除选中的 ${librarySelectionLabel()} 吗？`,
         checkLabel: '同时从本机物理文件夹中永久删除原文件',
         checkDefault: false,
         danger: true
@@ -8816,7 +8879,7 @@
       });
       clearLibSelection();
       await loadBootstrap();
-      showToast('已批量移除选中文件');
+      showToast(dlg.checked ? '已移除所选记录及原文件' : '已从工作台移除，保留本地原件');
     }
 
     function openUploadLibraryModal() {
@@ -8825,6 +8888,16 @@
     }
 
     async function submitLibraryUpload() {
+      const form = document.getElementById('libUploadModalBackdrop');
+      const controls = form.querySelectorAll('input:enabled,select:enabled,button:enabled');
+      if (!controls.length) return;
+      controls.forEach(el => { el.disabled = true; });
+      try { await uploadLibraryFiles(); }
+      catch (err) { showToast('上传失败：' + err.message, 5000); }
+      finally { controls.forEach(el => { el.disabled = false; }); }
+    }
+
+    async function uploadLibraryFiles() {
       const cat = document.getElementById('libUploadCat').value;
       const role = document.getElementById('libUploadRole').value;
       const rawTags = document.getElementById('libUploadTags').value.trim();
@@ -8853,9 +8926,11 @@
         })
       });
       fileInput.value = '';
+      document.getElementById('libUploadTags').value = '';
+      document.getElementById('libUploadRole').value = 'draft';
       document.getElementById('libUploadModalBackdrop').style.display = 'none';
       await loadBootstrap();
-      showToast(`已成功归入【${cat}】本地目录并建立全文检索！`);
+      showToast(`文件已上传至「${cat}」`);
     }
 
     function openScanLocalDirModal() {
@@ -8924,15 +8999,16 @@
       const dlg = await showCustomDialog({
         title: '移除文件确认',
         message: '确定要移除该文件记录吗？',
-        checkLabel: '同时从本机硬盘物理文件夹中永久删除该文件',
-        checkDefault: true,
+        checkLabel: '同时从本机硬盘永久删除原文件',
+        checkDefault: false,
         danger: true
       });
       if (!dlg || !dlg.confirmed) return;
       await apiFetch(`/api/docs/${docId}?delete_disk=${dlg.checked ? '1' : '0'}`, { method: 'DELETE' });
       document.getElementById('docEditModalBackdrop').style.display = 'none';
+      STATE.libSelectedIds.delete(Number(docId));
       await loadBootstrap();
-      showToast('已移除该文件');
+      showToast(dlg.checked ? '已删除原文件和记录' : '已从工作台移除，保留本地原件');
     }
 
     async function convertDocToTask(docId) {

@@ -149,6 +149,68 @@ def record_flows(page, base):
     print("PASS: bound record saves, unsaved navigation, conflict and missing IDs")
 
 
+def seed_library(server):
+    for idx in range(1, 13):
+        server.create_task_record({
+            "title": f"测试待办{idx:02d}", "auto_ai": False, "status": "pending",
+            "files": [{"filename": f"测试{role}{idx:02d}.txt", "raw_bytes": b"fixture", "doc_role": role}
+                      for role in ("draft", "incoming")],
+        })
+    server.create_archive_record({
+        "title": "归档试样",
+        "files": [{"filename": f"归档文件{idx:02d}.txt", "raw_bytes": b"fixture"} for idx in range(9)],
+    })
+
+
+def library_flows(page):
+    page.locator("#tabBtnLibrary").click()
+    rows = page.locator("#libraryTableBody input[data-doc-id]")
+    checked = page.locator("#libraryTableBody input:checked")
+    header = page.locator("#libSelectAllChk")
+    count = page.locator("#batchSelectedCount")
+    expect(rows).to_have_count(30)
+    page.locator("#libNextPage").click()
+    expect(rows).to_have_count(5)
+    header.check()
+    expect(checked).to_have_count(5)
+    expect(count).to_have_text("5")
+    rows.first.uncheck()
+    assert header.evaluate("el => el.indeterminate")
+    header.check()
+    page.locator("#libPrevPage").click()
+    expect(rows).to_have_count(30)
+    expect(header).not_to_be_checked()
+    expect(page.locator("#libSelectionScope")).to_contain_text("其他页 5")
+    header.check()
+    expect(count).to_have_text("35")
+    page.locator("#libPageSizeSelect").select_option("60")
+    expect(rows).to_have_count(35)
+    expect(checked).to_have_count(35)
+    header.uncheck()
+    expect(checked).to_have_count(0)
+    rows.first.check()
+    page.locator("#libQuickFilterInput").fill("归档文件")
+    expect(rows).to_have_count(9)
+    expect(count).to_have_text("0")
+    expect(checked).to_have_count(0)
+    page.locator("#libQuickFilterInput").fill("")
+    expect(rows).to_have_count(35)
+    page.get_by_role("button", name="上传文件", exact=True).click()
+    page.locator("#libUploadTags").fill("演示标签")
+    page.locator("#libUploadRole").select_option("template")
+    page.locator("#libUploadFilesInput").set_input_files({
+        "name": "新上传.txt", "mimeType": "text/plain", "buffer": b"sample",
+    })
+    page.locator("#libUploadModalBackdrop .btn-primary").click()
+    expect(rows).to_have_count(36)
+    page.get_by_role("button", name="上传文件", exact=True).click()
+    expect(page.locator("#libUploadTags")).to_have_value("")
+    expect(page.locator("#libUploadRole")).to_have_value("draft")
+    page.keyboard.press("Escape")
+    expect(page.locator("#libUploadModalBackdrop")).not_to_be_visible()
+    print("PASS: server-paged selection, scopes, upload and tag reset")
+
+
 def main():
     with sandbox() as (server, base), sync_playwright() as pw:
         for title in ("记录甲", "记录乙"):
@@ -156,6 +218,7 @@ def main():
                 "title": title, "content_md": title + "原文",
                 "files": [{"filename": "附件.txt", "raw_bytes": b"test"}],
             })
+        seed_library(server)
         browser = pw.chromium.launch(headless=True, executable_path=os.getenv("GW_TEST_CHROMIUM") or None)
         page = browser.new_page(viewport={"width": 1366, "height": 768},
                                 locale="zh-CN", timezone_id="Asia/Shanghai")
@@ -166,6 +229,7 @@ def main():
         page.goto(base)
         page.wait_for_function("typeof STATE !== 'undefined' && STATE.can_edit === true")
         record_flows(page, base)
+        library_flows(page)
         assert not errors, errors
         browser.close()
 
