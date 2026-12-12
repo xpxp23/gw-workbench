@@ -51,7 +51,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Set, Tuple
 
-from parser import (
+from gw_parser import (
     extract_document_text,
     extract_structured_preview,
     IMAGE_EXTS,

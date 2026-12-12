@@ -65,7 +65,7 @@ from server import (
 )
 from ai_engine import extract_search_keywords, synthesize_ai_search_answer
 from gw_formatter import build_gb9704_docx
-from parser import extract_document_text, extract_structured_preview
+from gw_parser import extract_document_text, extract_structured_preview
 from memory_store import (
     approve_memory,
     build_memory_brief,
