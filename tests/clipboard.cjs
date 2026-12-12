@@ -21,8 +21,12 @@ const ctx = {
   showToast: message => successes.push(message),
   _dialogResolver: null,
   showCustomDialog: () => Promise.resolve(),
-  STATE: {schRange: 'week', schShowWeak: false},
-  apiFetch: async () => ({text: '多行\n日程'}),
+  STATE: {can_edit: false},
+  _schWindowRows: [
+    {start_date: '2026-12-12', status: 'pending', title: '合成日程'},
+    {start_date: '2026-12-12', status: 'done', title: '合成私人事项', is_private: true},
+  ],
+  _formatScheduleTimeLabel: () => '全天',
 };
 vm.createContext(ctx);
 for (const name of ['_fallbackExecCopy', 'copyText', 'copyScheduleDigestText']) {
@@ -37,7 +41,7 @@ for (const name of ['_fallbackExecCopy', 'copyText', 'copyScheduleDigestText']) 
   assert.equal(await ctx.copyText('测试'), false);
   assert.equal(await ctx.copyScheduleDigestText(), false);
   assert.deepEqual(successes, []);
-  assert.deepEqual(manual, ['测试', '多行\n日程']);
+  assert.deepEqual(manual, ['测试', '2026-12-12 全天 [待进行] 合成日程']);
   copy = () => { throw new Error('拒绝'); };
   assert.equal(await ctx.copyText('拒绝'), false);
   assert.deepEqual(successes, []);
@@ -52,6 +56,6 @@ for (const name of ['_fallbackExecCopy', 'copyText', 'copyScheduleDigestText']) 
   ctx.navigator.clipboard.writeText = async () => { throw new Error('无权限'); };
   assert.equal(await ctx.copyText('回退'), false);
   assert.equal(successes.length, 2);
-  assert.deepEqual(manual, ['测试', '多行\n日程', '拒绝', '回退']);
+  assert.deepEqual(manual, ['测试', '2026-12-12 全天 [待进行] 合成日程', '拒绝', '回退']);
   console.log('clipboard: OK');
 })().catch(error => { console.error(error); process.exitCode = 1; });
