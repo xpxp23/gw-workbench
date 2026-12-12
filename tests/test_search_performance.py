@@ -109,6 +109,7 @@ class SearchPerformance(unittest.TestCase):
 
         app = self.app
         app.DB_PATH = app.DATA_DIR / "nofts.db"
+        app.save_config({**app.load_config(), "workspace_root": "workspace-nofts"})
         connect = sqlite3.connect
         with mock.patch.object(sqlite3, "connect", lambda *a, **k: connect(*a, factory=Conn, **k)):
             app.init_db()

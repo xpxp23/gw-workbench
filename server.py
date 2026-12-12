@@ -8028,8 +8028,7 @@ def run_server(port: Optional[int] = None) -> None:
         init_db()
         if gw_runtime.stop_requested(httpd, DATA_DIR):
             return
-        is_available = globals().get("workspace_is_available")
-        available = is_available is None or is_available()
+        available = workspace_is_available()
         if available:
             seed_demo_data_if_empty()
             sync_filesystem(force=True)
