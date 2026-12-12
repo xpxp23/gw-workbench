@@ -710,6 +710,27 @@
       font-weight: 600;
     }
 
+    .td-ref-tools, .td-ref-results { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+    .td-ref-tools .form-control { flex:1 1 170px; min-width:0; padding:6px 8px; font-size:13px; }
+    .td-ref-hint { font-size:12px; color:var(--text-secondary); overflow-wrap:anywhere; }
+    .td-ref-hint:not(:empty), .td-ref-results:not(:empty) { margin-top:8px; }
+    .ref-chip.td-ref-item {
+      display:flex; align-items:center; gap:8px; max-width:100%; min-width:0; padding:4px 8px;
+      background:var(--surface); border-color:var(--border); color:var(--text); cursor:default;
+    }
+    .td-ref-results .td-ref-item { width:100%; }
+    .td-ref-label { min-width:0; flex:1; overflow-wrap:anywhere; }
+    .td-ref-label small { display:block; font-size:12px; font-weight:400; color:var(--text-secondary); }
+    .td-ref-preview { cursor:pointer; border:0; padding:3px 0; background:transparent; color:var(--primary);
+      font:inherit; font-size:13px; text-align:left; overflow-wrap:anywhere; white-space:normal; }
+    .td-ref-preview:hover { text-decoration:underline; }
+    .td-ref-copy { flex-shrink:0; }
+    @media (max-width:600px) {
+      .td-ref-tools .form-control { order:-1; flex-basis:100%; }
+      .td-ref-tools .btn, .td-ref-preview, .td-ref-copy, #btnQuotePreview { min-height:44px; }
+    }
+
+
     /* 紧凑台账表格视图 */
     .ledger-table-wrap {
       background: var(--surface);
@@ -3616,6 +3637,7 @@
 
     <div class="drawer-toolbar">
       <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+        <button class="btn btn-primary btn-xs" id="btnQuotePreview" style="display:none;">引用到当前事项</button>
         <div class="scope-group">
           <button class="scope-btn active" id="drawerTabReadBtn" onclick="switchDrawerMode('read')">直读/表格</button>
           <button class="scope-btn" id="drawerTabRawBtn" onclick="switchDrawerMode('raw')">纯文本</button>
@@ -6816,22 +6838,6 @@
 
       const draftFilesHtml = buildFullDraftColumnHtml(t);
 
-      // 按需异步关联旧稿（v3.3.0：bootstrap 不再同步计算，卡片内点击按需加载）
-      const cachedRefs = STATE.taskRefsCache[t.id] || (t.reference_docs && t.reference_docs.length ? t.reference_docs : null);
-      let refsAreaHtml = '';
-      if (cachedRefs && cachedRefs.length > 0) {
-        refsAreaHtml = cachedRefs.map(r => `
-          <span class="ref-chip" onclick="openDocPreview(${r.id})" title="点击对比预览库内历史参考材料">
-            ${r.is_starred ? '⭐' : ''} ${escapeHtml(r.filename)}
-            ${STATE.can_edit ? `<button class="btn btn-xs" style="margin-left:4px;padding:0 5px;font-size:10.5px;" onclick="event.stopPropagation();copyRefDocToTask(${t.id}, ${r.id})" title="一键复制该旧稿到本事项「我写的材料」">+引用</button>` : ''}
-          </span>
-        `).join('');
-      } else if (cachedRefs && cachedRefs.length === 0) {
-        refsAreaHtml = `<span style="color:var(--text-muted);">暂未匹配到同类旧稿，可在【公文与材料库】星标常用范文</span>`;
-      } else {
-        refsAreaHtml = `<button class="btn btn-xs" onclick="loadTaskReferences(${t.id}, this)">查看相似旧稿</button>`;
-      }
-
       return `
         <article class="task-card level-${dl.level} ${isSelected ? 'selected-card' : ''}" id="task_card_${t.id}">
           <div class="task-header">
@@ -6972,8 +6978,7 @@
 
           <div class="ref-bar">
             <div class="ref-chips" id="taskRefsWrap_${t.id}">
-              <strong style="color:var(--text-secondary);">库内关联参考旧稿：</strong>
-              ${refsAreaHtml}
+              ${referenceCardHtml(t)}
             </div>
             <button class="btn btn-xs" onclick="copyAgentDraftingPrompt(${t.id})">
               复制本地 Agent 撰稿上下文
@@ -7043,31 +7048,209 @@
       `;
     }
 
-    async function loadTaskReferences(taskId, btnEl) {
-      if (btnEl) { btnEl.disabled = true; btnEl.textContent = '匹配中...'; }
-      try {
-        const res = await apiFetch(`/api/tasks/${taskId}/references`);
-        STATE.taskRefsCache[taskId] = res.reference_docs || [];
-        const t = (STATE.tasks || []).find(x => x.id === taskId);
-        if (t) {
-          t.reference_docs = STATE.taskRefsCache[taskId];
-          updateSingleTaskInStateAndDOM(t);
+    // 页面内暂存，维修/切换工作区时不把未提交文字写到不相关的事项。
+    const _taskNotes = new Map();
+    const _refQueries = new Map();
+    const _refRequests = new Map();
+    const _copyRequests = new Set();
+    const _noteRequests = new Set();
+
+    function taskNoteKey(id) {
+      return JSON.stringify([STATE.workspace_root, STATE.user_id || '', Number(id)]);
+    }
+
+    function stashTaskNotes() {
+      const body = document.getElementById('taskDetailBody');
+      if (!body.dataset.taskId || !body.getClientRects().length) return;
+      const key = body.dataset.notesKey;
+      const note = _taskNotes.get(key) || {};
+      note.scroll = body.scrollTop;
+      for (const el of body.querySelectorAll('[data-note]')) {
+        const field = el.dataset.note;
+        note[field] = el.value;
+        if (el === document.activeElement) {
+          note.focus = field;
+          note.selection = [el.selectionStart, el.selectionEnd];
         }
+      }
+      _taskNotes.set(key, note);
+    }
+
+    const _notesBody = document.getElementById('taskDetailBody');
+    _notesBody.addEventListener('input', stashTaskNotes);
+    _notesBody.addEventListener('focusout', stashTaskNotes);
+    window.addEventListener('beforeunload', ev => {
+      if (![..._taskNotes.values()].some(d => d.progress || d.check)) return;
+      ev.preventDefault();
+      ev.returnValue = '';
+    });
+
+    function restoreTaskNotes(body, id, focusField) {
+      const key = taskNoteKey(id);
+      const note = _taskNotes.get(key) || {};
+      body.dataset.taskId = String(id);
+      body.dataset.notesKey = key;
+      for (const el of body.querySelectorAll('[data-note]')) {
+        const field = el.dataset.note;
+        el.value = note[field] || '';
+        if (focusField === field) {
+          el.focus({preventScroll:true});
+          if (note.selection && note.focus === field) el.setSelectionRange(...note.selection);
+        }
+      }
+      // 初次打开时，外层抽屉还没显示，需在同一轮绘制前还原位置。
+      if (body.getClientRects().length) body.scrollTop = note.scroll || 0;
+      else requestAnimationFrame(() => {
+        if (body.dataset.notesKey === key) body.scrollTop = note.scroll || 0;
+      });
+    }
+
+    async function submitTaskNote(taskId, el) {
+      const raw = el.value;
+      const field = el.dataset.note;
+      const key = taskNoteKey(taskId);
+      const requestKey = key + ':' + field;
+      if (!raw.trim() || _noteRequests.has(requestKey)) return;
+      stashTaskNotes();
+      _noteRequests.add(requestKey);
+      try {
+        const data = field === 'check' ? {append_check_text: raw.trim()} : {append_progress: raw.trim()};
+        const res = await apiFetch(`/api/tasks/${taskId}`, {method: 'PUT', body: JSON.stringify(data)});
+        const note = _taskNotes.get(key);
+        // 异步请求结束时控件可能已经重画、正在写下一条或已经切换到另一事项。
+        if (note && note[field] === raw) note[field] = '';
+        if (key !== taskNoteKey(taskId)) return;
+        const body = document.getElementById('taskDetailBody');
+        if (body.dataset.notesKey === key) {
+          const input = body.querySelector(`[data-note="${field}"]`);
+          if (input && input.value === raw) input.value = '';
+        }
+        updateSingleTaskInStateAndDOM(res.task);
+        showToast(field === 'check' ? '已添加待办细项' : '进展已记录');
       } catch (err) {
-        if (btnEl) { btnEl.disabled = false; btnEl.textContent = '重试匹配'; }
-        showToast('加载关联旧稿失败：' + (err.message || err));
+        showToast('操作失败，输入已保留，请核对后重试：' + (err.message || err));
+      } finally {
+        _noteRequests.delete(requestKey);
       }
     }
 
-    async function copyRefDocToTask(taskId, sourceDocId) {
-      const res = await apiFetch(`/api/tasks/${taskId}/copy-doc`, {
-        method: 'POST',
-        body: JSON.stringify({ source_doc_id: sourceDocId, role: 'draft' })
-      });
-      if (res.task) updateSingleTaskInStateAndDOM(res.task);
-      else await refreshSingleTask(taskId);
-      showToast('已将参考旧稿复制到本事项「我写的材料」！');
+    function referenceResults(t, inDetail) {
+      const manual = inDetail && _refQueries.get(taskNoteKey(t.id));
+      const docs = manual ? manual.items : STATE.taskRefsCache[t.id] || (t.reference_docs?.length ? t.reference_docs : null);
+      if (!docs) return '';
+      if (!docs.length) return '<span class="td-ref-hint">未找到匹配旧稿，请试试其他关键词。</span>';
+      return docs.map(d => {
+        const source = (d.rel_path || '').split('/').slice(0, -1).join('/') || d.category || '材料库';
+        const preview = inDetail ? `openDocFromTaskDrawer(${d.id}, ${t.id})` : `openDocPreview(${d.id})`;
+        return `<div class="ref-chip td-ref-item">
+          <div class="td-ref-label">
+            <button type="button" class="td-ref-preview" data-doc="${d.id}" onclick="${preview}">${d.is_starred ? '★ ' : ''}${escapeHtml(d.filename)}</button>
+            ${inDetail ? `<small>来源：${escapeHtml(source)}</small>` : ''}
+          </div>
+          ${STATE.can_edit ? `<button class="btn btn-xs td-ref-copy" onclick="copyRefDocToTask(${t.id}, ${d.id})" title="复制到本事项的我写的材料">+引用</button>` : ''}
+        </div>`;
+      }).join('');
     }
+
+    function referenceQueryHint(taskId) {
+      const result = _refQueries.get(taskNoteKey(taskId));
+      if (!result) return '';
+      const count = result.items.length;
+      return '“' + result.q + '” · 显示 ' + count + ' 份' + (count === 20 ? '（可缩小范围查找）' : '');
+    }
+
+    function referenceSearchHtml(t) {
+      return `<div class="td-ref-tools">
+        <button class="btn btn-xs" onclick="loadTaskReferences(${t.id}, this)">查看相似旧稿</button>
+        <input class="form-control" id="tdRefQuery_${t.id}" data-note="query" aria-label="查找旧稿关键词"
+               placeholder="按文件名或正文找旧稿" maxlength="256"
+               onkeydown="if(event.key==='Enter' && !event.isComposing && event.keyCode!==229){event.preventDefault();loadTaskReferences(${t.id}, null, true);}" />
+        <button class="btn btn-xs" onclick="loadTaskReferences(${t.id}, this, true)">查找旧稿</button>
+      </div>
+      <div class="td-ref-hint" id="tdRefStatus_${t.id}" role="status">${escapeHtml(referenceQueryHint(t.id))}</div>
+      <div class="ref-chips td-ref-results" id="tdRefResults_${t.id}">${referenceResults(t, true)}</div>`;
+    }
+
+    async function loadTaskReferences(taskId, btnEl, manual = false) {
+      const input = document.getElementById(`tdRefQuery_${taskId}`);
+      const q = manual ? (input?.value || '').trim() : '';
+      if (manual && !q) { input?.focus(); showToast('请输入旧稿关键词'); return; }
+      const key = taskNoteKey(taskId);
+      const request = {};
+      _refRequests.set(key, request);
+      const status = () => document.getElementById(`tdRefStatus_${taskId}`);
+      if (status()) status().textContent = '正在查找旧稿…';
+      if (btnEl) btnEl.setAttribute('aria-busy', 'true');
+      try {
+        const res = await apiFetch(`/api/tasks/${taskId}/references` + (q ? '?q=' + encodeURIComponent(q) : ''));
+        if (_refRequests.get(key) !== request || taskNoteKey(taskId) !== key) return;
+        const t = STATE.tasks.find(x => x.id === taskId);
+        if (!t) return;
+        const items = res.reference_docs || [];
+        if (q) _refQueries.set(key, {q, items});
+        else {
+          _refQueries.delete(key);
+          STATE.taskRefsCache[taskId] = t.reference_docs = items;
+          const card = document.getElementById(`taskRefsWrap_${taskId}`);
+          if (card) card.innerHTML = referenceCardHtml(t);
+        }
+        // 旧稿查询是只读操作，不重画整个任务或正在输入的表单。
+        const results = document.getElementById(`tdRefResults_${taskId}`);
+        if (results) results.innerHTML = referenceResults(t, true);
+        if (status()) status().textContent = referenceQueryHint(taskId);
+      } catch (err) {
+        if (_refRequests.get(key) !== request) return;
+        if (status()) status().textContent = '本次查找未成功，请重试。';
+        showToast('加载关联旧稿失败：' + (err.message || err));
+      } finally {
+        if (_refRequests.get(key) === request) _refRequests.delete(key);
+        if (btnEl) btnEl.removeAttribute('aria-busy');
+      }
+    }
+
+    function referenceCardHtml(t) {
+      return `<strong style="color:var(--text-secondary);">库内关联参考旧稿：</strong>
+        <button class="btn btn-xs" onclick="loadTaskReferences(${t.id}, this)">查看相似旧稿</button>
+        <button class="btn btn-xs" onclick="openTaskReferencesFromReceipt(${t.id})">查找并引用</button>
+        ${referenceResults(t, false)}`;
+    }
+
+    async function openTaskReferencesFromReceipt(taskId) {
+      await openTaskDetailDrawer(taskId);
+      if (STATE.taskDetailId !== taskId) return;
+      await loadTaskReferences(taskId);
+      if (STATE.taskDetailId !== taskId) return;
+      const area = document.getElementById(`tdRefResults_${taskId}`);
+      const target = area?.querySelector('.td-ref-preview') || document.getElementById(`tdRefQuery_${taskId}`);
+      if (target) {
+        target.focus({preventScroll:true});
+        target.scrollIntoView({block:'nearest'});
+      }
+    }
+
+    async function copyRefDocToTask(taskId, sourceDocId, fromPreview = false) {
+      const key = taskNoteKey(taskId) + ':' + sourceDocId;
+      if (!STATE.can_edit || _copyRequests.has(key) || (fromPreview && !canLeaveEditor())) return;
+      _copyRequests.add(key);
+      try {
+        const res = await apiFetch(`/api/tasks/${taskId}/copy-doc`, {
+          method: 'POST',
+          body: JSON.stringify({ source_doc_id: sourceDocId, role: 'draft' })
+        });
+        if (key !== taskNoteKey(taskId) + ':' + sourceDocId) return;
+        if (res.task) updateSingleTaskInStateAndDOM(res.task);
+        else await refreshSingleTask(taskId);
+        if (fromPreview && STATE.returnToTaskDrawerId === taskId && STATE.drawerDoc?.id === sourceDocId) {
+          await returnToTaskDetailDrawer();
+        }
+        showToast(res.already_present ? '本事项已有相同的旧稿副本' : '已将参考旧稿复制到本事项「我写的材料」！');
+      } catch (err) {
+        showToast('引用失败，请核对原文件后重试：' + (err.message || err));
+      } finally {
+        _copyRequests.delete(key);
+      }
+    }
+
 
     function startInlineEditTaskField(spanEl, taskId, field) {
       if (!STATE.can_edit) return;
@@ -8043,6 +8226,8 @@
 
     // 抽屉有两种排版：文档模式（双栏改稿/预览）与归档包详情模式（v3.0.1）
     function setDrawerMode(mode) {
+      if (STATE.drawerMode === 'task') stashTaskNotes();
+      document.getElementById('btnQuotePreview').style.display = 'none';
       const m = (mode === 'archive' || mode === 'task') ? mode : 'doc';
       const isArch = m === 'archive';
       const isTask = m === 'task';
@@ -8078,16 +8263,27 @@
       if (!isTask) STATE.taskDetailId = null;
     }
 
-    function returnToTaskDetailDrawer() {
+    async function returnToTaskDetailDrawer() {
       if (!canLeaveEditor()) return;
       const tid = STATE.returnToTaskDrawerId;
-      STATE.returnToTaskDrawerId = null;
-      if (tid) openTaskDetailDrawer(tid);
+      const docId = STATE.drawerDoc?.id;
+      if (!tid) return;
+      await openTaskDetailDrawer(tid);
+      if (STATE.taskDetailId !== tid) return;
+      const source = document.querySelector(`#taskDetailBody .td-ref-preview[data-doc="${docId}"]`);
+      if (source) source.focus({preventScroll:true});
     }
 
-    function openDocFromTaskDrawer(docId, taskId) {
-      STATE.returnToTaskDrawerId = taskId;
-      openDocPreview(docId);
+    async function openDocFromTaskDrawer(docId, taskId) {
+      if (STATE.taskDetailId !== taskId) return;
+      await openDocPreview(docId);
+      if (STATE.returnToTaskDrawerId !== taskId || STATE.drawerDoc?.id !== docId) return;
+      if (STATE.can_edit) {
+        const action = document.getElementById('btnQuotePreview');
+        action.style.display = 'inline-flex';
+        action.onclick = () => copyRefDocToTask(taskId, docId, true);
+      }
+      document.getElementById('btnBackToTaskDrawer').focus({preventScroll:true});
     }
 
     async function openTaskDetailDrawer(taskId) {
@@ -8160,23 +8356,11 @@
         || `<div class="td-drop-empty">${(t.has_notice || t.raw_notice_text) ? `<span class="file-name-link" onclick="previewTaskRawNotice(${t.id})">查看原始微信/通知文本</span>` : (STATE.can_edit ? '拖入来文原件到此处' : '无来文原件')}</div>`;
       const draftFilesHtml = buildFullDraftColumnHtml(t);
 
-      const cachedRefs = STATE.taskRefsCache[t.id] || (t.reference_docs && t.reference_docs.length ? t.reference_docs : null);
-      let refsHtml = '';
-      if (cachedRefs && cachedRefs.length > 0) {
-        refsHtml = cachedRefs.map(r => `
-          <span class="ref-chip" onclick="openDocFromTaskDrawer(${r.id}, ${t.id})" title="点击预览参考旧稿">
-            ${r.is_starred ? '⭐' : ''} ${escapeHtml(r.filename)}
-            ${STATE.can_edit ? `<button class="btn btn-xs" style="margin-left:4px;padding:0 5px;font-size:10.5px;" onclick="event.stopPropagation();copyRefDocToTask(${t.id}, ${r.id})">+引用</button>` : ''}
-          </span>
-        `).join('');
-      } else if (cachedRefs && cachedRefs.length === 0) {
-        refsHtml = `<span style="color:var(--text-muted);font-size:12px;">暂未匹配到同类旧稿</span>`;
-      } else {
-        refsHtml = `<button class="btn btn-xs" onclick="loadTaskReferences(${t.id}, this)">查看相似旧稿</button>`;
-      }
-
       const body = document.getElementById('taskDetailBody');
       if (!body) return;
+      const focusField = body.contains(document.activeElement) && body.dataset.taskId === String(t.id)
+        ? document.activeElement.dataset.note : null;
+      stashTaskNotes();
       body.innerHTML = `
         <div class="td-meta-strip">
           <span class="badge ${badgeClass} ${STATE.can_edit ? 'badge-clickable' : ''}" ${STATE.can_edit ? `onclick="openInlineDeadlinePicker(this, ${t.id}, '${escapeJsAttr(t.deadline || '')}')" title="点击快速修改截止日期"` : ''}>${escapeHtml(dl.label)}</span>
@@ -8255,8 +8439,8 @@
           <ul class="chk-list">${chkHtml}</ul>
           ${STATE.can_edit ? `
             <div class="inline-input-row" style="margin-top:8px;">
-              <input type="text" class="inline-input" placeholder="+ 补充待办细项，回车保存..."
-                     onkeydown="if(event.key==='Enter' && !event.isComposing) appendCheckItem(${t.id}, this)" />
+              <input type="text" class="inline-input" id="tdCheckInput_${t.id}" data-note="check" aria-label="补充待办细项" placeholder="+ 补充待办细项，回车保存..."
+                     onkeydown="if(event.key==='Enter' && !event.isComposing && event.keyCode!==229) submitTaskNote(${t.id}, this)" />
             </div>
           ` : ''}
         </div>
@@ -8273,18 +8457,19 @@
           <ul class="prog-list">${progHtml}</ul>
           ${STATE.can_edit ? `
             <div class="inline-input-row" style="margin-top:8px;">
-              <input type="text" class="inline-input" id="tdProgInput_${t.id}" placeholder="随手记一句最新进展，回车即存..."
-                     onkeydown="if(event.key==='Enter' && !event.isComposing) quickAppendProgressFromEl(${t.id}, this)" />
-              <button class="btn btn-xs btn-primary" onclick="quickAppendProgressFromEl(${t.id}, document.getElementById('tdProgInput_${t.id}'))">记录</button>
+              <input type="text" class="inline-input" id="tdProgInput_${t.id}" data-note="progress" aria-label="最新进展" placeholder="随手记一句最新进展，回车即存..."
+                     onkeydown="if(event.key==='Enter' && !event.isComposing && event.keyCode!==229) submitTaskNote(${t.id}, this)" />
+              <button class="btn btn-xs btn-primary" onclick="submitTaskNote(${t.id}, document.getElementById('tdProgInput_${t.id}'))">记录</button>
             </div>
           ` : ''}
         </div>
 
         <div class="td-section" style="margin-bottom:0;">
           <div class="td-section-head"><span>库内关联参考旧稿</span></div>
-          <div class="ref-chips">${refsHtml}</div>
+          ${referenceSearchHtml(t)}
         </div>
       `;
+      restoreTaskNotes(body, t.id, focusField);
     }
 
     // 打开单包详情：完整纪要 + 音频 + 照片九宫格 + 文档清单，全部操作按钮集中在这里
@@ -10341,7 +10526,7 @@
         (t.incoming_files || []).forEach(f => {
           opts.push(`<option value="doc_${f.id}">[本件来文原件] ${escapeHtml(f.filename)}</option>`);
         });
-        (t.reference_docs || STATE.taskRefsCache[t.id] || []).forEach(r => {
+        (STATE.taskRefsCache[t.id] || t.reference_docs || []).forEach(r => {
           opts.push(`<option value="doc_${r.id}">[关联参考旧稿] ${escapeHtml(r.filename)}</option>`);
         });
       }
@@ -10915,10 +11100,14 @@
     }
 
     function closePreviewDrawerForce() {
+      if (STATE.drawerMode === 'task') stashTaskNotes();
+      const pending = _taskNotes.get(taskNoteKey(STATE.returnToTaskDrawerId || STATE.taskDetailId));
+      if (pending && (pending.progress || pending.check)) showToast('细项或进展尚未提交，已暂存于当前页面。重新打开该事项可继续填写。', 4000);
       resetDrawerEditor();
       document.getElementById('drawerBackdrop').style.display = 'none';
       document.getElementById('previewDrawer').style.display = 'none';
       STATE.returnToTaskDrawerId = null;
+      document.getElementById('btnQuotePreview').style.display = 'none';
       if (STATE.drawerIsArchive) {
         setDrawerMode('doc');
         const body = document.getElementById('archDetailBody');
