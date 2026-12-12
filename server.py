@@ -3091,22 +3091,39 @@ def execute_search(
         return tasks, docs, archives, records
 
 
+class IntakeError(ValueError):
+    """附件或请求不完整，不能把损坏的输入当成空表单、空文件继续入库。"""
+    def __init__(self, message: str, status: int = 400):
+        super().__init__(message)
+        self.status = status
+
+
 def _decode_file_item_bytes(fitem: Dict[str, Any], allow_local_path: bool = False) -> Tuple[str, bytes, str]:
+    if not isinstance(fitem, dict) or not isinstance(fitem.get("filename", ""), str):
+        raise IntakeError("附件格式不正确，未导入本批文件。")
     fname = sanitize_filename(fitem.get("filename") or "附件.txt")
-    raw_bytes = b""
     if isinstance(fitem.get("raw_bytes"), (bytes, bytearray)):
         raw_bytes = bytes(fitem["raw_bytes"])
-    else:
-        b64_data = fitem.get("content_base64") or ""
-        if b64_data:
-            if "," in b64_data and b64_data.startswith("data:"):
-                b64_data = b64_data.split(",", 1)[1]
-            raw_bytes = base64.b64decode(b64_data)
-        elif fitem.get("local_source_path") and allow_local_path:
+    elif isinstance(fitem.get("content_base64"), str) and (fitem["content_base64"] or not fitem.get("local_source_path")):
+        # 空字符串可以明确表示零字节文件；缺少字段、无效编码、丢失的本地路径则不行。
+        b64_data = fitem["content_base64"]
+        if b64_data.startswith("data:") and "," in b64_data:
+            b64_data = b64_data.split(",", 1)[1]
+        try:
+            raw_bytes = base64.b64decode(b64_data, validate=True)
+        except ValueError as exc:
+            raise IntakeError(f"附件「{fname}」内容不完整，请重新选择文件。") from exc
+    elif allow_local_path and isinstance(fitem.get("local_source_path"), str) and fitem["local_source_path"]:
+        try:
             src_p = Path(fitem["local_source_path"]).expanduser().resolve()
-            if src_p.exists() and src_p.is_file():
-                raw_bytes = src_p.read_bytes()
-                fname = sanitize_filename(src_p.name)
+            fname = sanitize_filename(src_p.name)
+            if not src_p.is_file():
+                raise FileNotFoundError()
+            raw_bytes = src_p.read_bytes()
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise IntakeError(f"无法读取本地附件「{fname}」，请检查文件是否存在。") from exc
+    else:
+        raise IntakeError(f"缺少附件「{fname}」的文件内容，请重新选择文件。")
     role = fitem.get("doc_role") or "incoming"
     return fname, raw_bytes, role
 
@@ -4599,19 +4616,36 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _read_json_body(self) -> Dict[str, Any]:
+    def _body_size(self, limit: int) -> int:
         try:
             length = int(self.headers.get("Content-Length", "0") or "0")
-        except ValueError:
-            return {}
-        if length <= 0 or length > MAX_JSON_BODY_BYTES:
+        except ValueError as exc:
+            raise IntakeError("无法识别请求长度，请重试。") from exc
+        if length < 0:
+            raise IntakeError("请求长度无效，请重试。")
+        if length > limit:
+            self.close_connection = True
+            raise IntakeError(f"本次提交超过 {max(1, limit // 1048576)} MB 限制（含编码），请分批提交。", 413)
+        return length
+
+    def _read_json_body(self) -> Dict[str, Any]:
+        length = self._body_size(MAX_JSON_BODY_BYTES)
+        if not length:
             return {}
         raw = self.rfile.read(length)
+        if len(raw) != length:
+            raise IntakeError("提交内容未传完，请重试。")
         try:
             val = json.loads(raw.decode("utf-8"))
-            return val if isinstance(val, dict) else {}
-        except Exception:
-            return {}
+        except ValueError as exc:
+            raise IntakeError("提交内容不完整或格式错误，请重试。") from exc
+        if not isinstance(val, dict):
+            raise IntakeError("提交格式错误，应为 JSON 对象。")
+        if "files" in val and (not isinstance(val["files"], list) or
+                               not all(isinstance(f, dict) and isinstance(f.get("filename", ""), str)
+                                       for f in val["files"])):
+            raise IntakeError("附件列表格式不正确，请重新选择文件。")
+        return val
 
     def _is_multipart_request(self) -> bool:
         ctype = (self.headers.get("Content-Type") or "").lower()
@@ -4622,11 +4656,9 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
         ctype = self.headers.get("Content-Type") or ""
         m_bnd = re.search(r'boundary=(?:"([^"]+)"|([^;\s]+))', ctype, flags=re.IGNORECASE)
         if not m_bnd:
-            return {}, []
+            raise IntakeError("上传内容缺少分隔符，请重新上传。")
         boundary = (m_bnd.group(1) or m_bnd.group(2) or "").encode("utf-8")
-        length = int(self.headers.get("Content-Length", "0") or "0")
-        if length <= 0 or length > MAX_MULTIPART_BODY_BYTES:
-            return {}, []
+        length = self._body_size(MAX_MULTIPART_BODY_BYTES)
 
         # 真流式分块边界扫描解析：大文件逐段切分，避免 raw_body = spooled.read() + split() 双倍驻留内存
         delim = b"--" + boundary
@@ -4635,8 +4667,6 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
         files: List[Dict[str, Any]] = []
 
         def _consume_part_bytes(part_data: bytes) -> None:
-            if not part_data or part_data.startswith(b"--"):
-                return
             if part_data.startswith(b"\r\n"):
                 part_data = part_data[2:]
             elif part_data.startswith(b"\n"):
@@ -4652,7 +4682,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                 sep_idx = part_data.find(b"\n\n")
                 sep_len = 2
             if sep_idx == -1:
-                return
+                raise IntakeError("上传附件头部不完整，请重新上传。")
 
             header_bytes = part_data[:sep_idx]
             payload_bytes = part_data[sep_idx + sep_len:]
@@ -4677,12 +4707,14 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                     "raw_bytes": payload_bytes,
                     "content_type": msg.get_content_type() or "application/octet-stream",
                 })
-            elif field_name:
+            elif field_name and field_name != "files":
                 fields[str(field_name)] = payload_bytes.decode("utf-8", errors="replace")
+            else:
+                raise IntakeError("上传内容缺少附件名称，请重新选择文件。")
 
         remaining = length
         buf = bytearray()
-        started = False
+        started = finished = False
         cur_part = tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024)
         try:
             while remaining > 0:
@@ -4690,34 +4722,44 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                 if not chunk:
                     break
                 remaining -= len(chunk)
+                if finished:
+                    continue
                 buf.extend(chunk)
                 while True:
-                    idx = buf.find(delim)
+                    # 只按独立行分隔，避免把文件内部碰巧同名的字节串当成分隔符。
+                    idx = buf.find(b"\n" + delim) if started else buf.find(delim)
                     if idx == -1:
-                        safe_len = len(buf) - delim_len
-                        if started and safe_len > 0:
-                            cur_part.write(buf[:safe_len])
-                            del buf[:safe_len]
-                        elif not started and safe_len > 0:
+                        safe_len = len(buf) - delim_len - 2
+                        if safe_len > 0:
+                            if started:
+                                cur_part.write(buf[:safe_len])
                             del buf[:safe_len]
                         break
                     if started:
-                        if idx > 0:
-                            cur_part.write(buf[:idx])
+                        idx += 1
+                    after = idx + delim_len
+                    if len(buf) < after + 2:
+                        # "--" 或 CRLF 恰好跨过 64 KiB 分块，等下一块再判断。
+                        break
+                    suffix = buf[after:after + 2]
+                    if suffix not in (b"--", b"\r\n") and not suffix.startswith(b"\n"):
+                        if started:
+                            cur_part.write(buf[:after])
+                        del buf[:after]
+                        continue
+                    if started:
+                        cur_part.write(buf[:idx])
                         cur_part.seek(0)
                         _consume_part_bytes(cur_part.read())
                         cur_part.close()
                         cur_part = tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024)
-                    del buf[:idx + delim_len]
+                    del buf[:after]
                     started = True
-                    if buf.startswith(b"--"):
-                        remaining = 0
-                        buf.clear()
+                    if suffix == b"--":
+                        finished = True
                         break
-            if started and buf and not buf.startswith(b"--"):
-                cur_part.write(buf)
-                cur_part.seek(0)
-                _consume_part_bytes(cur_part.read())
+            if remaining or not finished:
+                raise IntakeError("上传未完成，未保存本批附件，请重新上传。")
         finally:
             try:
                 cur_part.close()
@@ -4766,6 +4808,8 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
             ):
                 get_workspace_root()
             handler(path, *args)
+        except IntakeError as e:
+            self._send_json({"error": str(e), "code": "intake_error"}, status=e.status)
         except WorkspaceUnavailable as e:
             self._send_json({"error": str(e), "code": "workspace_offline"}, status=409)
         except ReadmeConflict as e:
@@ -6713,8 +6757,9 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
             doc_role = body.get("doc_role") or "draft"
             tags = body.get("tags") or []
             files_list = body.get("files") or []
+            if not files_list:
+                raise IntakeError("请选择至少一个文件。")
             ws_root = get_workspace_root(cfg)
-            cat_dir = ensure_category_dir(ws_root, category, scope="task")
             now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
             prepared = []
@@ -6725,6 +6770,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
 
             added_docs = []
             with DB_LOCK:
+                cat_dir = ensure_category_dir(ws_root, category, scope="task")
                 with db_conn() as conn:
                     for fname, raw_bytes, ext_txt, ftype, csig in prepared:
                         dest = resolve_unique_dest_path(cat_dir, fname, raw_bytes)

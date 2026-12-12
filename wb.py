@@ -286,11 +286,12 @@ def _collect_safe_local_files(
         if _is_sensitive_source_path(fp):
             return [], f"安全拦截：禁止导入敏感路径文件 ({fp})"
         p = Path(fp).expanduser().resolve()
-        if p.is_file():
-            item: Dict[str, Any] = {"filename": p.name, "local_source_path": str(p)}
-            if doc_role:
-                item["doc_role"] = doc_role
-            files.append(item)
+        if not p.is_file():
+            return [], f"附件不存在或并非普通文件：{p}；本批未导入"
+        item: Dict[str, Any] = {"filename": p.name, "local_source_path": str(p)}
+        if doc_role:
+            item["doc_role"] = doc_role
+        files.append(item)
     return files, None
 
 
