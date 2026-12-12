@@ -1,0 +1,152 @@
+"""Disposable regression cases: python3 -m unittest discover -s tests -p test_workspace_integrity.py"""
+import http.client
+import http.server
+import json
+import os
+from pathlib import Path
+import shutil
+import sqlite3
+import sys
+import tempfile
+import threading
+import unittest
+from unittest import mock
+from urllib.parse import urlencode
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import server as app
+
+
+class QuietHandler(app.WorkbenchHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+
+class WorkspaceTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), QuietHandler)
+        cls.worker = threading.Thread(target=cls.httpd.serve_forever, daemon=True)
+        cls.worker.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+        cls.worker.join()
+        cls.httpd.server_close()
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name).resolve()
+        data = self.base / "data"
+        patch = mock.patch.multiple(
+            app, BASE_DIR=self.base, DATA_DIR=data, DB_PATH=data / "workbench.db",
+            CONFIG_PATH=data / "config.json", _CONFIG_CACHE=(0.0, None),
+            _FILE_STAT_SNAPSHOT={}, _LAST_SYNC_TIME=0.0, _LAST_SYNC_STATS={},
+            _STATIC_DIR_SNAP_CACHE={}, get_lan_ip=lambda: "127.0.0.1"
+        )
+        patch.start()
+        self.addCleanup(patch.stop)
+        app.init_db()
+        self.ws = app.get_workspace_root()
+        self.assertEqual(self.ws, self.base / "workspace_files")
+
+    def request(self, method, url, obj=None, status=200):
+        c = http.client.HTTPConnection("127.0.0.1", self.httpd.server_port, timeout=15)
+        try:
+            body = json.dumps(obj).encode("utf8") if obj is not None else None
+            c.request(method, url, body=body, headers={"Content-Type": "application/json"})
+            response = c.getresponse()
+            payload = json.loads(response.read())
+            self.assertEqual(response.status, status, (method, url, payload.get("error")))
+            return payload
+        finally:
+            c.close()
+
+    def query(self, sql, *params):
+        with app.db_conn() as conn:
+            return [dict(r) for r in conn.execute(sql, params).fetchall()]
+
+    def new_task(self, title="合成事项"):
+        return app.create_task_record({"title": title, "summary": "初始摘要", "auto_ai": False,
+                                       "skip_auto_schedule": True})
+
+    def sync(self):
+        return self.request("POST", "/api/sync", {})["stats"]
+
+    def delete_category(self, scope, name, status):
+        self.request("DELETE", "/api/categories?" + urlencode({"scope": scope, "name": name}), status=status)
+
+    def test_empty_means_empty_on_disk(self):
+        for scope, folder in [("task", self.ws), ("archive", self.ws / app.ARCHIVE_ROOT_DIRNAME),
+                              ("record", self.ws / app.RECORD_ROOT_DIRNAME)]:
+            with self.subTest(scope=scope):
+                cat = "临时收文"
+                self.request("POST", "/api/categories", {"name": cat, "scope": scope})
+                f = folder / cat / "刚粘贴.txt"
+                f.write_bytes(b"synthetic")
+                if scope != "task":
+                    self.sync()
+                self.delete_category(scope, cat, 409)
+                self.assertEqual(f.read_bytes(), b"synthetic")
+                f.unlink()
+                (f.parent / ".hidden").mkdir()
+                self.delete_category(scope, cat, 409)
+                (f.parent / ".hidden").rmdir()
+                self.delete_category(scope, cat, 200)
+                self.assertFalse(f.parent.exists())
+        self.delete_category("task", app.DEFAULT_TASK_CATEGORY, 409)
+
+    def test_empty_directory_race_never_removes_a_new_file(self):
+        folder = app.ensure_category_dir(self.ws, "空分类")
+        rmdir = Path.rmdir
+
+        def write_and_remove(path):
+            (path / "同时写入.txt").write_bytes(b"synthetic")
+            rmdir(path)
+
+        with mock.patch.object(Path, "rmdir", write_and_remove):
+            self.delete_category("task", folder.name, 409)
+        self.assertEqual((folder / "同时写入.txt").read_bytes(), b"synthetic")
+
+    def test_duplicate_folder_is_not_a_move_for_any_scope(self):
+        entities = [
+            ("tasks", self.new_task()),
+            ("archives", app.create_archive_record({"title": "合成存档", "notes_md": "纪要"})),
+            ("important_records", app.upsert_important_record({"title": "合成记录", "content_md": "正文"}))
+        ]
+        for table, obj in entities:
+            (self.ws / obj["folder_rel_path"] / "原件.md").write_bytes(table.encode())
+        self.sync()
+        original = self.query("SELECT id,rel_path FROM documents ORDER BY id")
+        for _, obj in entities:
+            d = self.ws / obj["folder_rel_path"]
+            shutil.copytree(d, d.with_name(d.name + "-备份"))
+        for _ in range(3):
+            stats = self.sync()
+            self.assertEqual(stats["moved_tasks"], 0)
+            self.assertEqual(stats["conflicts"], 3)
+            self.assertEqual(self.query("SELECT id,rel_path FROM documents ORDER BY id"), original)
+        app.init_db()
+        app.sync_filesystem(force=True)
+        for table, obj in entities:
+            self.assertEqual(self.query("SELECT folder_rel_path FROM " + table),
+                             [{"folder_rel_path": obj["folder_rel_path"]}])
+
+    def test_ambiguous_move_waits_then_recovers(self):
+        obj = self.new_task()
+        d = self.ws / obj["folder_rel_path"]
+        (d / "正文.txt").write_bytes(b"data")
+        self.sync()
+        old_id = self.query("SELECT id FROM documents")[0]["id"]
+        a, b = d.with_name("副本甲"), d.with_name("副本乙")
+        d.rename(a)
+        shutil.copytree(a, b)
+        self.assertEqual(self.sync()["conflicts"], 2)
+        self.assertEqual(self.query("SELECT id FROM documents")[0]["id"], old_id)
+        b.rename(self.base / "备份")
+        self.assertEqual(self.sync()["moved_tasks"], 1)
+        self.assertEqual(self.query("SELECT id,task_id,rel_path FROM documents"), [
+            {"id": old_id, "task_id": obj["id"], "rel_path": (a / "正文.txt").relative_to(self.ws).as_posix()}
+        ])

@@ -1088,7 +1088,8 @@ def _extract_anchor_id(readme_path: Path, tag_name: str = "gw_task_id") -> Optio
     if not readme_path.is_file():
         return None
     try:
-        head = readme_path.read_text(encoding="utf-8", errors="ignore")[:300]
+        with readme_path.open("r", encoding="utf-8", errors="ignore") as stream:
+            head = stream.read(300)
         m = re.search(rf"<!--\s*{tag_name}:\s*(\d+)\s*-->", head)
         if m:
             return int(m.group(1))
@@ -1655,8 +1656,37 @@ def sync_filesystem(force: bool = False) -> Dict[str, int]:
                 return stats
 
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        README_NAMES = {
-    "00_业务记忆与规则.md","00_事项要求与进展.md", "00_存档说明与纪要.md", "00_重要事项内容.md"}
+        anchors = {
+            "00_事项要求与进展.md": "gw_task_id",
+            "00_存档说明与纪要.md": "gw_archive_id",
+            "00_重要事项内容.md": "gw_record_id",
+        }
+        README_NAMES = set(anchors) | {MEMORY_MIRROR_FILENAME}
+        anchor_dirs = defaultdict(set)
+        ignored_task_dirs = set()
+        unresolved = set()
+
+        def is_duplicate(tag: str, obj: Dict[str, Any], rel: str) -> bool:
+            # 只有旧目录确已消失、且只发现一个目标时才是移动。
+            # 副本沿用原 ID，不能按排序顺序反复改写归属和附件路径。
+            original = obj.get("folder_rel_path")
+            if not original or original == rel:
+                return False
+            old = ws_root / original
+            key = (tag, obj["id"])
+            try:
+                old_exists = old.exists()
+                if not old_exists and len(anchor_dirs[key]) <= 1:
+                    return False
+                if old_exists and old.samefile(ws_root / rel):
+                    return False
+            except OSError:
+                old_exists = False
+            if not old_exists:
+                unresolved.add(key)
+            stats["conflicts"] = stats.get("conflicts", 0) + 1
+            logger.warning("发现重复的事项或存档标记，已跳过副本：%s", rel)
+            return True
 
         # Phase 1: 快速读取既有文档索引（微秒级持锁），随后在锁外完成耗时文本解析与指纹计算
         with DB_LOCK:
@@ -1674,7 +1704,13 @@ def sync_filesystem(force: bool = False) -> Dict[str, int]:
                 for f in top_dir.rglob("*"):
                     if f.is_symlink() or not f.is_file():
                         continue
-                    if f.name.startswith(".") or f.name.startswith("~$") or f.name == ".gitkeep" or f.name in README_NAMES:
+                    if f.name in anchors:
+                        tag = anchors[f.name]
+                        anchor_id = _extract_anchor_id(f, tag)
+                        if anchor_id:
+                            anchor_dirs[(tag, anchor_id)].add(f.parent.relative_to(ws_root).as_posix())
+                        continue
+                    if f.name.startswith(".") or f.name.startswith("~$") or f.name in README_NAMES:
                         continue
                     try:
                         rel_f = str(f.relative_to(ws_root)).replace("\\", "/")
@@ -1732,6 +1768,9 @@ def sync_filesystem(force: bool = False) -> Dict[str, int]:
                         anchored_tid = _extract_anchor_id(readme_f, "gw_task_id")
                         if anchored_tid and anchored_tid in tasks:
                             t_obj = tasks[anchored_tid]
+                            if is_duplicate("gw_task_id", t_obj, rel_dir):
+                                ignored_task_dirs.add(rel_dir)
+                                continue
                             if t_obj["folder_rel_path"] != rel_dir or t_obj["category"] != cat_name:
                                 old_rel_prefix = (t_obj["folder_rel_path"] or "").rstrip("/") + "/"
                                 new_rel_prefix = rel_dir.rstrip("/") + "/"
@@ -1792,6 +1831,8 @@ def sync_filesystem(force: bool = False) -> Dict[str, int]:
                             continue
                         if entry.is_dir():
                             rel_dir = str(entry.relative_to(ws_root)).replace("\\", "/")
+                            if rel_dir in ignored_task_dirs:
+                                continue
                             task_obj = task_folder_map.get(rel_dir)
                             for sub_file in sorted(entry.rglob("*")):
                                 if sub_file.is_symlink() or not sub_file.is_file():
@@ -1841,7 +1882,9 @@ def sync_filesystem(force: bool = False) -> Dict[str, int]:
                                 rel_bundle = str(bundle_dir.relative_to(ws_root)).replace("\\", "/")
                                 rm_path = bundle_dir / "00_存档说明与纪要.md"
                                 aid = _extract_anchor_id(rm_path, "gw_archive_id")
-                                arch_obj = archives_by_id.get(aid) if aid else archives_by_rel.get(rel_bundle)
+                                arch_obj = archives_by_id.get(aid) or archives_by_rel.get(rel_bundle)
+                                if arch_obj and is_duplicate("gw_archive_id", arch_obj, rel_bundle):
+                                    continue
 
                                 if arch_obj:
                                     aid = int(arch_obj["id"])
@@ -1925,7 +1968,9 @@ def sync_filesystem(force: bool = False) -> Dict[str, int]:
                                 rel_rec = str(item_entry.relative_to(ws_root)).replace("\\", "/")
                                 rm_path = item_entry / "00_重要事项内容.md"
                                 rid = _extract_anchor_id(rm_path, "gw_record_id")
-                                rec_obj = records_by_id.get(rid) if rid else records_by_rel.get(rel_rec)
+                                rec_obj = records_by_id.get(rid) or records_by_rel.get(rel_rec)
+                                if rec_obj and is_duplicate("gw_record_id", rec_obj, rel_rec):
+                                    continue
                                 if rec_obj:
                                     rid = int(rec_obj["id"])
                                     if rec_obj["folder_rel_path"] != rel_rec or rec_obj["category"] != rcat_name:
@@ -1995,8 +2040,8 @@ def sync_filesystem(force: bool = False) -> Dict[str, int]:
                     for t_o in list(tasks.values())[:20]
                     if t_o.get("folder_rel_path")
                 )
-                if _total_known >= 5 and not _disk_has_any:
-                    logger.error("sync_filesystem: 空盘熔断保护触发（库内 %d 条记录但磁盘扫描为空），已跳过清理以防误删！", _total_known)
+                if unresolved or (_total_known >= 5 and not _disk_has_any):
+                    logger.error("sync_filesystem: 存在未确定归属的目录或磁盘为空，已暂停清理。")
                     conn.commit()
                     return stats
 
@@ -4463,6 +4508,8 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                 "ip_whitelist": cfg.get("ip_whitelist", "") if can_edit else "",
                 "my_lan_ip": lan_ip_cached,
                 "categories": categories,
+                "default_categories": {"task": DEFAULT_CATEGORIES, "archive": DEFAULT_ARCHIVE_CATEGORIES,
+                                       "record": DEFAULT_RECORD_CATEGORIES},
                 "archive_categories": archive_categories,
                 "record_categories": record_categories,
                 "tasks": tasks,
@@ -7431,8 +7478,27 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                         if t_cnt > 0 or d_cnt > 0:
                             self._send_json({"error": f"分类【{cat_name}】下仍有 {t_cnt} 项工作和 {d_cnt} 份文件，请先点击【重命名/合并】将其归入其他目录后再删除"}, status=400)
                             return
-            if cat_dir.exists() and cat_dir.is_dir() and _is_safe_subpath(cat_dir, ws_root):
-                shutil.rmtree(cat_dir, ignore_errors=True)
+                defaults = {"task": DEFAULT_CATEGORIES, "archive": DEFAULT_ARCHIVE_CATEGORIES,
+                            "record": DEFAULT_RECORD_CATEGORIES}
+                if scope not in defaults or cat_name in RESERVED_TOP_DIRS:
+                    self._send_json({"error": "无效的分类或系统保留目录"}, status=400)
+                    return
+                if cat_name in defaults[scope]:
+                    self._send_json({"error": "预设分类会随启动自动创建，不能删除。"}, status=409)
+                    return
+                if cat_dir.is_symlink() or not _is_safe_subpath(cat_dir, ws_root) or not cat_dir.is_dir():
+                    self._send_json({"error": "分类目录不存在或当前不可用"}, status=409)
+                    return
+                try:
+                    # 数据库可能尚未同步。只允许移除空占位文件，最终由系统原子检查空目录。
+                    contents = list(cat_dir.iterdir())
+                    keep = cat_dir / ".gitkeep"
+                    if contents == [keep] and not keep.is_symlink() and keep.is_file() and not keep.stat().st_size:
+                        keep.unlink()
+                    cat_dir.rmdir()
+                except OSError:
+                    self._send_json({"error": "目录仍有文件、子目录或当前不可用，未删除。请在本机确认目录内容后重试。"}, status=409)
+                    return
             self._send_json({"ok": True, "scope": scope, "categories": list_physical_categories(scope=scope)})
             return
 

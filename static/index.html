@@ -7285,7 +7285,7 @@
               ${STATE.can_edit ? `
                 <span class="cat-ops" onclick="event.stopPropagation();">
                   <button class="btn btn-xs" style="padding:1px 5px;" onclick="renameScopeCategoryPrompt('archive', '${escapeJsAttr(cat)}')" title="重命名分类" aria-label="重命名分类">${ico('edit')}</button>
-                  <button class="btn btn-xs" style="padding:1px 5px;" onclick="deleteScopeCategoryPrompt('archive', '${escapeJsAttr(cat)}')" title="删除空分类" aria-label="删除空分类">${ico('trash')}</button>
+                  ${categoryDeleteButton("archive", cat)}
                 </span>
               ` : ''}
               <span class="badge badge-routine">${count}</span>
@@ -8275,10 +8275,15 @@
       showToast(`已将分类【${oldName}】更新为【${dlg.value.trim()}】！`);
     }
 
+    function categoryDeleteButton(scope, name) {
+      if ((STATE.default_categories?.[scope] || []).includes(name)) return '';
+      return `<button class="btn btn-xs" style="padding:1px 5px;" onclick="deleteScopeCategoryPrompt('${scope}', '${escapeJsAttr(name)}')" title="仅删除空分类" aria-label="仅删除空分类">${ico('trash')}</button>`;
+    }
+
     async function deleteScopeCategoryPrompt(scope, catName) {
       const dlg = await showCustomDialog({
         title: '删除空分类目录',
-        message: `确定要删除空分类目录【${catName}】吗？`,
+        message: `仅删除空分类【${catName}】。如磁盘上仍有文件或子目录，将保留整个目录。`,
         danger: true
       });
       if (!dlg || !dlg.confirmed) return;
@@ -8421,7 +8426,7 @@
               ${STATE.can_edit ? `
                 <span class="cat-ops" onclick="event.stopPropagation();">
                   <button class="btn btn-xs" style="padding:1px 5px;" onclick="renameScopeCategoryPrompt('task', '${escapeJsAttr(cat)}')" title="重命名或合并此物理分类文件夹" aria-label="重命名">${ico('edit')}</button>
-                  <button class="btn btn-xs" style="padding:1px 5px;" onclick="deleteScopeCategoryPrompt('task', '${escapeJsAttr(cat)}')" title="删除空目录" aria-label="删除">${ico('trash')}</button>
+                  ${categoryDeleteButton("task", cat)}
                 </span>
               ` : ''}
               <span class="badge badge-routine">${count}</span>
@@ -10162,6 +10167,10 @@
         const res = await apiFetch('/api/sync', { method: 'POST', body: '{}' });
         await loadBootstrap();
         const st = res.stats || {};
+        if (st.conflicts) {
+          showToast(`同步时跳过 ${st.conflicts} 个重复或冲突的目录。请将备份移到工作区外，再手动同步。`);
+          return;
+        }
         showToast(`双向同步完成（新增 ${st.added||0} 份，更新 ${st.updated||0} 份，反向同步 ${st.reverse_synced_tasks||0} 项）`);
       } finally {
         if (btn) btn.disabled = false;
