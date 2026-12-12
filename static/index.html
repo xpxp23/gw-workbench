@@ -897,6 +897,7 @@
       margin-top: 8px;
     }
     .archive-photo-thumb {
+      padding: 0; min-width: 0; font: inherit;
       border: 1px solid var(--border);
       border-radius: 7px;
       overflow: hidden;
@@ -918,6 +919,7 @@
       background: #0f172a;
     }
     .archive-photo-caption {
+      max-width: 100%;
       font-size: 11px;
       padding: 4px 6px;
       color: var(--text-secondary);
@@ -985,9 +987,11 @@
       box-shadow: var(--shadow-hover);
       border-color: var(--teal);
     }
-    .arch-tile:focus-visible {
-      outline: 2px solid var(--teal);
-      outline-offset: 2px;
+    /* 整卡打开与右下角的下载、置顶是平级控件，避免嵌套按钮拦截键盘事件。 */
+    .arch-tile-open {
+      position: absolute; inset: 0; width: 100%; height: 100%;
+      border: 0; background: transparent; border-radius: inherit;
+      cursor: pointer; z-index: 1;
     }
     .arch-tile.pinned { border-left-color: var(--warning); }
     .arch-tile.is-active {
@@ -1052,7 +1056,8 @@
       /* 等高磁贴：纪要下的空余全部收在这里，资源徽标永远贴底对齐 */
       margin-bottom: auto;
     }
-    .arch-grid.dense .arch-tile-notes { display: none; }
+    .arch-grid.dense .arch-tile-notes,
+    .arch-grid.dense .arch-chip.t-teal ~ .arch-chip { display: none; }
     .arch-grid.dense .arch-tile { padding: 7px 9px; gap: 4px; }
     .arch-grid.dense .arch-cover { width: 30px; height: 30px; font-size: 14px; }
     .arch-grid.dense .arch-tile-title { font-size: 12.5px; -webkit-line-clamp: 1; }
@@ -1075,6 +1080,7 @@
     .arch-chip.t-teal { background: var(--teal-soft); border-color: rgba(13,148,136,.3); color: var(--teal); }
     /* 分组标题 */
     .arch-group-head {
+      width: 100%; padding: 0; border: none; background: none; font: inherit;
       display: flex;
       align-items: center;
       gap: 8px;
@@ -1807,12 +1813,10 @@
       width: 100%; height: 100%; display: flex; align-items: center; justify-content: center;
       color: var(--teal); background: var(--teal-soft); border-radius: 6px;
     }
-    .arch-tile { position: relative; }
     .arch-tile-quick {
-      position: absolute; top: 8px; right: 8px;
-      display: none; gap: 4px; z-index: 3;
+      position: relative; z-index: 2; margin-left: auto;
+      display: inline-flex; gap: 4px;
     }
-    .arch-tile:hover .arch-tile-quick { display: inline-flex; }
     .archive-intake-box.is-collapsed .arch-intake-body { display: none; }
     .archive-intake-box.is-collapsed { padding: 9px 14px; }
 
@@ -7775,15 +7779,27 @@
       document.getElementById('archFilteredCountBadge').textContent = `${filtered.length} 包`;
 
       const container = document.getElementById('archivesTimelineContainer');
+      syncArchiveToolbar();
       if (filtered.length === 0) {
         container.innerHTML = `<div style="background:var(--surface);padding:34px;text-align:center;border-radius:10px;border:1px solid var(--border);color:var(--text-muted);">当前分类或搜索条件下暂无资料存档包。可在上方输入如“11.17会议记录”一键创建。</div>`;
         return;
       }
 
-      syncArchiveToolbar();
+      // 置顶、追加附件等会重建卡片。保留当前控件，也更新抽屉关闭时的返回目标。
+      const focused = document.activeElement;
+      const opener = _layerReturnFocus.get(_drawerLayer);
       container.innerHTML = STATE.archView === 'group'
         ? renderArchiveGroupsHtml(filtered, kw)
         : `<div class="arch-grid ${STATE.archMode === 'dense' ? 'dense' : ''}">${filtered.map(a => archTileHtml(a, kw)).join('')}</div>`;
+      for (const target of [focused, opener]) {
+        const tile = target?.closest('.arch-tile');
+        if (!tile) continue;
+        const selector = target.matches('a') ? 'a' : (target.closest('.arch-tile-quick') ? '.arch-tile-quick button' : '.arch-tile-open');
+        const next = document.getElementById(tile.id)?.querySelector(selector);
+        if (!next) continue;
+        if (target === opener) _layerReturnFocus.set(_drawerLayer, next);
+        if (target === focused) next.focus({ preventScroll: true });
+      }
     }
 
     // 视图/分组按钮的选中态（每次重绘后同步，避免和 STATE 不一致）
@@ -7807,10 +7823,13 @@
       renderArchives();
     }
 
-    function toggleArchiveGroup(key) {
+    function toggleArchiveGroup(key, button) {
       STATE.archCollapsedGroups = STATE.archCollapsedGroups || {};
-      STATE.archCollapsedGroups[key] = !STATE.archCollapsedGroups[key];
-      renderArchives();
+      const closed = !STATE.archCollapsedGroups[key];
+      STATE.archCollapsedGroups[key] = closed;
+      button.setAttribute('aria-expanded', String(!closed));
+      button.classList.toggle('collapsed', closed);
+      button.nextElementSibling.classList.toggle('collapsed', closed);
     }
 
     // 按月份分组（年月倒序），组内保持原有时间倒序
@@ -7829,12 +7848,12 @@
         const label = /^\d{4}-\d{2}$/.test(k) ? `${k.slice(0, 4)} 年 ${parseInt(k.slice(5, 7), 10)} 月` : k;
         const isCol = !!collapsed[k];
         return `
-          <div class="arch-group-head ${isCol ? 'collapsed' : ''}" onclick="toggleArchiveGroup('${escapeJsAttr(k)}')" title="点击折叠/展开本组">
+          <button type="button" class="arch-group-head ${isCol ? 'collapsed' : ''}" aria-expanded="${!isCol}" onclick="toggleArchiveGroup('${escapeJsAttr(k)}', this)" title="折叠/展开本组">
             <span class="g-caret">▼</span>
             <span class="g-label">${escapeHtml(label)}</span>
             <span class="g-count">${items.length} 包</span>
             <span class="g-line"></span>
-          </div>
+          </button>
           <div class="arch-group-body ${isCol ? 'collapsed' : ''}">
             <div class="arch-grid ${STATE.archMode === 'dense' ? 'dense' : ''}">
               ${items.map(a => archTileHtml(a, kw)).join('')}
@@ -7871,19 +7890,14 @@
       const isActive = STATE.archDetailId === a.id;
       return `
         <article class="arch-tile ${a.is_pinned ? 'pinned' : ''} ${isActive ? 'is-active' : ''}" id="archive_card_${a.id}"
-          tabindex="0" role="button"
-          title="${escapeHtml(a.title)}&#10;（回车打开详情；可拖动到左侧分类改用分类）"
-          onclick="openArchiveDetail(${a.id})"
-          onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openArchiveDetail(${a.id});}"
           draggable="${STATE.can_edit ? 'true' : 'false'}"
           ondragstart="event.dataTransfer.setData('text/archive-id', '${a.id}')"
           ondragover="if(STATE.can_edit){event.preventDefault();event.stopPropagation();this.style.outline='2px dashed var(--teal)';}"
           ondragleave="this.style.outline='none';"
           ondrop="this.style.outline='none';if(STATE.can_edit && event.dataTransfer.files && event.dataTransfer.files.length>0){event.preventDefault();event.stopPropagation();uploadAppendArchiveFiles(${a.id}, event.dataTransfer.files);}">
-          <div class="arch-tile-quick" onclick="event.stopPropagation()">
-            <a class="btn btn-xs" href="/api/archives/${a.id}/zip" title="打包下载本存档包">${ico('download')}</a>
-            ${STATE.can_edit ? `<button class="btn btn-xs" onclick="toggleArchivePin(${a.id}, ${!a.is_pinned})" title="${a.is_pinned ? '取消置顶' : '置顶'}">${ico('pin')}</button>` : ''}
-          </div>
+          <button type="button" class="arch-tile-open" onclick="openArchiveDetail(${a.id})"
+            title="${escapeHtml(a.title)}${typeParts.length ? ' · ' + typeParts.join(' · ') : ''}${STATE.can_edit ? '（可拖至左侧分类）' : ''}"
+            aria-label="查看存档：${escapeHtml(a.title)}，${escapeHtml(a.archive_date)}，共 ${total} 份文件"></button>
           <div class="arch-tile-top">
             <div class="arch-cover">${cover}</div>
             <div class="arch-tile-main">
@@ -7895,7 +7909,13 @@
             </div>
           </div>
           ${notes ? `<div class="arch-tile-notes">${highlightKeywordsHtml(notes, kw ? [kw] : [])}</div>` : ''}
-          <div class="arch-chips">${chips.join('')}</div>
+          <div class="arch-chips">
+            ${chips.join('')}
+            <div class="arch-tile-quick">
+              <a class="btn btn-xs" href="/api/archives/${a.id}/zip" title="打包下载本存档包" aria-label="打包下载：${escapeHtml(a.title)}">${ico('download')}</a>
+              ${STATE.can_edit ? `<button class="btn btn-xs" onclick="toggleArchivePin(${a.id}, ${!a.is_pinned})" title="${a.is_pinned ? '取消置顶' : '置顶'}" aria-label="${a.is_pinned ? '取消置顶' : '置顶'}：${escapeHtml(a.title)}">${ico('pin')}</button>` : ''}
+            </div>
+          </div>
         </article>
       `;
     }
@@ -7931,6 +7951,7 @@
       if (sibBar && isNonDoc) sibBar.classList.remove('is-visible');
       if (backBtn) backBtn.style.display = (m === 'doc' && STATE.returnToTaskDrawerId) ? 'inline-flex' : 'none';
       STATE.drawerMode = m;
+      if (STATE.drawerIsArchive && !isArch) document.querySelector('.arch-tile.is-active')?.classList.remove('is-active');
       STATE.drawerIsArchive = isArch;
       if (!isArch) STATE.archDetailId = null;
       if (!isTask) STATE.taskDetailId = null;
@@ -8169,7 +8190,8 @@
       setDrawerMode('archive');
       document.getElementById('drawerBackdrop').style.display = 'block';
       document.getElementById('previewDrawer').style.display = 'flex';
-      renderArchives();
+      document.querySelector('.arch-tile.is-active')?.classList.remove('is-active');
+      document.getElementById(`archive_card_${archiveId}`)?.classList.add('is-active');
     }
 
     function renderArchiveDetailContent(a) {
@@ -8191,10 +8213,10 @@
         <div class="arch-sec-title">现场照片与截图 <span style="font-weight:400;color:var(--text-muted);">（${imgs.length} 张，点击放大翻看）</span></div>
         <div class="archive-photo-grid">
           ${imgs.map((img, iIdx) => `
-            <div class="archive-photo-thumb" onclick="openArchiveGalleryLightbox(${a.id}, ${iIdx})">
-              <img src="${escapeHtml(img.media_url)}" alt="${escapeHtml(img.filename)}" loading="lazy" />
-              <div class="archive-photo-caption" title="${escapeHtml(img.filename)}">${escapeHtml(img.filename)}</div>
-            </div>
+            <button type="button" class="archive-photo-thumb" onclick="openArchiveGalleryLightbox(${a.id}, ${iIdx})" aria-label="放大查看：${escapeHtml(img.filename)}">
+              <img src="${escapeHtml(img.media_url)}" alt="" loading="lazy" />
+              <span class="archive-photo-caption" title="${escapeHtml(img.filename)}">${escapeHtml(img.filename)}</span>
+            </button>
           `).join('')}
         </div>` : '';
 
@@ -8204,9 +8226,9 @@
           <div class="arch-doc-row">
             <span class="file-name-link nm" style="font-weight:600;" onclick="openDocPreview(${d.id})">${escapeHtml(d.filename)}</span>
             <span style="font-size:11px;color:var(--text-muted);flex-shrink:0;">${escapeHtml(d.file_type || '')}</span>
-            <button class="btn btn-xs" onclick="openDocPreview(${d.id})">预览</button>
-            ${STATE.is_localhost ? `<button class="btn btn-xs" onclick="openLocalPath('file', ${d.id})">WPS</button>` : ''}
-            <a class="btn btn-xs" href="/api/docs/${d.id}/download">下</a>
+            <button class="btn btn-xs" onclick="openDocPreview(${d.id})" aria-label="预览：${escapeHtml(d.filename)}">预览</button>
+            ${STATE.is_localhost ? `<button class="btn btn-xs" onclick="openLocalPath('file', ${d.id})" aria-label="WPS 打开：${escapeHtml(d.filename)}">WPS</button>` : ''}
+            <a class="btn btn-xs" href="/api/docs/${d.id}/download" aria-label="下载：${escapeHtml(d.filename)}">下载</a>
           </div>
         `).join('')}` : '';
 
@@ -8215,7 +8237,8 @@
         ${vids.map(v => `
           <div class="arch-doc-row">
             <span class="nm file-name-link" onclick="openDocPreview(${v.id})">${escapeHtml(v.filename)}</span>
-            <a class="btn btn-xs" href="/api/docs/${v.id}/download">下</a>
+            <button class="btn btn-xs" onclick="openDocPreview(${v.id})" aria-label="预览：${escapeHtml(v.filename)}">预览</button>
+            <a class="btn btn-xs" href="/api/docs/${v.id}/download" aria-label="下载：${escapeHtml(v.filename)}">下载</a>
           </div>
         `).join('')}` : '';
 
@@ -8239,10 +8262,8 @@
 
           <div class="arch-detail-acts">
             ${STATE.can_edit ? `
-              <label class="btn btn-xs btn-teal" style="cursor:pointer;" title="向本归档包继续追加录音、照片、PPT或文档">
-                + 追加文件
-                <input type="file" multiple style="display:none;" onchange="uploadAppendArchiveFiles(${a.id}, this.files); this.value='';" />
-              </label>
+              <button class="btn btn-xs btn-teal" type="button" onclick="document.getElementById('archAppendFileInput').click()" title="向本归档包继续追加录音、照片、PPT或文档">+ 追加文件</button>
+              <input type="file" id="archAppendFileInput" multiple hidden onchange="uploadAppendArchiveFiles(${a.id}, this.files); this.value='';" />
               <button class="btn btn-xs" onclick="openEditArchiveModal(${a.id})">编辑纪要/标题</button>
               <button class="btn btn-xs" onclick="toggleArchivePin(${a.id}, ${!a.is_pinned})">${a.is_pinned ? '取消置顶' : '置顶'}</button>
             ` : ''}
@@ -10781,7 +10802,6 @@
         setDrawerMode('doc');
         const body = document.getElementById('archDetailBody');
         if (body) body.innerHTML = '';
-        renderArchives();
       } else if (STATE.drawerMode === 'task') {
         setDrawerMode('doc');
         const tbody = document.getElementById('taskDetailBody');

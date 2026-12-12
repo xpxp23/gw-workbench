@@ -4,6 +4,7 @@ Run: python tests/ux_browser_smoke.py
 Set GW_TEST_CHROMIUM to a local browser executable if not using Playwright's
 installed Chromium. Never initialize the project's actual database or workspace.
 """
+import base64
 import io
 import os
 import shutil
@@ -351,6 +352,57 @@ def remove_attachment_flows(page, workspace):
     print("PASS: record/recording removal, fresh counts, preserved drafts and local originals")
 
 
+def archive_keyboard_flows(page):
+    page.mouse.move(0, 0)
+    group = page.locator(".arch-group-head")
+    tile = page.locator(".arch-tile")
+    opener = tile.get_by_role("button", name="查看存档：归档试样")
+    dl = tile.get_by_role("link", name="打包下载：归档试样")
+    pin = tile.locator(".arch-tile-quick button")
+    drawer = page.locator("#previewDrawer")
+    group.press("Space")
+    expect(tile).not_to_be_visible()
+    expect(group).to_have_attribute("aria-expanded", "false")
+    expect(group).to_be_focused()
+    group.press("Enter")
+    expect(tile).to_be_visible()
+    page.keyboard.press("Tab")
+    expect(opener).to_be_focused()
+    page.keyboard.press("Tab")
+    expect(dl).to_be_focused()
+    with page.expect_download() as bundle:
+        page.keyboard.press("Enter")
+    assert bundle.value.failure() is None
+    expect(drawer).not_to_be_visible()
+    page.keyboard.press("Tab")
+    expect(pin).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(pin).to_have_attribute("aria-label", "取消置顶：归档试样")
+    expect(pin).to_be_focused()
+    expect(drawer).not_to_be_visible()
+    page.keyboard.press("Space")
+    expect(pin).to_have_attribute("aria-label", "置顶：归档试样")
+    expect(drawer).not_to_be_visible()
+    opener.press("Enter")
+    expect(drawer).to_be_visible()
+    with page.expect_file_chooser() as picker:
+        drawer.get_by_role("button", name="+ 追加文件").press("Enter")
+    picker.value.set_files({
+        "name": "演示图片.png", "mimeType": "image/png",
+        "buffer": base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwC"
+                                   "AAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="),
+    })
+    thumb = drawer.get_by_role("button", name="放大查看：演示图片.png")
+    thumb.press("Space")
+    expect(page.locator("#imageLightboxBackdrop")).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(thumb).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(drawer).not_to_be_visible()
+    expect(opener).to_be_focused()
+    print("PASS: keyboard archive group, download, pin, append, lightbox, nested focus return")
+
+
 def layout_flows(page):
     for width, height in [(1920, 1080), (1366, 768), (1024, 768), (1093, 614), (390, 844)]:
         page.set_viewport_size({"width": width, "height": height})
@@ -411,6 +463,7 @@ def main():
         library_flows(page)
         search_and_keyboard(page)
         remove_attachment_flows(page, server.get_workspace_root())
+        archive_keyboard_flows(page)
         layout_flows(page)
         assert not errors, errors
         browser.close()
