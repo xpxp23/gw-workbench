@@ -523,13 +523,15 @@ def build_memory_brief(
     max_items: int = 15,
     max_chars: int = 1200,
     record_hits: bool = True,
+    *, ensure_tables: bool = True,
 ) -> Dict[str, Any]:
     """
     L0 常驻精简简报：
     - 传入 since_rev 且未变更时，零冗余短路返回 `OK rev=N (unchanged)`（~10 Tokens）。
     - 否则返回 global 常驻项 + 当前 scene 专项，严格控制字符预算。
     """
-    init_memory_tables(conn)
+    if ensure_tables:
+        init_memory_tables(conn)
     rev = get_memory_revision(conn)
     try:
         since_val = int(since_rev or 0)
@@ -722,6 +724,7 @@ def get_active_memory_prompt(
     conn: sqlite3.Connection,
     scope: str = "",
     max_chars: int = 800,
+    *, ensure_tables: bool = True,
 ) -> Tuple[str, List[Dict[str, Any]]]:
     """供 ai_engine.py 注入 System Prompt 的轻量常驻记忆片段与命中列表。"""
     brief = build_memory_brief(
@@ -731,6 +734,7 @@ def get_active_memory_prompt(
         max_items=12,
         max_chars=max_chars,
         record_hits=False,
+        ensure_tables=ensure_tables,
     )
     mems = brief.get("memories") or []
     if not mems:

@@ -24,6 +24,7 @@ from email.parser import BytesParser
 from email.policy import default as email_default_policy
 import gzip
 import hashlib
+import heapq
 import hmac
 import io
 import logging
@@ -2931,14 +2932,15 @@ def _workbench_details(conn: sqlite3.Connection, ids: List[int], root: Path) -> 
 
 
 def _docs_for_owners(conn: sqlite3.Connection, owner: str, ids: List[int],
-                     root: Path) -> Dict[int, List[Dict[str, Any]]]:
+                     root: Path, *, starred_first: bool = False) -> Dict[int, List[Dict[str, Any]]]:
     if owner not in ("task_id", "archive_id", "record_id"):
         raise ValueError("未知的附件关联类型")
     groups: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
+    order = "is_starred DESC,id DESC" if starred_first else "id"
     for batch in _id_batches(conn, ids):
         marks = ",".join("?" for _ in batch)
         for row in conn.execute(
-                f"SELECT {DOC_LIGHT_COLS} FROM documents WHERE {owner} IN ({marks}) ORDER BY id", batch):
+                f"SELECT {DOC_LIGHT_COLS} FROM documents WHERE {owner} IN ({marks}) ORDER BY {order}", batch):
             groups[int(row[owner])].append(serialize_doc_light(row, ws_root=root))
     return groups
 
@@ -3089,6 +3091,101 @@ def execute_search(
                                 ["title"] + ([] if title_only else ["category", "content_md", "tags_json"]),
                                 "p.is_pinned DESC,p.sort_order ASC,p.id DESC")
         return tasks, docs, archives, records
+
+
+def _context_rank(rows, words: List[str], title_weight: int, limit: int,
+                  *, id_desc: bool) -> List[int]:
+    """只保留前 K 个 (分数, ID)，不把整库正文和所有命中附件挂到内存里。"""
+    best: List[Tuple[int, int]] = []
+    for row in rows:
+        title = (row[1] or "").lower()
+        remaining = [word for word in words if word not in title]
+        score = (len(words) - len(remaining)) * title_weight
+        if remaining:
+            hay = " ".join(str(v or "") for v in row[1:]).lower()
+            score += sum(word in hay for word in remaining)
+        if not score:
+            continue
+        item = (score, row[0])
+        if len(best) < limit:
+            heapq.heappush(best, item)
+        elif item > best[0]:
+            heapq.heapreplace(best, item)
+        # 已按 ID 降序遍历且全部满分，后续不可能挤入前 K；星标优先的文件流不适用。
+        if id_desc and len(best) == limit and best[0][0] == len(words) * title_weight:
+            break
+    return [ident for _, ident in sorted(best, reverse=True)]
+
+
+def _context_search(conn: sqlite3.Connection, kws: List[str], category: str, root: Path,
+                    *, with_chunk: bool):
+    """与普通检索使用同一套轻量附件，保留问答的 OR、标题权重、星标及 ID 次序。"""
+    if not kws:
+        return [], [], [], []
+    words = [kw.lower() for kw in kws]
+    category_where = " WHERE category=?" if category else ""
+    params = [category] if category else []
+
+    def selected_rows(table: str, ids: List[int]):
+        # 表名均来自下方固定清单。只读取入选的完整实体，再按打分顺序返回。
+        by_id = {}
+        for batch in _id_batches(conn, ids):
+            marks = ",".join("?" for _ in batch)
+            by_id.update((r["id"], r) for r in conn.execute(
+                f"SELECT * FROM {table} WHERE id IN ({marks})", batch))
+        return [by_id[ident] for ident in ids]
+
+    def owners(table: str, owner: str, fields: Tuple[str, ...], weight: int, limit: int):
+        rows = conn.execute(
+            f"SELECT id,{','.join(fields)} FROM {table}{category_where} ORDER BY id DESC", params)
+        ids = _context_rank(rows, words, weight, limit, id_desc=True)
+        rows.close()
+        groups = _docs_for_owners(conn, owner, ids, root, starred_first=True)
+        result = []
+        for row in selected_rows(table, ids):
+            if owner == "task_id":
+                obj = serialize_task(conn, row, include_refs=False, ws_root=root, docs_by_task=groups)
+                source = " ".join(str(row[f]) for f in fields).lower()
+            elif owner == "record_id":
+                obj = serialize_record(conn, row, ws_root=root, docs_by_record=groups)
+                source = row["content_md"] or row["title"]
+            else:
+                obj = serialize_archive(conn, row, ws_root=root, docs_by_archive=groups)
+                source = row["notes_md"] or row["title"]
+            obj["match_snippet"] = build_highlight_snippet(source, kws)
+            result.append(obj)
+        return result
+
+    tasks = owners("tasks", "task_id",
+                   ("title", "doc_number", "issuing_org", "summary", "raw_notice_text", "progress_json"), 2, 10)
+    records = owners("important_records", "record_id", ("title", "category", "content_md", "tags_json"), 3, 8)
+    archives = owners("archives", "archive_id",
+                      ("title", "archive_date", "category", "notes_md", "tags_json"), 3, 8)
+
+    # 先限定所选分类，再按原有星标/编号优先级取候选，避免别的分类耗尽 120 或 200 个名额。
+    base = "SELECT id,filename,extracted_text FROM documents" + category_where
+    order = " ORDER BY is_starred DESC,id DESC"
+    expr = _build_fts_match_expr(kws, join_op="OR")
+    ids = []
+    if expr and _has_fts(conn):
+        sql = base + (" AND " if category else " WHERE ") + (
+            "id IN (SELECT rowid FROM documents_fts WHERE documents_fts MATCH ?)")
+        try:
+            ids = _context_rank(conn.execute(sql + order + " LIMIT 120", [*params, expr]),
+                                words, 3, 15, id_desc=False)
+        except sqlite3.OperationalError as exc:
+            logger.warning("问答候选索引不可用，使用普通检索：%s", exc)
+    if not ids:
+        ids = _context_rank(conn.execute(base + order + " LIMIT 200", params),
+                            words, 3, 15, id_desc=False)
+    docs = []
+    for row in selected_rows("documents", ids):
+        snippet = build_highlight_snippet(row["extracted_text"] or row["filename"], kws)
+        doc = serialize_doc_light(row, snippet=snippet, ws_root=root)
+        if with_chunk:
+            doc["extracted_text_chunk"] = (row["extracted_text"] or "")[:2000]
+        docs.append(doc)
+    return tasks, docs, archives, records
 
 
 class IntakeError(ValueError):
@@ -5972,99 +6069,16 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
             category = str(body.get("category") or "").strip()
             kws = extract_search_keywords(query)
             ws_root = get_workspace_root(cfg)
-            with DB_LOCK:
-                with db_conn() as conn:
-                    all_doc_rows = conn.execute(f"SELECT {DOC_LIGHT_COLS} FROM documents ORDER BY is_starred DESC, id DESC").fetchall()
-                    preloaded_light_docs = [serialize_doc_light(r, ws_root=ws_root) for r in all_doc_rows]
-                    docs_by_task: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
-                    docs_by_archive: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
-                    docs_by_record: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
-                    for _d in preloaded_light_docs:
-                        if _d.get("task_id"):
-                            docs_by_task[int(_d["task_id"])].append(_d)
-                        if _d.get("archive_id"):
-                            docs_by_archive[int(_d["archive_id"])].append(_d)
-                        if _d.get("record_id"):
-                            docs_by_record[int(_d["record_id"])].append(_d)
-
-                    all_tasks = conn.execute("SELECT * FROM tasks ORDER BY id DESC").fetchall()
-                    scored_tasks = []
-                    for r in all_tasks:
-                        if category and r["category"] != category:
-                            continue
-                        hay = f"{r['title']} {r['doc_number']} {r['issuing_org']} {r['summary']} {r['raw_notice_text']} {r['progress_json']}".lower()
-                        hits = sum(2 if kw.lower() in r["title"].lower() else (1 if kw.lower() in hay else 0) for kw in kws)
-                        if hits > 0:
-                            t_obj = serialize_task(conn, r, include_refs=False, preloaded_docs=preloaded_light_docs, ws_root=ws_root, docs_by_task=docs_by_task)
-                            t_obj["match_snippet"] = build_highlight_snippet(hay, kws)
-                            scored_tasks.append((hits, t_obj))
-                    scored_tasks.sort(key=lambda x: (-x[0], -x[1]["id"]))
-                    top_tasks = [x[1] for x in scored_tasks[:10]]
-
-                    all_recs = conn.execute("SELECT * FROM important_records ORDER BY is_pinned DESC, id DESC").fetchall()
-                    scored_records = []
-                    for r in all_recs:
-                        if category and r["category"] != category:
-                            continue
-                        hay = f"{r['title']} {r['category']} {r['content_md']} {r['tags_json']}".lower()
-                        hits = sum(3 if kw.lower() in r["title"].lower() else (1 if kw.lower() in hay else 0) for kw in kws)
-                        if hits > 0:
-                            r_obj = serialize_record(conn, r, preloaded_docs=preloaded_light_docs, ws_root=ws_root, docs_by_record=docs_by_record)
-                            r_obj["match_snippet"] = build_highlight_snippet(r["content_md"] or r["title"], kws)
-                            scored_records.append((hits, r_obj))
-                    scored_records.sort(key=lambda x: (-x[0], -x[1]["id"]))
-                    top_records = [x[1] for x in scored_records[:8]]
-
-                    all_archs = conn.execute("SELECT * FROM archives ORDER BY is_pinned DESC, archive_date DESC, id DESC").fetchall()
-                    scored_archives = []
-                    for r in all_archs:
-                        if category and r["category"] != category:
-                            continue
-                        hay = f"{r['title']} {r['archive_date']} {r['category']} {r['notes_md']} {r['tags_json']}".lower()
-                        hits = sum(3 if kw.lower() in r["title"].lower() else (1 if kw.lower() in hay else 0) for kw in kws)
-                        if hits > 0:
-                            a_obj = serialize_archive(conn, r, preloaded_docs=preloaded_light_docs, ws_root=ws_root, docs_by_archive=docs_by_archive)
-                            a_obj["match_snippet"] = build_highlight_snippet(r["notes_md"] or r["title"], kws)
-                            scored_archives.append((hits, a_obj))
-                    scored_archives.sort(key=lambda x: (-x[0], -x[1]["id"]))
-                    top_archives = [x[1] for x in scored_archives[:8]]
-
-                    fts_or_expr = _build_fts_match_expr(kws, join_op="OR")
-                    candidate_docs = []
-                    if fts_or_expr and _has_fts(conn):
-                        try:
-                            candidate_docs = conn.execute(
-                                "SELECT * FROM documents WHERE id IN (SELECT doc_id FROM documents_fts WHERE documents_fts MATCH ?) ORDER BY is_starred DESC, id DESC LIMIT 120",
-                                (fts_or_expr,),
-                            ).fetchall()
-                        except Exception:
-                            candidate_docs = []
-                    if not candidate_docs:
-                        candidate_docs = conn.execute("SELECT * FROM documents ORDER BY is_starred DESC, id DESC LIMIT 200").fetchall()
-
-                    scored_docs = []
-                    for r in candidate_docs:
-                        if category and r["category"] != category:
-                            continue
-                        hay_title = (r["filename"] or "").lower()
-                        hay_body = (r["extracted_text"] or "").lower()
-                        hits = sum(3 if kw.lower() in hay_title else (1 if kw.lower() in hay_body else 0) for kw in kws)
-                        if hits > 0:
-                            snip = build_highlight_snippet(r["extracted_text"] or r["filename"], kws)
-                            d_obj = serialize_doc_light(r, snippet=snip, ws_root=ws_root)
-                            if path == "/api/agent/context-search":
-                                d_obj["extracted_text_chunk"] = (r["extracted_text"] or "")[:2000]
-                            scored_docs.append((hits, d_obj))
-                    scored_docs.sort(key=lambda x: (-x[0], -x[1]["id"]))
-                    top_docs = [x[1] for x in scored_docs[:15]]
-
-            mem_prompt = ""
-            try:
-                with DB_LOCK:
-                    with db_conn() as _mc:
-                        mem_prompt, _ = get_active_memory_prompt(_mc, scope="global")
-            except Exception:
-                pass
+            with db_conn() as conn:
+                # 同一 WAL 快照完成候选、关联材料与规则只读查询；生成答案前关闭快照。
+                conn.execute("BEGIN")
+                top_tasks, top_docs, top_archives, top_records = _context_search(
+                    conn, kws, category, ws_root, with_chunk=path == "/api/agent/context-search")
+                try:
+                    mem_prompt, _ = get_active_memory_prompt(conn, scope="global", ensure_tables=False)
+                except (sqlite3.Error, ValueError, TypeError) as exc:
+                    logger.warning("问答读取常驻规则失败：%s", exc)
+                    mem_prompt = ""
             ai_res = synthesize_ai_search_answer(
                 query, kws, top_tasks, top_docs,
                 matched_archives=top_archives,

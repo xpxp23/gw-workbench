@@ -9,7 +9,7 @@ import tempfile
 import threading
 import unittest
 from unittest import mock
-from urllib.request import ProxyHandler, build_opener
+from urllib.request import ProxyHandler, Request, build_opener
 
 
 class SearchPerformance(unittest.TestCase):
@@ -46,11 +46,85 @@ class SearchPerformance(unittest.TestCase):
         self.addCleanup(srv.server_close)
         self.addCleanup(srv.shutdown)
 
-        def get(path):
-            with build_opener(ProxyHandler({})).open("http://127.0.0.1:%d%s" % (srv.server_port, path),
-                                                     timeout=15) as res:
+        def get(path, payload=None, timeout=15):
+            request = Request("http://127.0.0.1:%d%s" % (srv.server_port, path),
+                              data=json.dumps(payload).encode() if payload is not None else None,
+                              headers={"Content-Type": "application/json"})
+            with build_opener(ProxyHandler({})).open(request, timeout=timeout) as res:
                 return json.load(res)
         return get
+
+    def test_context_rank_before_serialization_and_starred_attachment_order(self):
+        app, stamp = self.app, self.stamp
+        with app.db_conn() as c:
+            for i in range(1, 19):
+                title = "督办 年报" if i == 1 else "督办"
+                c.execute("INSERT INTO tasks(id,title,summary,folder_rel_path,created_at,updated_at) "
+                          "VALUES(?,?,'年报',?,?,?)", (i, title, f"待办/{i}", stamp, stamp))
+                c.execute("INSERT INTO archives(id,title,archive_date,notes_md,folder_rel_path,created_at,updated_at) "
+                          "VALUES(?,?,'2026-01-01','年报',?,?,?)", (i, title, f"存档/{i}", stamp, stamp))
+                c.execute("INSERT INTO important_records(id,title,content_md,folder_rel_path,created_at,updated_at) "
+                          "VALUES(?,?,'年报',?,?,?)", (i, title, f"重要/{i}", stamp, stamp))
+                for j in range(3):
+                    filename = f"草稿{i}-{j}.txt"
+                    d = c.execute(
+                        "INSERT INTO documents(task_id,filename,rel_path,doc_role,is_starred,created_at,updated_at) "
+                        "VALUES(?,?,?,'draft',?,?,?)", (i, filename, filename, int(j == 1), stamp, stamp))
+                    app._sync_fts_doc(c, d.lastrowid)
+            c.commit()
+            with mock.patch.object(app, "serialize_doc_light", wraps=app.serialize_doc_light) as doc_serialized:
+                tasks, docs, archives, records = app._context_search(
+                    c, ["督办", "年报"], "", app.get_workspace_root(), with_chunk=False)
+                self.assertEqual(doc_serialized.call_count, 30)  # 只做入选 10 项的附件
+        self.assertFalse(docs)
+        self.assertEqual([r["id"] for r in tasks], [1, *range(18, 9, -1)])
+        for group in (archives, records):
+            self.assertEqual([r["id"] for r in group], [1, *range(18, 11, -1)])
+        self.assertEqual([d["id"] for d in tasks[0]["drafted_files"]], [2, 3, 1])
+
+    def test_context_applies_category_before_candidate_limit_with_or_without_fts(self):
+        app = self.app
+        body = "例行检查" + "甲" * 2100
+        wanted = self.add_doc("甲.txt", body, "甲组")
+        with app.db_conn() as c:
+            for i in range(205):
+                name = f"乙{i}.txt"
+                row = c.execute(
+                    "INSERT INTO documents(filename,rel_path,category,extracted_text,created_at,updated_at) "
+                    "VALUES(?,?,'乙组','例行检查',?,?)", (name, name, self.stamp, self.stamp))
+                app._sync_fts_doc(c, row.lastrowid)
+            c.commit()
+            for enabled in (app._has_fts(c), False):
+                with mock.patch.object(app, "_has_fts", return_value=enabled):
+                    for with_chunk in (False, True):
+                        docs = app._context_search(c, ["例行检查"], "甲组", app.get_workspace_root(),
+                                                   with_chunk=with_chunk)[1]
+                        self.assertEqual([d["id"] for d in docs], [wanted])
+                        if with_chunk:
+                            self.assertEqual(docs[0]["extracted_text_chunk"], body[:2000])
+                        else:
+                            self.assertNotIn("extracted_text_chunk", docs[0])
+
+    def test_context_http_reads_committed_snapshot_with_writer_active(self):
+        app = self.app
+        post = self.http()
+        with app.db_conn() as c:
+            c.execute("INSERT INTO tasks(title,folder_rel_path,created_at,updated_at) "
+                      "VALUES ('已提交的例行检查','甲',?,?)", (self.stamp, self.stamp))
+            c.execute("INSERT INTO agent_memories(mem_key,title,rule_text,created_at,updated_at) "
+                      "VALUES ('sample','规则','示例内容',?,?)", (self.stamp, self.stamp))
+            c.commit()
+        stub = mock.Mock(return_value={"answer": "", "engine": "local-test"})
+        with app.DB_LOCK, app.db_conn() as writer, mock.patch.object(app, "synthesize_ai_search_answer", stub):
+            writer.execute("BEGIN IMMEDIATE")
+            writer.execute("UPDATE tasks SET title='未提交的例行检查'")
+            # 真实回环请求在另一个线程中执行：若再次申请 DB_LOCK，会超时而非通过。
+            for path in ("/api/ai/search", "/api/agent/context-search"):
+                response = post(path, {"query": "例行检查"}, timeout=3)
+                self.assertEqual(response["engine"], "local-test")
+                self.assertEqual(response["tasks"][0]["title"], "已提交的例行检查")
+                self.assertIn("示例内容", stub.call_args[1]["memory_prompt"])
+            writer.rollback()
 
     def test_compact_index_keeps_filters_and_defers_only_detail(self):
         app, get = self.app, self.http()
