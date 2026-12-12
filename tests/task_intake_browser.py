@@ -3,6 +3,7 @@
 Only loopback HTTP and temporary configuration, files and SQLite are used.
 """
 import os
+import time
 from playwright.sync_api import expect, sync_playwright
 from ux_browser_smoke import sandbox
 
@@ -34,8 +35,17 @@ def main():
 
         # Hold the response, not the operation. The second click must not reach the server.
         delayed = []
+
         def delay(route):
             delayed.append((route, route.fetch()))
+
+        def held_response():
+            # Seeing a disabled button/request is not proof the server replied.
+            deadline = time.monotonic() + 5
+            while not delayed and time.monotonic() < deadline:
+                page.wait_for_timeout(20)
+            assert len(delayed) == 1, "Expected exactly one completed loopback response"
+            return delayed.pop()
 
         page.route("**/api/tasks", delay)
         loc('#wbStatusPills [data-status="pending"]').click()
@@ -48,9 +58,9 @@ def main():
         omni.fill("第二份通知")
         loc("#omniFileInput").set_input_files([fixture("下一份附件")])
         expect(loc("#omniPendingFiles .file-pill")).to_have_count(3)
-        assert len(delayed) == len(sent) == 1
+        route, response = held_response()
+        assert len(sent) == 1
         assert [f["filename"] for f in sent[0]["files"]] == ["附件一.txt", "附件二.txt"]
-        route, response = delayed.pop()
         assert response.status == 200
         route.fulfill(response=response)
         page.unroute("**/api/tasks", delay)
@@ -142,7 +152,7 @@ def main():
         omni.fill("另一份待办")
         loc("#omniFileInput").set_input_files([fixture("另一份来文")])
         expect(loc("#omniPendingFiles .file-pill")).to_have_count(2)
-        route, response = delayed.pop()
+        route, response = held_response()
         route.fulfill(response=response)
         page.unroute("**/api/ai/parse", delay)
         expect(loc("#intakeResume")).to_be_visible()
@@ -162,7 +172,7 @@ def main():
         quick.click()
         expect(quick).to_be_disabled()
         omni.fill("尚未提交的通知")
-        route, response = delayed.pop()
+        route, response = held_response()
         assert response.status == 200
         route.abort()
         page.unroute("**/api/tasks", delay)
