@@ -1,4 +1,5 @@
 import json
+import os
 import sqlite3
 import sys
 import types
@@ -24,13 +25,15 @@ class BackupRestoreTests(unittest.TestCase):
         (self.workspace / "空目录").mkdir()
         self.source = self.workspace / "资料.txt"
         self.source.write_bytes("合成资料\r\n".encode("utf-8"))
+        os.utime(self.source, ns=(1670000000123456789,1670000000123456789))
         (self.workspace / ".gw-workspace-id").write_text("sample-id\n", encoding="utf-8")
         (data / "config.json").write_text(json.dumps({"workspace_root":str(self.workspace), "ai_api_key":""}), encoding="utf-8")
         self.db = sqlite3.connect(str(data / "workbench.db"))
         self.addCleanup(self.db.close)
         self.db.executescript("""PRAGMA journal_mode=WAL;
-            CREATE TABLE docs(id INTEGER PRIMARY KEY);
-            INSERT INTO docs VALUES (1);
+            CREATE TABLE tasks(id INTEGER PRIMARY KEY);
+            CREATE TABLE documents(id INTEGER PRIMARY KEY, rel_path TEXT);
+            INSERT INTO documents VALUES (1,'资料.txt');
             CREATE TABLE workspace_identity(singleton INTEGER PRIMARY KEY, workspace_id TEXT NOT NULL);
             INSERT INTO workspace_identity VALUES(1,'sample-id');""")
         self.db.commit()
@@ -51,9 +54,11 @@ class BackupRestoreTests(unittest.TestCase):
         gw_backup.restore(backup, restore)
         self.assertEqual((restore / "workspace_files" / "资料.txt").read_bytes(), self.source.read_bytes())
         self.assertTrue((restore / "workspace_files" / "空目录").is_dir())
+        recovered = restore / "workspace_files" / "资料.txt"
+        self.assertLessEqual(abs(recovered.stat().st_mtime_ns - self.source.stat().st_mtime_ns), 1000)
         self.assertEqual(json.loads((restore / "data" / "config.json").read_text(encoding="utf-8"))["workspace_root"], "workspace_files")
         with sqlite3.connect(str(restore / "data" / "workbench.db")) as conn:
-            self.assertEqual(conn.execute("SELECT id FROM docs").fetchone(), (1,))
+            self.assertEqual(conn.execute("SELECT id FROM documents").fetchone(), (1,))
         with self.assertRaises(FileExistsError):
             gw_backup.restore(backup, restore)
 
@@ -104,6 +109,15 @@ class BackupRestoreTests(unittest.TestCase):
         self.assertFalse(target.exists())
         gw_backup.create(self.app, target)
         self.assertTrue(gw_backup.verify(target)["workspace"]["files"])
+
+    def test_legacy_database_cannot_be_backed_up_with_missing_assets(self):
+        self.db.execute("DROP TABLE workspace_identity")
+        self.db.commit()
+        self.source.unlink()
+        target = self.root / "missing-backup"
+        with self.assertRaisesRegex(ValueError, "缺少"):
+            gw_backup.create(self.app, target)
+        self.assertFalse(target.exists())
 
     def test_bound_workspace_and_process_lock_must_agree(self):
         target = self.root / "backup"

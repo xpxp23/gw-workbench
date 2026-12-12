@@ -28,8 +28,17 @@ def _check_db(db, workspace):
     with closing(_open_readonly(db)) as conn:
         if conn.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
             raise ValueError("SQLite 完整性检查未通过")
-        bound = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='workspace_identity'").fetchone()
-        ident = conn.execute("SELECT workspace_id FROM workspace_identity WHERE singleton=1").fetchone() if bound else None
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if not {"tasks", "documents"} <= tables:
+            raise ValueError("备份不是有效的工作台数据库，无法校验资料归属")
+        ident = (conn.execute("SELECT workspace_id FROM workspace_identity WHERE singleton=1").fetchone()
+                 if "workspace_identity" in tables else None)
+        workspace = workspace.resolve()
+        # 旧库还没有 UUID，目录存在也可能只是空挂载。对所有版本核对所引用文件。
+        for (rel,) in conn.execute("SELECT rel_path FROM documents WHERE rel_path <> ''"):
+            file = (workspace / rel).resolve()
+            if workspace not in file.parents or not file.is_file():
+                raise ValueError("工作区缺少数据库引用的资料。请核对挂载或先修复索引，再备份。")
     if ident:
         marker = workspace / MARKER
         if marker.is_symlink() or not marker.is_file() or marker.read_text(encoding="utf-8").strip() != ident[0]:
@@ -62,7 +71,7 @@ def _digest(path, copy_to=None):
     sig = lambda st: (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
     if sig(before) != sig(after) or sig(after) != sig(end):
         raise ValueError("文件在操作期间改变，请关闭编辑器后重试：" + path.name)
-    return {"bytes": before.st_size, "sha256": h.hexdigest()}
+    return {"bytes": before.st_size, "sha256": h.hexdigest(), "mtime_ns": before.st_mtime_ns}
 
 
 def _workspace_index(source, target=None):
@@ -95,6 +104,31 @@ def _workspace_index(source, target=None):
                 raise ValueError("工作区含链接或特殊文件：" + name)
             files[rel.as_posix()] = _digest(file, target / rel if target is not None else None)
     return {"directories": sorted(dirs), "files": files}
+
+
+def _same_file(actual, expected):
+    return (isinstance(expected, dict) and actual["bytes"] == expected.get("bytes")
+            and actual["sha256"] == expected.get("sha256"))
+
+
+def _same_tree(actual, expected):
+    if not isinstance(expected, dict) or not isinstance(expected.get("files"), dict):
+        return False
+    files = expected["files"]
+    return (actual["directories"] == expected.get("directories") and actual["files"].keys() == files.keys()
+            and all(_same_file(item, files[name]) for name, item in actual["files"].items()))
+
+
+def _restore_timestamps(workspace, tree):
+    # 不要以备份介质可能舍入过的 mtime 覆盖原件时间。否则启动会把恢复视作外部改稿。
+    for name, item in tree["files"].items():
+        target = workspace / name
+        stamp = item.get("mtime_ns")
+        if type(stamp) is not int:
+            raise ValueError("备份缺少资料修改时间")
+        os.utime(target, ns=(target.stat().st_atime_ns, stamp))
+        if abs(target.stat().st_mtime_ns - stamp) > 250_000_000:
+            raise ValueError("恢复目标文件系统无法保留资料修改时间，请选用支持高精度时间的磁盘")
 
 
 def _new_target(path, forbidden=()):
@@ -168,9 +202,9 @@ def verify(backup):
     data = backup / "data"
     if data.is_symlink() or not data.is_dir() or {p.name for p in data.iterdir()} != {DB, CONFIG}:
         raise ValueError("备份中运行数据目录与清单不一致")
-    if any(_digest(data / name) != spec["data"][name] for name in (DB, CONFIG)):
+    if any(not _same_file(_digest(data / name), spec["data"][name]) for name in (DB, CONFIG)):
         raise ValueError("配置或数据库校验不一致")
-    if _workspace_index(backup / "workspace_files") != spec.get("workspace"):
+    if not _same_tree(_workspace_index(backup / "workspace_files"), spec.get("workspace")):
         raise ValueError("工作区文件或目录与清单不一致")
     _check_db(data / DB, backup / "workspace_files")
     return spec
@@ -185,10 +219,12 @@ def restore(backup, destination):
         dst_data.mkdir(mode=0o700)
         source_data = backup / "data"
         for name in (DB, CONFIG):
-            if _digest(source_data / name, dst_data / name) != spec["data"][name]:
+            if not _same_file(_digest(source_data / name, dst_data / name), spec["data"][name]):
                 raise ValueError("备份源在复制过程中改变")
-        if _workspace_index(backup / "workspace_files", destination / "workspace_files") != spec["workspace"]:
+        restored_ws = destination / "workspace_files"
+        if not _same_tree(_workspace_index(backup / "workspace_files", restored_ws), spec["workspace"]):
             raise ValueError("备份工作区在复制过程中改变")
+        _restore_timestamps(restored_ws, spec["workspace"])
         _check_db(dst_data / DB, destination / "workspace_files")
         config = json.loads((dst_data / CONFIG).read_text(encoding="utf-8"))
         if not isinstance(config, dict):
