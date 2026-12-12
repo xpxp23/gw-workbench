@@ -493,27 +493,57 @@ def get_lan_ip() -> str:
     return ip
 
 
+def _bounded_component(stem: str, suffix: str = "", counter: Optional[int] = None,
+                       dest_dir: Optional[Path] = None) -> str:
+    """按文件系统字节限长，始终给重名序号、扩展名留位置，不切断 UTF-8 字符。"""
+    tail = (f"_{counter}" if counter is not None else "") + suffix
+    capacity = 255
+    if dest_dir is not None and hasattr(os, "pathconf"):
+        try:
+            name_max = os.pathconf(str(dest_dir), "PC_NAME_MAX")
+            if name_max > 0:
+                capacity = min(name_max, capacity)
+        except (OSError, ValueError):
+            pass
+    # Windows 文件名以 UTF-16 计数；同时遵守 UTF-8 字节上限，便于整库迁回麒麟。
+    path_units = None
+    if os.name == "nt" and dest_dir is not None:
+        prefix = str(dest_dir.absolute()) + os.sep
+        path_units = 259 - len(prefix.encode("utf-16-le")) // 2
+    stem = stem[:max(1, 85 - len(tail))].rstrip(". ")
+    while stem:
+        candidate = stem + tail
+        if (len(candidate.encode("utf-8")) <= capacity and
+                (path_units is None or len(candidate.encode("utf-16-le")) // 2 <= path_units)):
+            return candidate
+        stem = stem[:-1].rstrip(". ")
+    raise ValueError("保存路径太长，请缩短上级目录名称后重试")
+
+
 def sanitize_filename(name: str) -> str:
     cleaned = re.sub(r'[\\/:*?"<>|\r\n\t]+', "_", (name or "").strip())
     cleaned = re.sub(r"\s+", " ", cleaned).strip(". ")
     if cleaned in ("", ".", ".."):
         return "未命名"
-    p_obj = Path(cleaned)
-    suffix = p_obj.suffix if (p_obj.suffix and len(p_obj.suffix) <= 15) else ""
+    ext = Path(cleaned).suffix
+    suffix = ext if len(ext) <= 15 else ""
     stem = cleaned[:-len(suffix)] if suffix else cleaned
     if stem.upper() in _WINDOWS_RESERVED_NAMES:
         stem = "_" + stem
-        cleaned = stem + suffix
-    if len(cleaned) <= 85:
-        return cleaned
-    max_stem = max(12, 85 - len(suffix))
-    return (stem[:max_stem].rstrip(". ") or "未命名") + suffix
+    return _bounded_component(stem, suffix)
+
+
+def _safe_destination(dest_dir: Path, filename: str, counter: Optional[int] = None) -> Path:
+    safe_name = sanitize_filename(filename)
+    ext = Path(safe_name).suffix
+    suffix = ext if len(ext) <= 15 else ""
+    stem = safe_name[:-len(suffix)] if suffix else safe_name
+    return dest_dir / _bounded_component(stem, suffix, counter, dest_dir)
 
 
 def resolve_unique_dest_path(dest_dir: Path, filename: str, incoming_bytes: Optional[bytes] = None) -> Path:
     """防止同名文件静默覆盖"""
-    safe_name = sanitize_filename(filename)
-    candidate = dest_dir / safe_name
+    candidate = _safe_destination(dest_dir, filename)
     if not candidate.exists():
         return candidate
 
@@ -525,11 +555,9 @@ def resolve_unique_dest_path(dest_dir: Path, filename: str, incoming_bytes: Opti
         except Exception:
             pass
 
-    stem = Path(safe_name).stem
-    suffix = Path(safe_name).suffix
     counter = 2
     while True:
-        alt = dest_dir / f"{stem}_{counter}{suffix}"
+        alt = _safe_destination(dest_dir, filename, counter)
         if not alt.exists():
             return alt
         if incoming_bytes is not None and alt.is_file():
@@ -2150,14 +2178,14 @@ def _move_task_folder_to_category(
 
         if prefix_archived and status_use == "archived":
             if not folder_leaf.startswith("[已办]_"):
-                folder_leaf = "[已办]_" + folder_leaf
+                folder_leaf = _bounded_component("[已办]_" + folder_leaf)
 
         target_cat_dir = ensure_category_dir(ws_root, cat_use, scope="task")
-        new_abs = target_cat_dir / folder_leaf
+        new_abs = target_cat_dir / _bounded_component(folder_leaf, dest_dir=target_cat_dir)
         if old_abs.exists() and old_abs.resolve() != new_abs.resolve():
             counter = 2
             while new_abs.exists() and new_abs.resolve() != old_abs.resolve():
-                new_abs = target_cat_dir / f"{folder_leaf}_{counter}"
+                new_abs = target_cat_dir / _bounded_component(folder_leaf, counter=counter, dest_dir=target_cat_dir)
                 counter += 1
             shutil.move(str(old_abs), str(new_abs))
             new_rel_folder = str(new_abs.relative_to(ws_root)).replace("\\", "/")
@@ -2893,10 +2921,10 @@ def create_task_record(payload: Dict[str, Any]) -> Dict[str, Any]:
     with DB_LOCK:
         cat_dir = ensure_category_dir(ws_root, category, scope="task")
         folder_base_name = sanitize_filename(f"{date_prefix}_{title}")
-        task_folder = cat_dir / folder_base_name
+        task_folder = cat_dir / _bounded_component(folder_base_name, dest_dir=cat_dir)
         counter = 2
         while task_folder.exists():
-            task_folder = cat_dir / f"{folder_base_name}_{counter}"
+            task_folder = cat_dir / _bounded_component(folder_base_name, counter=counter, dest_dir=cat_dir)
             counter += 1
         task_folder.mkdir(parents=True, exist_ok=True)
         folder_rel_path = str(task_folder.relative_to(ws_root)).replace("\\", "/")
@@ -3089,10 +3117,10 @@ def create_archive_record(payload: Dict[str, Any]) -> Dict[str, Any]:
     with DB_LOCK:
         cat_dir = ensure_category_dir(ws_root, category, scope="archive")
         folder_base = sanitize_filename(f"{archive_date}_{title}" if not re.match(r"^\d{4}-\d{2}-\d{2}", title) else title)
-        bundle_dir = cat_dir / folder_base
+        bundle_dir = cat_dir / _bounded_component(folder_base, dest_dir=cat_dir)
         counter = 2
         while bundle_dir.exists():
-            bundle_dir = cat_dir / f"{folder_base}_{counter}"
+            bundle_dir = cat_dir / _bounded_component(folder_base, counter=counter, dest_dir=cat_dir)
             counter += 1
         bundle_dir.mkdir(parents=True, exist_ok=True)
         folder_rel_path = str(bundle_dir.relative_to(ws_root)).replace("\\", "/")
@@ -3304,11 +3332,11 @@ def upsert_important_record(payload: Dict[str, Any], record_id: Optional[int] = 
                 new_rel = old_rel
                 old_abs = ws_root / old_rel
                 target_cat_dir = ensure_category_dir(ws_root, new_cat, scope="record")
-                new_abs = target_cat_dir / new_title
+                new_abs = target_cat_dir / _bounded_component(new_title, dest_dir=target_cat_dir)
                 if old_abs.exists() and old_abs.resolve() != new_abs.resolve():
                     counter = 2
                     while new_abs.exists() and new_abs.resolve() != old_abs.resolve():
-                        new_abs = target_cat_dir / f"{new_title}_{counter}"
+                        new_abs = target_cat_dir / _bounded_component(new_title, counter=counter, dest_dir=target_cat_dir)
                         counter += 1
                     shutil.move(str(old_abs), str(new_abs))
                     new_rel = str(new_abs.relative_to(ws_root)).replace("\\", "/")
@@ -3343,10 +3371,10 @@ def upsert_important_record(payload: Dict[str, Any], record_id: Optional[int] = 
                 rec_category = new_cat
             else:
                 cat_dir = ensure_category_dir(ws_root, category, scope="record")
-                rec_folder = cat_dir / title
+                rec_folder = cat_dir / _bounded_component(title, dest_dir=cat_dir)
                 counter = 2
                 while rec_folder.exists():
-                    rec_folder = cat_dir / f"{title}_{counter}"
+                    rec_folder = cat_dir / _bounded_component(title, counter=counter, dest_dir=cat_dir)
                     counter += 1
                 rec_folder.mkdir(parents=True, exist_ok=True)
                 folder_rel_path = str(rec_folder.relative_to(ws_root)).replace("\\", "/")
@@ -7033,11 +7061,11 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                     old_abs = ws_root / old_rel
                     target_cat_dir = ensure_category_dir(ws_root, new_cat, scope="archive")
                     folder_leaf = sanitize_filename(f"{new_date}_{new_title}" if not re.match(r"^\d{4}-\d{2}-\d{2}", new_title) else new_title)
-                    new_abs = target_cat_dir / folder_leaf
+                    new_abs = target_cat_dir / _bounded_component(folder_leaf, dest_dir=target_cat_dir)
                     if old_abs.exists() and old_abs.resolve() != new_abs.resolve():
                         counter = 2
                         while new_abs.exists() and new_abs.resolve() != old_abs.resolve():
-                            new_abs = target_cat_dir / f"{folder_leaf}_{counter}"
+                            new_abs = target_cat_dir / _bounded_component(folder_leaf, counter=counter, dest_dir=target_cat_dir)
                             counter += 1
                         shutil.move(str(old_abs), str(new_abs))
                         new_rel = str(new_abs.relative_to(ws_root)).replace("\\", "/")

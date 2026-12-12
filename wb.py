@@ -37,6 +37,7 @@ from server import (
     _bytes_content_sig,
     _file_content_sig,
     _is_safe_subpath,
+    _safe_destination,
     _move_task_folder_to_category,
     _sync_fts_doc,
     append_files_to_archive,
@@ -239,8 +240,7 @@ def _resolve_unique_dest_path_stream(dest_dir: Path, filename: str, src_path: Pa
     """
     流式防同名覆盖：基于文件大小与分块 MD5 比对内容，绝不调用 src_path.read_bytes() 避免大文件 OOM。
     """
-    safe_name = sanitize_filename(filename)
-    candidate = dest_dir / safe_name
+    candidate = _safe_destination(dest_dir, filename)
     if not candidate.exists():
         return candidate
 
@@ -266,11 +266,9 @@ def _resolve_unique_dest_path_stream(dest_dir: Path, filename: str, src_path: Pa
     if _same_content(candidate):
         return candidate
 
-    stem = Path(safe_name).stem
-    suffix = Path(safe_name).suffix
     counter = 2
     while True:
-        alt = dest_dir / f"{stem}_{counter}{suffix}"
+        alt = _safe_destination(dest_dir, filename, counter)
         if not alt.exists():
             return alt
         if _same_content(alt):
