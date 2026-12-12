@@ -67,6 +67,33 @@ class BackupRestoreTests(unittest.TestCase):
             gw_backup.restore(backup, self.root / "restore")
         self.assertFalse((self.root / "restore").exists())
 
+    def test_restored_live_db_reconnects_with_the_same_workspace_identity(self):
+        import server
+        app = self.root / "living-app"
+        (app / "data").mkdir(parents=True)
+        ws = app / "workspace_files"
+        def scoped(app):
+            data=app / "data"
+            return patch.multiple(server, BASE_DIR=app, DATA_DIR=data, DB_PATH=data / "workbench.db",
+                                  CONFIG_PATH=data / "config.json", _CONFIG_CACHE=(0.0,None), _WORKSPACE_BINDING=None)
+        with scoped(app):
+            server.save_config({**server.DEFAULT_CONFIG,"workspace_root":"workspace_files",
+                                "ai_api_base":"","ai_api_key":""})
+            server.init_db()
+            binding=(ws / ".gw-workspace-id").read_text(encoding="utf-8")
+            record=server.create_task_record({"title":"合成备份任务","auto_ai":False})
+        backup=self.root / "snapshot"
+        restored=self.root / "restored-app"
+        gw_backup.create(app, backup)
+        gw_backup.restore(backup, restored)
+        with scoped(restored):
+            server.init_db()
+            self.assertEqual(server.get_workspace_root(),(restored / "workspace_files").resolve())
+            self.assertEqual((server.get_workspace_root() / ".gw-workspace-id").read_text(encoding="utf-8"), binding)
+            with server.db_conn() as conn:
+                self.assertEqual(conn.execute("SELECT title FROM tasks WHERE id=?", (record["id"],)).fetchone()[0],
+                                 "合成备份任务")
+
     def test_real_service_lock_blocks_backup_but_releases_on_stop(self):
         self.patcher.stop()
         from gw_runtime import InstanceBusy, instance_lock
