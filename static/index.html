@@ -7536,22 +7536,46 @@
       showToast(`⇄ 已切换为【${targetRole === 'incoming' ? '来文原件' : '我写的材料'}】，已锁定：以后改名/重扫都不会再变`);
     }
 
+    // 首包只刷新列表；已展开的结构化预览有独立快照，移除后也要同步。
+    // 按文档 ID 对齐：等待请求时用户可能已改看其他附件，或已进入正文编辑。
+    function forgetRemovedAttachments(ids) {
+      const removed = new Set(ids.map(Number));
+      const keep = file => !removed.has(file.id);
+      const r = STATE.activeRecordDetail;
+      if (r && r.id === STATE.activeRecordId && r.files?.some(f => !keep(f))) {
+        const selectedId = r.files[STATE.activeRecordAttIndex]?.id;
+        r.files = r.files.filter(keep);
+        STATE.activeRecordAttIndex = r.files.findIndex(f => f.id === selectedId);
+        if (!_recordEditor) renderActiveRecordCanvas();
+      }
+      if (!STATE.drawerIsArchive) return;
+      const a = STATE.archives.find(item => item.id === STATE.archDetailId);
+      if (!a?.files?.some(f => !keep(f))) return;
+      for (const key of ['files', 'images', 'audios', 'videos', 'other_docs']) {
+        a[key] = (a[key] || []).filter(keep);
+      }
+      renderArchiveDetailContent(a);
+    }
+
     async function deleteDocQuick(docId) {
       if (drawerEditor && drawerEditor.docId === docId && !canLeaveEditor()) return;
-      const d = (STATE.documents || []).find(x => x.id === docId);
+      const d = (STATE.documents || []).find(x => x.id === docId) ||
+        STATE.archives.find(a => a.id === STATE.archDetailId)?.files?.find(f => f.id === docId) ||
+        STATE.activeRecordDetail?.files?.find(f => f.id === docId);
       const name = d ? d.filename : `文件 #${docId}`;
       const dlg = await showCustomDialog({
-        title: '删除这份文件',
-        message: `确定删除《${name}》吗？`,
-        checkLabel: '同时删掉本机硬盘上这份副本（推荐；不勾选则文件仍留在原处）',
-        checkDefault: true,
+        title: '移除文件确认',
+        message: `从工作台移除《${name}》？默认保留本地原件。`,
+        checkLabel: '同时从本机硬盘永久删除原文件',
+        checkDefault: false,
         danger: true
       });
       if (!dlg || !dlg.confirmed) return;
       await apiFetch(`/api/docs/${docId}?delete_disk=${dlg.checked ? '1' : '0'}`, { method: 'DELETE' });
       if (STATE.drawerDoc && STATE.drawerDoc.id === docId && canLeaveEditor()) closePreviewDrawerForce();
+      forgetRemovedAttachments([docId]);
       await loadBootstrap();
-      showToast(dlg.checked ? '已删除，硬盘副本一并清理' : '已从工作台移除');
+      showToast(dlg.checked ? '已删除原文件和记录' : '已从工作台移除，保留本地原件');
     }
 
     function deleteCurrentDrawerDoc() {
@@ -8132,6 +8156,23 @@
       STATE.drawerDoc = null;
       STATE.drawerTaskId = null;
 
+      renderArchiveDetailContent(a);
+
+      // 详情抽屉里不显示文档专属的按钮
+      ['btnDrawerFormatGw', 'btnDrawerFormatRedhead', 'btnDrawerOpenWps', 'btnDrawerDelete', 'btnDrawerOpenDir', 'drawerTabEditBtn'].forEach(id => {
+        const el = document.getElementById(id); if (el) el.style.display = 'none';
+      });
+      const dl = document.getElementById('drawerDownloadLink');
+      if (dl) { dl.href = `/api/archives/${a.id}/zip`; dl.textContent = '打包下载'; dl.style.display = 'inline-flex'; }
+      toggleSplitDraftingStudio(false);
+      switchDrawerMode('read');
+      setDrawerMode('archive');
+      document.getElementById('drawerBackdrop').style.display = 'block';
+      document.getElementById('previewDrawer').style.display = 'flex';
+      renderArchives();
+    }
+
+    function renderArchiveDetailContent(a) {
       const imgs = a.images || [];
       const auds = a.audios || [];
       const vids = a.videos || [];
@@ -8142,7 +8183,7 @@
           <span style="font-size:12.5px;font-weight:600;color:var(--text-secondary);">${escapeHtml(aud.filename)}</span>
           <audio controls preload="metadata" src="${escapeHtml(aud.media_url)}"></audio>
           <a class="btn btn-xs" href="/api/docs/${aud.id}/download">⬇下载</a>
-          ${STATE.can_edit ? `<button class="btn btn-xs btn-danger-ghost" onclick="deleteDocQuick(${aud.id})">×</button>` : ''}
+          ${STATE.can_edit ? `<button class="btn btn-xs btn-danger-ghost" onclick="deleteDocQuick(${aud.id})" aria-label="移除录音 ${escapeHtml(aud.filename)}">×</button>` : ''}
         </div>
       `).join('');
 
@@ -8224,19 +8265,6 @@
       if (titleEl) titleEl.textContent = `${a.title}`;
       const subEl = document.getElementById('drawerSubMeta');
       if (subEl) subEl.textContent = `资料存档 · ${a.archive_date} · ${a.category} · ${(a.files || []).length} 份文件`;
-
-      // 详情抽屉里不显示文档专属的按钮
-      ['btnDrawerFormatGw', 'btnDrawerFormatRedhead', 'btnDrawerOpenWps', 'btnDrawerDelete', 'btnDrawerOpenDir', 'drawerTabEditBtn'].forEach(id => {
-        const el = document.getElementById(id); if (el) el.style.display = 'none';
-      });
-      const dl = document.getElementById('drawerDownloadLink');
-      if (dl) { dl.href = `/api/archives/${a.id}/zip`; dl.textContent = '打包下载'; dl.style.display = 'inline-flex'; }
-      toggleSplitDraftingStudio(false);
-      switchDrawerMode('read');
-      setDrawerMode('archive');
-      document.getElementById('drawerBackdrop').style.display = 'block';
-      document.getElementById('previewDrawer').style.display = 'flex';
-      renderArchives();
     }
 
     async function uploadAppendArchiveFiles(archiveId, fileList) {
@@ -9333,6 +9361,7 @@
         body: JSON.stringify({ doc_ids: ids, action: 'delete', delete_disk: dlg.checked })
       });
       clearLibSelection();
+      forgetRemovedAttachments(ids);
       await loadBootstrap();
       showToast(dlg.checked ? '已移除所选记录及原文件' : '已从工作台移除，保留本地原件');
     }
@@ -9462,6 +9491,7 @@
       await apiFetch(`/api/docs/${docId}?delete_disk=${dlg.checked ? '1' : '0'}`, { method: 'DELETE' });
       document.getElementById('docEditModalBackdrop').style.display = 'none';
       STATE.libSelectedIds.delete(Number(docId));
+      forgetRemovedAttachments([docId]);
       await loadBootstrap();
       showToast(dlg.checked ? '已删除原文件和记录' : '已从工作台移除，保留本地原件');
     }

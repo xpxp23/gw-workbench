@@ -4,11 +4,13 @@ Run: python tests/ux_browser_smoke.py
 Set GW_TEST_CHROMIUM to a local browser executable if not using Playwright's
 installed Chromium. Never initialize the project's actual database or workspace.
 """
+import io
 import os
 import shutil
 import sys
 import tempfile
 import threading
+import wave
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -286,6 +288,69 @@ def search_and_keyboard(page):
     print("PASS: search cancellation, Enter, IME, failure/retry, keyboard focus and filename save")
 
 
+def remove_attachment_flows(page, workspace):
+    drawer = page.locator("#previewDrawer")
+    canvas = page.locator("#recordReaderCanvas")
+    tree = page.locator(".record-tree-item")
+    confirm = page.locator("#customDialogConfirmBtn")
+    page.locator("#tabBtnRecords").click()
+    tree.filter(has_text="记录甲").click()
+    expect(canvas.locator("h2")).to_have_text("记录甲")
+    canvas.locator(".record-att-tab").last.click()
+    canvas.locator(".record-reader-body .btn-danger-ghost").click()
+    expect(page.locator("#customDialogCheckbox")).not_to_be_checked()
+    confirm.click()
+    expect(tree.filter(has_text="记录甲")).to_contain_text("0附件")
+    expect(canvas.locator(".record-att-tab")).to_have_count(0)
+    expect(canvas.locator(".record-reader-body a")).to_have_count(0)
+    expect(canvas).to_contain_text("其他窗口的新版本")
+
+    # A delayed removal must not switch back to the old owner or destroy a draft.
+    tree.filter(has_text="记录乙").click()
+    expect(canvas.locator("h2")).to_have_text("记录乙")
+    canvas.locator(".record-att-tab").last.click()
+    canvas.locator(".record-reader-body .btn-danger-ghost").click()
+    pattern = "**/api/docs/*?delete_disk=0"
+    release = hold_first(page, pattern, "DELETE")
+    with page.expect_request(pattern):
+        confirm.click()
+    tree.filter(has_text="记录甲").click()
+    expect(canvas.locator("h2")).to_have_text("记录甲")
+    canvas.get_by_role("button", name="就地双栏编辑").click()
+    editor = page.locator("#recInlineMdTextarea")
+    editor.fill("切换后新写的草稿")
+    release()
+    expect(tree.filter(has_text="记录乙")).to_contain_text("0附件")
+    expect(editor).to_have_value("切换后新写的草稿")
+    canvas.get_by_role("button", name="退出编辑").click()
+    page.get_by_role("button", name="放弃修改").click()
+
+    page.locator("#tabBtnArchives").click()
+    page.locator(".arch-tile").click()
+    detail = page.locator("#archDetailBody")
+    audio = io.BytesIO()
+    with wave.open(audio, "wb") as wav:
+        wav.setparams((1, 2, 8000, 0, "NONE", ""))
+        wav.writeframes(bytes(1600))
+    detail.locator('input[type="file"]').set_input_files({
+        "name": "追加的录音.wav", "mimeType": "audio/wav", "buffer": audio.getvalue(),
+    })
+    expect(page.locator("#drawerSubMeta")).to_contain_text("10 份文件")
+    detail.locator(".archive-audio-row button").click()
+    expect(page.locator("#customDialogMessage")).to_contain_text("追加的录音.wav")
+    expect(page.locator("#customDialogCheckbox")).not_to_be_checked()
+    confirm.click()
+    expect(detail.locator(".archive-audio-row")).to_have_count(0)
+    expect(page.locator("#drawerSubMeta")).to_contain_text("9 份文件")
+    expect(page.locator(".arch-tile")).to_contain_text("共 9 份")
+    expect(detail.locator(".arch-doc-row")).to_have_count(9)
+    assert len(list(workspace.rglob("附件.txt"))) == 2
+    assert next(workspace.rglob("追加的录音.wav")).read_bytes() == audio.getvalue()
+    page.keyboard.press("Escape")
+    expect(drawer).not_to_be_visible()
+    print("PASS: record/recording removal, fresh counts, preserved drafts and local originals")
+
+
 def layout_flows(page):
     for width, height in [(1920, 1080), (1366, 768), (1024, 768), (1093, 614), (390, 844)]:
         page.set_viewport_size({"width": width, "height": height})
@@ -345,6 +410,7 @@ def main():
         record_flows(page, base)
         library_flows(page)
         search_and_keyboard(page)
+        remove_attachment_flows(page, server.get_workspace_root())
         layout_flows(page)
         assert not errors, errors
         browser.close()
