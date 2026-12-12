@@ -4322,16 +4322,129 @@ def _reselect_record_primary_doc(conn: sqlite3.Connection, record_id: int, delet
         )
 
 
-def _remap_rel_path(old_path: str, moved_mappings: List[Tuple[str, str]]) -> str:
-    """根据精确移动映射表 (old_rel, actual_new_rel) 重映射相对路径，解决合并冲突 _2 后缀失配问题"""
-    if not old_path:
-        return old_path
-    for old_p, new_p in moved_mappings:
-        if old_path == old_p:
-            return new_p
-        if old_path.startswith(old_p + "/"):
-            return new_p + old_path[len(old_p):]
+def _remap_rel_path(old_path: str, mappings: Dict[str, str]) -> str:
+    """按最长目录前缀查找；大分类合并避免为每条记录遍历所有文件。"""
+    prefix = old_path
+    while prefix:
+        if prefix in mappings:
+            return mappings[prefix] + old_path[len(prefix):]
+        prefix = prefix.rpartition("/")[0]
     return old_path
+
+
+def _checked_category_path(root, old_path, mappings):
+    result = _remap_rel_path(old_path, mappings)
+    if not old_path or old_path == result or not (root / old_path).exists():
+        raise ValueError("source changed before move")
+    return result
+
+
+class CategoryMoveError(RuntimeError):
+    pass
+
+
+def _plan_category_move(source: Path, target: Path) -> List[Tuple[Path, Path]]:
+    """即便文件名和字节相同，也必须为每条记录保留独立路径及 ID。"""
+    if source.is_symlink() or target.is_symlink() or not source.is_dir():
+        raise ValueError("invalid category")
+    if not target.exists():
+        return [(source, target)]
+    if not target.is_dir() or source.samefile(target):
+        raise ValueError("invalid category target")
+    occupied = {os.path.normcase(entry.name) for entry in target.iterdir()}
+    pairs = []
+    for item in sorted(source.iterdir()):
+        if item.is_symlink():
+            raise ValueError("linked entry")
+        if item.name == ".gitkeep":
+            if not item.is_file() or item.stat().st_size:
+                raise ValueError("nonempty placeholder")
+            continue
+        stem, suffix = (item.stem, item.suffix) if item.is_file() else (item.name, "")
+        name, n = item.name, 2
+        while os.path.normcase(name) in occupied:
+            name = f"{stem}_{n}{suffix}"
+            n += 1
+        occupied.add(os.path.normcase(name))
+        pairs.append((item, target / name))
+    return pairs
+
+
+def _move_category_entry(src: Path, dst: Path) -> None:
+    if dst.exists() or dst.is_symlink():
+        raise FileExistsError(dst)
+    if src.is_file() and os.name != "nt":
+        # 不使用会静默替换并发写入文件的 POSIX rename。
+        os.link(str(src), str(dst))
+        try:
+            src.unlink()
+        except OSError:
+            dst.unlink()
+            raise
+    else:
+        src.rename(dst)
+
+
+def _move_detachments(conn, mappings, new_category):
+    for row in conn.execute("SELECT * FROM workspace_detached").fetchall():
+        rel = _remap_rel_path(row["rel_path"], mappings)
+        if rel == row["rel_path"]:
+            continue
+        snapshot = row["snapshot"]
+        if snapshot:
+            item, docs = json.loads(snapshot)
+            item.update(folder_rel_path=rel, category=new_category)
+            for doc in docs:
+                doc.update(rel_path=_remap_rel_path(doc["rel_path"], mappings), category=new_category)
+            snapshot = json.dumps([item, docs], ensure_ascii=False)
+        conn.execute("UPDATE workspace_detached SET rel_path=?,snapshot=? WHERE kind=? AND owner_id=?",
+                     (rel, snapshot, row["kind"], row["owner_id"]))
+
+
+@contextlib.contextmanager
+def _category_move_transaction(ws_root, source, target):
+    """先规划、在未提交事务内验证所有唯一约束，再移动；失败按逆序回退。"""
+    with _SYNC_RUNNING_LOCK, DB_LOCK, db_conn() as conn:
+        moved = []
+        removed_keep = False
+        try:
+            if get_workspace_root() != ws_root:
+                raise WorkspaceUnavailable("资料库已变更，请刷新后重试。")
+            merge = target.exists()
+            pairs = _plan_category_move(source, target)
+            mappings = {a.relative_to(ws_root).as_posix(): b.relative_to(ws_root).as_posix() for a, b in pairs}
+            conn.execute("BEGIN IMMEDIATE")
+            yield conn, mappings
+            _move_detachments(conn, mappings, target.name)
+            for src, dst in pairs:
+                _move_category_entry(src, dst)
+                moved.append((src, dst))
+            if merge:
+                keep = source / ".gitkeep"
+                if keep.is_file() and not keep.is_symlink() and not keep.stat().st_size:
+                    keep.unlink()
+                    removed_keep = True
+                source.rmdir()
+            conn.commit()
+        except (OSError, sqlite3.Error, ValueError) as exc:
+            conn.rollback()
+            failed = False
+            for src, dst in reversed(moved):
+                try:
+                    src.parent.mkdir(exist_ok=True)
+                    _move_category_entry(dst, src)
+                except OSError:
+                    failed = True
+                    logger.exception("分类移动回退失败：%s -> %s", dst, src)
+            if removed_keep:
+                try:
+                    source.mkdir(exist_ok=True)
+                    (source / ".gitkeep").touch(exist_ok=False)
+                except OSError:
+                    failed = True
+            if failed:
+                raise CategoryMoveError("部分文件未能回退，请先核对原目录与目标目录，不要重复操作。") from exc
+            raise CategoryMoveError("分类未合并。请检查同名记录、文件占用和目录权限，原件已保留。") from exc
 
 
 class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
@@ -4657,6 +4770,8 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
             self._send_json({"error": str(e), "code": "workspace_offline"}, status=409)
         except ReadmeConflict as e:
             self._send_json({"error": str(e), "code": "readme_conflict"}, status=409)
+        except CategoryMoveError as e:
+            self._send_json({"error": str(e), "code": "category_move_conflict"}, status=409)
 
     def do_GET(self) -> None:
         if not self._guard_ip():
@@ -7452,7 +7567,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
             else:
                 base_dir = ws_root
 
-            if scope == "task" and (old_name in RESERVED_TOP_DIRS or new_name in RESERVED_TOP_DIRS):
+            if scope not in ("task", "archive", "record") or (scope == "task" and (old_name in RESERVED_TOP_DIRS or new_name in RESERVED_TOP_DIRS)):
                 self._send_json({"error": "系统保留目录不可重命名或覆盖"}, status=400)
                 return
             old_dir = base_dir / old_name
@@ -7461,66 +7576,35 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": "原分类目录不存在"}, status=404)
                 return
 
-            with DB_LOCK:
-                with db_conn() as conn:
-                    # 精确记录每个被移动项的 (old_rel, actual_new_rel)，彻底修复合并冲突追加 _2 后缀导致 SQL 前缀失配的 Bug
-                    moved_mappings: List[Tuple[str, str]] = []
-                    if not new_dir.exists():
-                        old_cat_rel = str(old_dir.relative_to(ws_root)).replace("\\", "/")
-                        shutil.move(str(old_dir), str(new_dir))
-                        new_cat_rel = str(new_dir.relative_to(ws_root)).replace("\\", "/")
-                        moved_mappings.append((old_cat_rel, new_cat_rel))
-                    else:
-                        for item in list(old_dir.iterdir()):
-                            if item.name == ".gitkeep":
-                                continue
-                            old_item_rel = str(item.relative_to(ws_root)).replace("\\", "/")
-                            if item.is_file():
-                                dest_item = resolve_unique_dest_path(new_dir, item.name, item.read_bytes())
-                            else:
-                                dest_item = new_dir / item.name
-                                c_idx = 2
-                                while dest_item.exists():
-                                    dest_item = new_dir / f"{item.name}_{c_idx}"
-                                    c_idx += 1
-                            shutil.move(str(item), str(dest_item))
-                            actual_new_rel = str(dest_item.relative_to(ws_root)).replace("\\", "/")
-                            moved_mappings.append((old_item_rel, actual_new_rel))
-                        remaining = [x for x in old_dir.iterdir() if x.name != ".gitkeep"]
-                        if not remaining:
-                            shutil.rmtree(old_dir, ignore_errors=True)
-                    ensure_category_dir(ws_root, new_name, scope=scope)
-                    moved_mappings.sort(key=lambda pair: -len(pair[0]))
-
-                    if scope == "archive":
-                        for ar in conn.execute("SELECT id, folder_rel_path FROM archives WHERE category = ?", (old_name,)).fetchall():
-                            nrel = _remap_rel_path(ar["folder_rel_path"] or "", moved_mappings)
-                            conn.execute("UPDATE archives SET category = ?, folder_rel_path = ?, updated_at = ? WHERE id = ?", (new_name, nrel, now_str, ar["id"]))
-                        for dr in conn.execute("SELECT id, filename, rel_path FROM documents WHERE archive_id IS NOT NULL AND category = ?", (old_name,)).fetchall():
-                            nrel = _remap_rel_path(dr["rel_path"] or "", moved_mappings)
-                            nfname = Path(nrel).name if nrel else dr["filename"]
-                            conn.execute("UPDATE documents SET category = ?, rel_path = ?, filename = ?, updated_at = ? WHERE id = ?", (new_name, nrel, nfname, now_str, dr["id"]))
-                            _sync_fts_doc(conn, dr["id"])
-                    elif scope == "record":
-                        for rr in conn.execute("SELECT id, folder_rel_path FROM important_records WHERE category = ?", (old_name,)).fetchall():
-                            nrel = _remap_rel_path(rr["folder_rel_path"] or "", moved_mappings)
-                            conn.execute("UPDATE important_records SET category = ?, folder_rel_path = ?, updated_at = ? WHERE id = ?", (new_name, nrel, now_str, rr["id"]))
-                        for dr in conn.execute("SELECT id, filename, rel_path FROM documents WHERE record_id IS NOT NULL AND category = ?", (old_name,)).fetchall():
-                            nrel = _remap_rel_path(dr["rel_path"] or "", moved_mappings)
-                            nfname = Path(nrel).name if nrel else dr["filename"]
-                            conn.execute("UPDATE documents SET category = ?, rel_path = ?, filename = ?, updated_at = ? WHERE id = ?", (new_name, nrel, nfname, now_str, dr["id"]))
-                            _sync_fts_doc(conn, dr["id"])
-                    else:
-                        for tr in conn.execute("SELECT id, folder_rel_path FROM tasks WHERE category = ?", (old_name,)).fetchall():
-                            nrel = _remap_rel_path(tr["folder_rel_path"] or "", moved_mappings)
-                            conn.execute("UPDATE tasks SET category = ?, folder_rel_path = ?, updated_at = ? WHERE id = ?", (new_name, nrel, now_str, tr["id"]))
-                        for dr in conn.execute("SELECT id, filename, rel_path FROM documents WHERE archive_id IS NULL AND record_id IS NULL AND category = ?", (old_name,)).fetchall():
-                            nrel = _remap_rel_path(dr["rel_path"] or "", moved_mappings)
-                            nfname = Path(nrel).name if nrel else dr["filename"]
-                            conn.execute("UPDATE documents SET category = ?, rel_path = ?, filename = ?, updated_at = ? WHERE id = ?", (new_name, nrel, nfname, now_str, dr["id"]))
-                            _sync_fts_doc(conn, dr["id"])
-                        conn.execute("UPDATE recurring_rules SET category = ? WHERE category = ?", (new_name, old_name))
-                    conn.commit()
+            with _category_move_transaction(ws_root, old_dir, new_dir) as (conn, moved_mappings):
+                if scope == "archive":
+                    for ar in conn.execute("SELECT id, folder_rel_path FROM archives WHERE category = ?", (old_name,)).fetchall():
+                        nrel = _checked_category_path(ws_root, ar["folder_rel_path"] or "", moved_mappings)
+                        conn.execute("UPDATE archives SET category = ?, folder_rel_path = ?, updated_at = ? WHERE id = ?", (new_name, nrel, now_str, ar["id"]))
+                    for dr in conn.execute("SELECT id, filename, rel_path FROM documents WHERE archive_id IS NOT NULL AND category = ?", (old_name,)).fetchall():
+                        nrel = _checked_category_path(ws_root, dr["rel_path"] or "", moved_mappings)
+                        nfname = Path(nrel).name if nrel else dr["filename"]
+                        conn.execute("UPDATE documents SET category = ?, rel_path = ?, filename = ?, updated_at = ? WHERE id = ?", (new_name, nrel, nfname, now_str, dr["id"]))
+                        _sync_fts_doc(conn, dr["id"])
+                elif scope == "record":
+                    for rr in conn.execute("SELECT id, folder_rel_path FROM important_records WHERE category = ?", (old_name,)).fetchall():
+                        nrel = _checked_category_path(ws_root, rr["folder_rel_path"] or "", moved_mappings)
+                        conn.execute("UPDATE important_records SET category = ?, folder_rel_path = ?, updated_at = ? WHERE id = ?", (new_name, nrel, now_str, rr["id"]))
+                    for dr in conn.execute("SELECT id, filename, rel_path FROM documents WHERE record_id IS NOT NULL AND category = ?", (old_name,)).fetchall():
+                        nrel = _checked_category_path(ws_root, dr["rel_path"] or "", moved_mappings)
+                        nfname = Path(nrel).name if nrel else dr["filename"]
+                        conn.execute("UPDATE documents SET category = ?, rel_path = ?, filename = ?, updated_at = ? WHERE id = ?", (new_name, nrel, nfname, now_str, dr["id"]))
+                        _sync_fts_doc(conn, dr["id"])
+                else:
+                    for tr in conn.execute("SELECT id, folder_rel_path FROM tasks WHERE category = ?", (old_name,)).fetchall():
+                        nrel = _checked_category_path(ws_root, tr["folder_rel_path"] or "", moved_mappings)
+                        conn.execute("UPDATE tasks SET category = ?, folder_rel_path = ?, updated_at = ? WHERE id = ?", (new_name, nrel, now_str, tr["id"]))
+                    for dr in conn.execute("SELECT id, filename, rel_path FROM documents WHERE archive_id IS NULL AND record_id IS NULL AND category = ?", (old_name,)).fetchall():
+                        nrel = _checked_category_path(ws_root, dr["rel_path"] or "", moved_mappings)
+                        nfname = Path(nrel).name if nrel else dr["filename"]
+                        conn.execute("UPDATE documents SET category = ?, rel_path = ?, filename = ?, updated_at = ? WHERE id = ?", (new_name, nrel, nfname, now_str, dr["id"]))
+                        _sync_fts_doc(conn, dr["id"])
+                    conn.execute("UPDATE recurring_rules SET category = ? WHERE category = ?", (new_name, old_name))
             self._send_json({"ok": True, "scope": scope, "categories": list_physical_categories(scope=scope)})
             return
 

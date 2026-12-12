@@ -469,3 +469,54 @@ class WorkspaceTest(unittest.TestCase):
         paths[0].write_bytes(b"new content")
         self.sync()
         self.assertEqual(self.query("SELECT extracted_text FROM documents"), [{"extracted_text": "new content"}])
+
+    def test_category_merge_keeps_identical_files_and_ids_distinct(self):
+        a = app.ensure_category_dir(self.ws, "甲分类")
+        b = app.ensure_category_dir(self.ws, "乙分类")
+        for root in (a, b):
+            (root / "同名.txt").write_bytes(b"identical")
+            (root / "同名_2.txt").write_text(root.name, encoding="utf8")
+        self.sync()
+        old = {d["id"]: d["extracted_text"] for d in self.query("SELECT id,extracted_text FROM documents")}
+        self.request("PUT", "/api/categories", {"scope": "task", "old_name": a.name, "new_name": b.name})
+        self.assertFalse(a.exists())
+        for _ in range(2):
+            self.sync()
+        after = self.query("SELECT id,rel_path,category,extracted_text FROM documents")
+        self.assertEqual({d["id"]: d["extracted_text"] for d in after}, old)
+        self.assertEqual(len(set(d["rel_path"] for d in after)), 4)
+        for d in after:
+            self.assertEqual(d["category"], b.name)
+            self.assertEqual((self.ws / d["rel_path"]).read_text(encoding="utf8"), old[d["id"]])
+
+    def test_category_failure_rolls_back_every_moved_entry(self):
+        a = app.ensure_category_dir(self.ws, "甲分类")
+        b = app.ensure_category_dir(self.ws, "乙分类")
+        for n in ("a.txt", "b.txt"):
+            (a / n).write_bytes(n.encode())
+        self.sync()
+        before = self.query("SELECT id,rel_path FROM documents ORDER BY id")
+        move = app._move_category_entry
+        def fail_second(src, dst):
+            if src.name == "b.txt" and src.parent == a:
+                raise OSError("transaction fixture")
+            move(src, dst)
+        with mock.patch.object(app, "_move_category_entry", fail_second):
+            err = self.request("PUT", "/api/categories", {"scope": "task", "old_name": a.name, "new_name": b.name}, status=409)
+            self.assertEqual(err["code"], "category_move_conflict")
+        self.assertEqual(self.query("SELECT id,rel_path FROM documents ORDER BY id"), before)
+        self.assertFalse(list(b.glob("*.txt")))
+        for n in ("a.txt", "b.txt"):
+            self.assertEqual((a / n).read_bytes(), n.encode())
+
+    def test_stale_target_index_rejects_merge_before_moving_files(self):
+        a = app.ensure_category_dir(self.ws, "甲分类")
+        b = app.ensure_category_dir(self.ws, "乙分类")
+        for p in (a, b):
+            (p / "材料.txt").write_text(p.name, encoding="utf8")
+        self.sync()
+        (b / "材料.txt").rename(self.base / "已挪走.txt")
+        with mock.patch.object(app, "_move_category_entry") as move:
+            self.request("PUT", "/api/categories", {"scope": "task", "old_name": a.name, "new_name": b.name}, status=409)
+            move.assert_not_called()
+        self.assertEqual((a / "材料.txt").read_text(encoding="utf8"), a.name)
