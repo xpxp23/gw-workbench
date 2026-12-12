@@ -471,6 +471,9 @@ def _check_workspace_contents(conn: sqlite3.Connection, root: Path) -> None:
 
 def _bind_workspace(conn: sqlite3.Connection, cfg: Dict[str, Any]) -> Tuple[Path, Path, str]:
     root = _workspace_path(cfg)
+    conn.execute("CREATE TABLE IF NOT EXISTS workspace_detached ("
+                 "kind TEXT NOT NULL, owner_id INTEGER NOT NULL, rel_path TEXT NOT NULL, digest TEXT NOT NULL, "
+                 "snapshot TEXT NOT NULL, PRIMARY KEY(kind,owner_id), UNIQUE(kind,rel_path))")
     conn.execute("CREATE TABLE IF NOT EXISTS workspace_readme_versions ("
                  "kind TEXT NOT NULL, owner_id INTEGER NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(kind,owner_id))")
     conn.execute("CREATE TABLE IF NOT EXISTS workspace_identity ("
@@ -1694,6 +1697,57 @@ def _resolve_subfolder_doc_role(
     return infer_doc_role(fname, extracted_preview, in_task_folder=bool(task_id), cat_name=cat_name)
 
 
+def _detach_from_sync(conn, kind, row):
+    """仅移除工作台记录，不动说明和原件。单文件按原路径和内容排除，目录兼顾锚点。"""
+    item = dict(row)
+    documents = []
+    if kind == "documents":
+        rel = item["rel_path"]
+        digest = item.get("content_hash") or ""
+        if not digest.startswith("sha256:"):
+            digest = _file_content_sig(get_workspace_root() / rel)
+        snapshot = ""
+    else:
+        rel = item["folder_rel_path"]
+        digest = ""
+        fk = "archive_id" if kind == "archives" else "record_id"
+        for doc in conn.execute(f"SELECT * FROM documents WHERE {fk}=?", (item["id"],)):
+            saved = dict(doc)
+            # 保留标签、星标及关联，不在移除记录中重复存放全文；撤销时再从原件索引。
+            saved.update(extracted_text="", mtime=0, content_hash="")
+            documents.append(saved)
+        snapshot = json.dumps([item, documents], ensure_ascii=False)
+    conn.execute("INSERT OR REPLACE INTO workspace_detached(kind, owner_id, rel_path, digest, snapshot) "
+                 "VALUES (?,?,?,?,?)", (kind, item["id"], rel, digest, snapshot))
+
+
+def _restore_kept_bundle(conn, kind, item_id):
+    """只有原目录仍然存在且没有被其他记录占用时才允许撤销。"""
+    saved = conn.execute("SELECT snapshot FROM workspace_detached WHERE kind=? AND owner_id=?",
+                         (kind, item_id)).fetchone()
+    if not saved or kind not in ("archives", "important_records"):
+        raise ValueError("该项目已恢复或没有可撤销的移除操作。")
+    item, docs = json.loads(saved[0])
+    root = get_workspace_root()
+    folder = root / item["folder_rel_path"]
+    if not folder.is_dir() or not _is_safe_subpath(folder, root):
+        raise ValueError("原目录已移动，请将其放回原位后再恢复。")
+    filename, tag = _README_SPECS[kind]
+    if (folder / filename).is_file() and _extract_anchor_id(folder / filename, tag) != item_id:
+        raise ValueError("原目录已被其他记录占用，未恢复。")
+
+    def restore_row(table, record):
+        columns = [r["name"] for r in conn.execute(f"PRAGMA table_info({table})") if r["name"] in record]
+        marks = ",".join("?" for _ in columns)
+        conn.execute(f"INSERT INTO {table} ({','.join(columns)}) VALUES ({marks})", [record[k] for k in columns])
+
+    restore_row(kind, item)
+    for doc in docs:
+        if (root / doc["rel_path"]).is_file():
+            restore_row("documents", doc)
+    conn.execute("DELETE FROM workspace_detached WHERE kind=? AND owner_id=?", (kind, item_id))
+
+
 def _upsert_synced_doc(
     conn: sqlite3.Connection,
     sub_file: Path,
@@ -1711,6 +1765,7 @@ def _upsert_synced_doc(
     sub_folder: str = "",
     pre_parsed: Optional[Dict[str, _PreparedDoc]] = None,
     move_sources: Optional[Dict[str, str]] = None,
+    detached_docs: Optional[Dict[str, str]] = None,
 ) -> Optional[int]:
     rel_file = sub_file.relative_to(ws_root).as_posix()
     seen_rel_paths.add(rel_file)
@@ -1728,6 +1783,11 @@ def _upsert_synced_doc(
     sub_folder = (sub_folder or "").strip()
     content_sig = cached.signature
     doc = existing_docs.get(rel_file)
+    if detached_docs and rel_file in detached_docs:
+        if doc is None and detached_docs[rel_file] == content_sig:
+            return None
+        # 同一路径放入了新文件，或用户明确重新上传，恢复正常管理。
+        conn.execute("DELETE FROM workspace_detached WHERE kind='documents' AND rel_path=?", (rel_file,))
     if doc is None and move_sources:
         old_rel = move_sources.get(content_sig)
         if old_rel and not (ws_root / old_rel).exists():
@@ -1910,6 +1970,11 @@ def sync_filesystem(force: bool = False) -> Dict[str, int]:
                     for r in conn.execute("SELECT rel_path, mtime, file_size, content_hash FROM documents")
                 }
 
+                excluded = conn.execute("SELECT kind, rel_path, digest FROM workspace_detached").fetchall()
+                detached_paths = {r["rel_path"] for r in excluded if r["kind"] != "documents"}
+                for r in excluded:
+                    if r["kind"] == "documents":
+                        snap_docs.setdefault(r["rel_path"], (0, -1, r["digest"]))
         pre_parsed: Dict[str, _PreparedDoc] = {}
         try:
             for top_dir in sorted(ws_root.iterdir()):
@@ -1918,6 +1983,10 @@ def sync_filesystem(force: bool = False) -> Dict[str, int]:
                 for f in top_dir.rglob("*"):
                     if f.is_symlink() or not f.is_file():
                         continue
+                    if detached_paths and top_dir.name in RESERVED_TOP_DIRS:
+                        parts = f.relative_to(ws_root).parts
+                        if len(parts) >= 4 and "/".join(parts[:3]) in detached_paths:
+                            continue
                     if f.name in anchors:
                         tag = anchors[f.name]
                         anchor_id = _extract_anchor_id(f, tag)
@@ -1967,6 +2036,14 @@ def sync_filesystem(force: bool = False) -> Dict[str, int]:
                     ).fetchall()
                 }
                 seen_rel_paths = set()
+                # 预解析和落库之间用户也可能执行“仅移除”。
+                detached_docs, detached_folders, detached_ids = {}, set(), set()
+                for r in conn.execute("SELECT kind, owner_id, rel_path, digest FROM workspace_detached"):
+                    if r["kind"] == "documents":
+                        detached_docs[r["rel_path"]] = r["digest"]
+                    else:
+                        detached_folders.add(r["rel_path"])
+                        detached_ids.add((r["kind"], r["owner_id"]))
 
                 previous_tasks = {d["id"]: d["task_id"] for d in existing_docs.values() if d["task_id"]}
 
@@ -2068,7 +2145,7 @@ def sync_filesystem(force: bool = False) -> Dict[str, int]:
                                     task_id=task_obj["id"] if task_obj else None,
                                     auto_tags=auto_tags,
                                     sub_folder=sf_name,
-                                    pre_parsed=pre_parsed, move_sources=move_sources,
+                                    pre_parsed=pre_parsed, move_sources=move_sources, detached_docs=detached_docs,
                                 )
                                 if task_obj and (stats["added"] + stats["updated"] + stats["renamed"]) > prev_changes:
                                     dirty_task_readme_ids.add(int(task_obj["id"]))
@@ -2078,7 +2155,7 @@ def sync_filesystem(force: bool = False) -> Dict[str, int]:
                             _upsert_synced_doc(
                                 conn, entry, ws_root, existing_docs, seen_rel_paths,
                                 cat_name=cat_name, now_str=now_str, stats=stats,
-                                pre_parsed=pre_parsed, move_sources=move_sources,
+                                pre_parsed=pre_parsed, move_sources=move_sources, detached_docs=detached_docs,
                             )
 
                 # ---------- B. 同步【📦 资料存档 (archives)】目录 ----------
@@ -2097,6 +2174,8 @@ def sync_filesystem(force: bool = False) -> Dict[str, int]:
                                 rel_bundle = str(bundle_dir.relative_to(ws_root)).replace("\\", "/")
                                 rm_path = bundle_dir / "00_存档说明与纪要.md"
                                 aid = _extract_anchor_id(rm_path, "gw_archive_id")
+                                if ("archives", aid) in detached_ids or (not aid and rel_bundle in detached_folders):
+                                    continue
                                 arch_obj = archives_by_id.get(aid) or archives_by_rel.get(rel_bundle)
                                 if arch_obj and is_duplicate("gw_archive_id", arch_obj, rel_bundle):
                                     continue
@@ -2159,7 +2238,7 @@ def sync_filesystem(force: bool = False) -> Dict[str, int]:
                                         conn, sub_f, ws_root, existing_docs, seen_rel_paths,
                                         cat_name=acat_name, now_str=now_str, stats=stats,
                                         archive_id=aid, forced_role="archive",
-                                        pre_parsed=pre_parsed, move_sources=move_sources,
+                                        pre_parsed=pre_parsed, move_sources=move_sources, detached_docs=detached_docs,
                                     )
                                 if not rm_path.exists():
                                     write_archive_readme_file(conn, aid)
@@ -2180,6 +2259,8 @@ def sync_filesystem(force: bool = False) -> Dict[str, int]:
                                 rel_rec = str(item_entry.relative_to(ws_root)).replace("\\", "/")
                                 rm_path = item_entry / "00_重要事项内容.md"
                                 rid = _extract_anchor_id(rm_path, "gw_record_id")
+                                if ("important_records", rid) in detached_ids or (not rid and rel_rec in detached_folders):
+                                    continue
                                 rec_obj = records_by_id.get(rid) or records_by_rel.get(rel_rec)
                                 if rec_obj and is_duplicate("gw_record_id", rec_obj, rel_rec):
                                     continue
@@ -2230,7 +2311,7 @@ def sync_filesystem(force: bool = False) -> Dict[str, int]:
                                         conn, sub_f, ws_root, existing_docs, seen_rel_paths,
                                         cat_name=rcat_name, now_str=now_str, stats=stats,
                                         record_id=rid, forced_role="record",
-                                        pre_parsed=pre_parsed, move_sources=move_sources,
+                                        pre_parsed=pre_parsed, move_sources=move_sources, detached_docs=detached_docs,
                                     )
                                     if first_doc_id is None:
                                         first_doc_id = did
@@ -5902,6 +5983,21 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
             self._send_json({"error": "当前为【浏览与下载模式】，请点击右上角开启【主理人编辑模式】后再修改"}, status=403)
             return
 
+        restore_kept = re.match(r"^/api/(archives|records)/(\d+)/restore-kept$", path)
+        if restore_kept:
+            kind = "archives" if restore_kept.group(1) == "archives" else "important_records"
+            try:
+                with DB_LOCK, db_conn() as conn:
+                    _restore_kept_bundle(conn, kind, int(restore_kept.group(2)))
+                    conn.commit()
+            except (ValueError, sqlite3.IntegrityError) as e:
+                message = str(e) if isinstance(e, ValueError) else "原编号或目录已被占用，未替换任何记录。"
+                self._send_json({"error": message}, status=409)
+                return
+            sync_filesystem(force=True)
+            self._send_json({"ok": True})
+            return
+
         if path == "/api/sync":
             stats = sync_filesystem(force=True)
             if stats.get("workspace_offline"):
@@ -6706,10 +6802,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                                     _delete_fts_doc(conn, d_r["id"])
                                 conn.execute("DELETE FROM documents WHERE task_id = ?", (tid,))
                             else:
-                                if folder_abs and folder_abs.is_dir():
-                                    rm_f = folder_abs / "00_事项要求与进展.md"
-                                    if rm_f.is_file():
-                                        rm_f.unlink(missing_ok=True)
+                                # 仅移除事项时，保留本地说明及所有原件。
                                 conn.execute("UPDATE documents SET task_id = NULL, sub_folder = '' WHERE task_id = ?", (tid,))
                             cleanup_schedules_on_task_delete(conn, tid)
                             conn.execute("DELETE FROM tasks WHERE id = ?", (tid,))
@@ -6835,7 +6928,9 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                                 affected_task_ids.add(int(row["task_id"]))
                             updated_count += 1
                         elif action == "delete":
-                            if body.get("delete_disk") and row["rel_path"]:
+                            if not body.get("delete_disk"):
+                                _detach_from_sync(conn, "documents", row)
+                            elif row["rel_path"]:
                                 f_abs = ws_root / row["rel_path"]
                                 if f_abs.is_file() and _is_safe_subpath(f_abs, ws_root):
                                     f_abs.unlink(missing_ok=True)
@@ -8074,12 +8169,14 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                     row = conn.execute("SELECT * FROM archives WHERE id = ?", (aid,)).fetchone()
                     if row:
                         folder_abs = ws_root / row["folder_rel_path"]
-                        if delete_disk and row["folder_rel_path"] and folder_abs.exists() and _is_safe_subpath(folder_abs, ws_root):
-                            shutil.rmtree(folder_abs, ignore_errors=True)
-                        else:
-                            rm_f = folder_abs / "00_存档说明与纪要.md"
-                            if rm_f.is_file():
-                                rm_f.unlink(missing_ok=True)
+                        if not delete_disk:
+                            _detach_from_sync(conn, "archives", row)
+                        elif row["folder_rel_path"] and folder_abs.exists() and _is_safe_subpath(folder_abs, ws_root):
+                            try:
+                                shutil.rmtree(folder_abs)
+                            except OSError:
+                                self._send_json({"error": "目录未完全删除，已保留工作台记录，请检查占用或权限。"}, status=409)
+                                return
                         doc_ids = [r["id"] for r in conn.execute("SELECT id FROM documents WHERE archive_id = ?", (aid,)).fetchall()]
                         for did in doc_ids:
                             _delete_fts_doc(conn, did)
@@ -8097,12 +8194,14 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                     row = conn.execute("SELECT * FROM important_records WHERE id = ?", (rid,)).fetchone()
                     if row:
                         folder_abs = ws_root / row["folder_rel_path"]
-                        if delete_disk and row["folder_rel_path"] and folder_abs.exists() and _is_safe_subpath(folder_abs, ws_root):
-                            shutil.rmtree(folder_abs, ignore_errors=True)
-                        else:
-                            rm_f = folder_abs / "00_重要事项内容.md"
-                            if rm_f.is_file():
-                                rm_f.unlink(missing_ok=True)
+                        if not delete_disk:
+                            _detach_from_sync(conn, "important_records", row)
+                        elif row["folder_rel_path"] and folder_abs.exists() and _is_safe_subpath(folder_abs, ws_root):
+                            try:
+                                shutil.rmtree(folder_abs)
+                            except OSError:
+                                self._send_json({"error": "目录未完全删除，已保留工作台记录，请检查占用或权限。"}, status=409)
+                                return
                         doc_ids = [r["id"] for r in conn.execute("SELECT id FROM documents WHERE record_id = ?", (rid,)).fetchall()]
                         for did in doc_ids:
                             _delete_fts_doc(conn, did)
@@ -8127,10 +8226,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                                 _delete_fts_doc(conn, did)
                             conn.execute("DELETE FROM documents WHERE task_id = ?", (task_id,))
                         else:
-                            if folder_abs and folder_abs.is_dir():
-                                rm_f = folder_abs / "00_事项要求与进展.md"
-                                if rm_f.is_file():
-                                    rm_f.unlink(missing_ok=True)
+                            # 仅移除事项时，保留本地说明及所有原件。
                             conn.execute("UPDATE documents SET task_id = NULL, sub_folder = '' WHERE task_id = ?", (task_id,))
                         cleanup_schedules_on_task_delete(conn, task_id)
                         conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
@@ -8145,7 +8241,9 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                 with db_conn() as conn:
                     row = conn.execute("SELECT * FROM documents WHERE id = ?", (doc_id,)).fetchone()
                     if row:
-                        if delete_disk and row["rel_path"]:
+                        if not delete_disk:
+                            _detach_from_sync(conn, "documents", row)
+                        elif row["rel_path"]:
                             f_abs = ws_root / row["rel_path"]
                             if f_abs.exists() and f_abs.is_file() and _is_safe_subpath(f_abs, ws_root):
                                 f_abs.unlink(missing_ok=True)

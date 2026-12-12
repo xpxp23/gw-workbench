@@ -8299,11 +8299,23 @@
       await refreshSingleArchive(archiveId);
     }
 
+    function reportBundleRemoval(scope, id, deletedFromDisk) {
+      if (deletedFromDisk) {
+        showToast('已删除记录和本地目录');
+        return;
+      }
+      showUndoToast('已从工作台移除，本地说明和原件已保留', async () => {
+        await apiFetch(`/api/${scope}/${id}/restore-kept`, { method: 'POST', body: '{}' });
+        await loadBootstrap();
+        showToast('已恢复记录及关联原件');
+      });
+    }
+
     async function deleteArchiveBundle(archiveId) {
       const a = (STATE.archives || []).find(x => x.id === archiveId);
       const dlg = await showCustomDialog({
         title: '删除资料存档包',
-        message: `确定要删除资料存档包《${a ? a.title : archiveId}》吗？`,
+        message: `从工作台移除《${a ? a.title : archiveId}》？默认保留本地纪要和原件，不会自动重新导入。`,
         checkLabel: '同时从本机硬盘删除该归档文件夹及其内部所有文件',
         checkDefault: false,
         danger: true
@@ -8312,7 +8324,7 @@
       await apiFetch(`/api/archives/${archiveId}?delete_disk=${dlg.checked ? '1' : '0'}`, { method: 'DELETE' });
       if (STATE.archDetailId === archiveId) { STATE.archDetailId = null; await attemptClosePreviewDrawer(); }
       await loadBootstrap();
-      showToast('已删除该资料存档包');
+      reportBundleRemoval('archives', archiveId, dlg.checked);
     }
 
     // ==================== 全屏照片灯箱 (Lightbox) ====================
@@ -8824,7 +8836,7 @@
       const r = (STATE.important_records || []).find(x => x.id === recordId);
       const dlg = await showCustomDialog({
         title: '删除重要事项记录',
-        message: `确定要删除重要事项记录《${r ? r.title : recordId}》吗？`,
+        message: `从工作台移除《${r ? r.title : recordId}》？默认保留本地正文和原件，不会自动重新导入。`,
         checkLabel: '同时从本机硬盘删除该重要事项文件夹及内部附件',
         checkDefault: false,
         danger: true
@@ -8836,7 +8848,7 @@
         STATE.activeRecordId = STATE.activeRecordDetail = null;
       }
       await loadBootstrap();
-      showToast('已删除该条重要事项记录');
+      reportBundleRemoval('records', recordId, dlg.checked);
     }
 
     // ==================== 通用分类新建/重命名/删除（支持 task / archive / record 三域） ====================

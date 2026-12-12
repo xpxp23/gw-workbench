@@ -417,3 +417,55 @@ class WorkspaceTest(unittest.TestCase):
         self.assertEqual(self.query("SELECT status FROM tasks")[0]["status"], "in_progress")
         self.sync()
         self.assertEqual(self.query("SELECT status FROM tasks")[0]["status"], "archived")
+
+    def test_keep_on_disk_does_not_resurrect_bundles_and_supports_undo(self):
+        for table, scope, obj, field, text in [
+            ("archives", "archives", app.create_archive_record({"title": "会议", "notes_md": "纪要", "tags": ["原标签"]}),
+             "notes_md", "纪要"),
+            ("important_records", "records", app.upsert_important_record({"title": "记录", "content_md": "原正文", "tags": ["原标签"]}),
+             "content_md", "原正文")
+        ]:
+            with self.subTest(scope=scope):
+                folder = self.ws / obj["folder_rel_path"]
+                doc = folder / "原附件.txt"
+                doc.write_bytes(b"attachment")
+                self.sync()
+                doc_id = self.query("SELECT id FROM documents WHERE rel_path=?", doc.relative_to(self.ws).as_posix())[0]["id"]
+                readme = folder / app._README_SPECS[table][0]
+                before = readme.read_bytes()
+                url = "/api/%s/%d" % (scope, obj["id"])
+                self.request("DELETE", url + "?delete_disk=0")
+                self.sync()
+                app.init_db()
+                self.sync()
+                self.assertFalse(self.query("SELECT id FROM " + table))
+                self.assertFalse(self.query("SELECT id FROM documents WHERE id=?", doc_id))
+                self.assertEqual(readme.read_bytes(), before)
+                self.assertEqual(doc.read_bytes(), b"attachment")
+                self.request("POST", url + "/restore-kept", {})
+                self.sync()
+                row = self.query("SELECT * FROM " + table)[0]
+                self.assertEqual(row["id"], obj["id"])
+                self.assertEqual(row[field], text)
+                self.assertEqual(json.loads(row["tags_json"]), ["原标签"])
+                self.assertEqual(self.query("SELECT extracted_text FROM documents WHERE id=?", doc_id),
+                                 [{"extracted_text": "attachment"}])
+                self.request("POST", url + "/restore-kept", {}, status=409)
+
+    def test_keep_file_is_stable_after_synchronization_and_replacement(self):
+        folder = self.ws / app.DEFAULT_TASK_CATEGORY
+        paths = [folder / "样稿一.txt", folder / "样稿二.txt"]
+        for f in paths:
+            f.write_bytes(b"original")
+        self.sync()
+        first, second = self.query("SELECT id FROM documents ORDER BY id")
+        self.request("DELETE", "/api/docs/%d?delete_disk=0" % first["id"])
+        self.request("POST", "/api/docs/batch", {"action": "delete", "doc_ids": [second["id"]], "delete_disk": False})
+        self.sync()
+        app.init_db()
+        self.sync()
+        self.assertFalse(self.query("SELECT id FROM documents"))
+        self.assertTrue(all(f.read_bytes() == b"original" for f in paths))
+        paths[0].write_bytes(b"new content")
+        self.sync()
+        self.assertEqual(self.query("SELECT extracted_text FROM documents"), [{"extracted_text": "new content"}])
