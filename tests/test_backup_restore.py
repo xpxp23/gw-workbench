@@ -4,7 +4,7 @@ import sqlite3
 import sys
 import types
 import unittest
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -61,7 +61,7 @@ class BackupRestoreTests(unittest.TestCase):
         recovered = restore / "workspace_files" / "资料.txt"
         self.assertLessEqual(abs(recovered.stat().st_mtime_ns - self.source.stat().st_mtime_ns), 1000)
         self.assertEqual(json.loads((restore / "data" / "config.json").read_text(encoding="utf-8"))["workspace_root"], "workspace_files")
-        with sqlite3.connect(str(restore / "data" / "workbench.db")) as conn:
+        with closing(sqlite3.connect(str(restore / "data" / "workbench.db"))) as conn:
             self.assertEqual(conn.execute("SELECT id FROM documents").fetchone(), (1,))
         with self.assertRaises(FileExistsError):
             gw_backup.restore(backup, restore)

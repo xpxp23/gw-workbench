@@ -48,6 +48,7 @@ from datetime import datetime, date, timedelta
 from http import cookies
 
 import workbench_progress
+import workbench_reports as reports
 import task_batch_undo
 from gw_downloads import RangeNotSatisfiable, ZipNames, byte_range
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -203,7 +204,7 @@ _WINDOWS_RESERVED_NAMES = {
 
 DOC_LIGHT_COLS = """
     id, task_id, archive_id, record_id, filename, rel_path, category, doc_role, sub_folder, file_type,
-    file_size, mtime, substr(extracted_text, 1, 240) AS content_preview,
+    file_size, mtime, content_hash, substr(extracted_text, 1, 240) AS content_preview,
     tags_json, is_starred, is_pinned, created_at, updated_at
 """
 
@@ -858,6 +859,8 @@ def _sync_fts_doc(conn: sqlite3.Connection, doc_id: int) -> None:
 # 只补可根据固定默认值无损还原的旧版字段；不可推断的主键、路径和正文不做重建。
 _LEGACY_COLUMNS = {
     "tasks": {
+        "deadline_time": "TEXT DEFAULT ''", "received_date": "TEXT DEFAULT ''",
+        "short_title": "TEXT DEFAULT ''", "followup_json": "TEXT DEFAULT ''",
         "is_pinned": "INTEGER DEFAULT 0", "is_collapsed": "INTEGER DEFAULT 0",
         "completed_at": "TEXT DEFAULT ''", "recurring_id": "INTEGER DEFAULT NULL",
         "folder_rel_path": "TEXT DEFAULT ''", "readme_mtime": "REAL DEFAULT 0",
@@ -1019,6 +1022,10 @@ def init_db() -> None:
             # executescript 会隐式提交已有事务。先补列，再逐条建索引；
             # 任一失败由 db_conn 回滚整个基础表迁移，避免留下半升级状态。
             _upgrade_base_schema(cur)
+            cur.execute("CREATE TABLE IF NOT EXISTS task_write_receipts("
+                        "operation_id TEXT PRIMARY KEY,task_id INTEGER NOT NULL,payload_hash TEXT NOT NULL)")
+            cur.execute("UPDATE tasks SET received_date=substr(created_at,1,10) "
+                        "WHERE COALESCE(received_date,'')='' AND length(created_at)>=10")
             cur.execute("CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status)")
             cur.execute("CREATE INDEX IF NOT EXISTS idx_tasks_category ON tasks(category)")
             cur.execute("CREATE INDEX IF NOT EXISTS idx_tasks_pinned_id ON tasks(is_pinned DESC, id DESC)")
@@ -1262,6 +1269,7 @@ def write_task_readme_file(conn: sqlite3.Connection, task_id: int, batch=None) -
         f"- **来文单位**：{row['issuing_org'] or '无'}",
         f"- **紧急程度**：{row['priority'] or '普通'}",
         f"- **截止日期**：{row['deadline'] or '常态化/无明确截止期'}",
+        f"- **截止时刻**：{row['deadline_time'] or '未指定'}",
         f"- **所属分类**：{row['category'] or ''}",
         f"- **更新时间**：{row['updated_at']}",
         "",
@@ -1466,6 +1474,9 @@ def _parse_and_reverse_sync_readme(conn: sqlite3.Connection, task_id: int, readm
                     raise ValueError("本地说明的截止日期必须使用 YYYY-MM-DD，未修改现有事项。")
                 new_dl = date.fromisoformat(val).isoformat()
 
+        m_time = re.search(r"\*\*截止时刻\*\*[：:][ \t]*([^\n]+)", raw)
+        new_time = m_time.group(1).strip() if m_time else row["deadline_time"]
+        new_time = reports.clock(new_time if new_dl and new_time != "未指定" else "", new_dl)
         new_summary = row["summary"]
         m_sum = re.search(r"^## 一、核心工作要求摘要\s*\n+([\s\S]*?)(?=\n+^## 二、|\Z)", raw, flags=re.MULTILINE)
         if m_sum:
@@ -1491,7 +1502,7 @@ def _parse_and_reverse_sync_readme(conn: sqlite3.Connection, task_id: int, readm
 
         old_progress = json.loads(row["progress_json"] or "[]")
         file_mtime_ts = readme_path.stat().st_mtime
-        stable_fallback_time = datetime.fromtimestamp(file_mtime_ts).strftime("%m-%d %H:%M")
+        stable_fallback_time = datetime.fromtimestamp(file_mtime_ts).strftime("%Y-%m-%d %H:%M")
         new_progress = workbench_progress.normalize(old_progress, task_id)
         m_prog = re.search(r"^## 三、实时进展流水[^\n]*\n+([\s\S]*?)(?=\n+^## 四、|\Z)", raw, flags=re.MULTILINE)
         if m_prog is not None:
@@ -1515,7 +1526,7 @@ def _parse_and_reverse_sync_readme(conn: sqlite3.Connection, task_id: int, readm
                 doc_number = ?,
                 issuing_org = ?,
                 priority = ?,
-                deadline = ?,
+                deadline = ?, deadline_time = ?,
                 summary = ?,
                 checklist_json = ?,
                 progress_json = ?,
@@ -1530,7 +1541,7 @@ def _parse_and_reverse_sync_readme(conn: sqlite3.Connection, task_id: int, readm
                 new_doc_num,
                 new_org,
                 new_prio,
-                new_dl,
+                new_dl, new_time,
                 new_summary,
                 json.dumps(new_checklist, ensure_ascii=False),
                 json.dumps(new_progress, ensure_ascii=False),
@@ -1540,6 +1551,8 @@ def _parse_and_reverse_sync_readme(conn: sqlite3.Connection, task_id: int, readm
                 task_id,
             ),
         )
+        if new_dl != row["deadline"] or new_time != row["deadline_time"]:
+            _update_auto_deadline(conn, task_id, new_dl, new_time, now_str)
         sync_schedules_on_task_status_change(conn, task_id, row["status"], new_status)
         return True
     except Exception as e:
@@ -2514,6 +2527,21 @@ def _move_task_folder_to_category(
     return cat_use, new_rel_folder
 
 
+def _update_auto_deadline(conn, task_id, deadline, clock, now):
+    # Never reschedule manually maintained appointments or promoted milestones.
+    where = (" WHERE task_id=? AND source='task_auto' AND is_auto_weak=1 AND is_deleted=0 "
+             "AND category='节点' AND title LIKE '【截止】%'")
+    if not deadline:
+        conn.execute("UPDATE schedules SET is_deleted=1,updated_at=?" + where, (now, task_id))
+    else:
+        result = conn.execute("UPDATE schedules SET start_date=?,start_time=?,all_day=?,updated_at=?" + where,
+                              (deadline, clock, int(not clock), now, task_id))
+        if not result.rowcount and not conn.execute(
+                "SELECT 1 FROM schedules WHERE task_id=? AND source='task_auto' AND is_deleted=0", (task_id,)).fetchone():
+            row = conn.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+            maybe_auto_create_schedule_for_task(conn, dict(row))
+
+
 def compute_deadline_badge(deadline_str: str, status: str) -> Dict[str, Any]:
     if status == "archived":
         return {"level": "archived", "label": "已办结归档", "days_left": 9999}
@@ -2785,6 +2813,9 @@ def serialize_task(
 ) -> Dict[str, Any]:
     t = dict(row)
     t.pop("readme_mtime", None)
+    t["tracking"] = reports.followup(t)
+    t["tracking_revision"] = reports.signature(t["tracking"])
+    t.pop("followup_json", None)
     t["checklist"] = json.loads(t.pop("checklist_json", "[]") or "[]")
     progress = workbench_progress.normalize(json.loads(t.pop("progress_json", "[]") or "[]"), int(t["id"]))
     t["progress_logs"] = workbench_progress.serialized(progress, int(t["id"]))
@@ -2966,7 +2997,7 @@ def _workbench_index(conn: sqlite3.Connection) -> Tuple[List[Dict[str, Any]], Di
     tasks = []
     for row in conn.execute(
             "SELECT id,title,category,doc_number,issuing_org,priority,deadline,status,is_pinned,"
-            "is_collapsed,folder_rel_path,created_at,updated_at,completed_at,"
+            "is_collapsed,folder_rel_path,created_at,updated_at,completed_at,received_date,deadline_time,short_title,recurring_id,"
             "COALESCE(raw_notice_text,'')<>'' AS has_notice FROM tasks ORDER BY is_pinned DESC,id DESC"):
         task = dict(row)
         task["deadline_info"] = compute_deadline_badge(task["deadline"], task["status"])
@@ -2974,7 +3005,7 @@ def _workbench_index(conn: sqlite3.Connection) -> Tuple[List[Dict[str, Any]], Di
     files = conn.execute(
         # 标准相对路径可由已下发的父目录和文件名无损拼回；非标准/多层目录原样保留。
         "SELECT d.id,d.task_id,d.filename,d.doc_role,d.sub_folder,d.is_starred,d.is_pinned,d.file_size,"
-        "d.updated_at,CASE WHEN d.rel_path=t.folder_rel_path||'/'||d.filename THEN NULL "
+        "d.updated_at,d.content_hash,CASE WHEN d.rel_path=t.folder_rel_path||'/'||d.filename THEN NULL "
         "ELSE d.rel_path END AS rel_path FROM documents d JOIN tasks t ON t.id=d.task_id "
         "ORDER BY d.is_starred DESC,d.id DESC"
     )
@@ -2987,15 +3018,17 @@ def _workbench_details(conn: sqlite3.Connection, ids: List[int], root: Path) -> 
     for batch in _id_batches(conn, ids):
         marks = ",".join("?" for _ in batch)
         rows = conn.execute(
-            "SELECT id,source_channel,summary,checklist_json,progress_json,folder_rel_path,status "
+            "SELECT id,source_channel,summary,checklist_json,progress_json,folder_rel_path,status,followup_json "
             f"FROM tasks WHERE id IN ({marks})", batch)
         for row in rows:
             rel = row["folder_rel_path"] or ""
             folders = _list_task_subfolders_cached(root, rel) if rel and row["status"] != "archived" else []
+            tracking = reports.followup(dict(row))
             data.append({
+                "tracking": tracking, "tracking_revision": reports.signature(tracking),
                 "id": row["id"], "source_channel": row["source_channel"], "summary": row["summary"],
                 "checklist": json.loads(row["checklist_json"] or "[]"),
-                "progress_logs": json.loads(row["progress_json"] or "[]"),
+                "progress_logs": workbench_progress.serialized(json.loads(row["progress_json"] or "[]"), row["id"]),
                 "folder_abs_path": _fast_abs_path(root, rel),
                 "material_folders": [{"name": name} for name in folders],
             })
@@ -3527,6 +3560,88 @@ def _create_task_from_request(payload: Dict[str, Any]) -> Dict[str, Any]:
         return create_task_record(payload, _receipt=receipt)
 
 
+def _document_text_state(text):
+    # The parser returns media descriptions even when no body was extracted.
+    value = (text or "").strip()
+    if value.startswith("[提示：") and "无法提取" in value:
+        return "解析失败"
+    if value.startswith(("【影像图片文件：", "【录音音频文件：", "【视频影像文件：", "[附件文件：")):
+        return "仅文件名与标签"
+    return "正文可搜" if value else "未提取到正文"
+
+
+def _read_incoming(payload, raw_text, uploaded_files, auto_ai, cfg, categories):
+    """Use the same attachment order, role filter and evidence for review and direct intake."""
+    parts = [("通知正文", raw_text)] if raw_text else []
+    unread = []
+    applied_mems = []
+    combined_text_parts = []
+    if raw_text:
+        combined_text_parts.append(raw_text)
+
+    allow_local = bool(payload.get("_allow_local_path", False))
+    first_filename = ""
+    extracted_file_blobs: List[Tuple[str, bytes, str, str]] = []
+    pre_extracted_cache: Dict[int, Tuple[str, str]] = {}
+    for idx_f, fitem in enumerate(uploaded_files):
+        fname, raw_bytes, role = _decode_file_item_bytes(fitem, allow_local_path=allow_local)
+        sf_raw = str(fitem.get("sub_folder") or "").strip()
+        sf_clean = sanitize_filename(sf_raw) if sf_raw else ""
+        if not first_filename and role == "incoming":
+            first_filename = fname
+        extracted_file_blobs.append((fname, raw_bytes, role, sf_clean))
+
+    # 锁外预解析所有上传文件（既供 AI 抽取，也避免在 DB_LOCK 内执行重解析）
+    for idx_f, (fname, raw_bytes, role, _sf) in enumerate(extracted_file_blobs):
+        if raw_bytes:
+            ext_txt, ftype = _extract_bytes_in_temp(fname, raw_bytes)
+            pre_extracted_cache[idx_f] = (ext_txt, ftype)
+            if role == "incoming" and _document_text_state(ext_txt) == "正文可搜":
+                parts.append((fname, ext_txt))
+                if auto_ai:
+                    combined_text_parts.append(ext_txt)
+            elif role == "incoming":
+                unread.append(fname)
+        elif role == "incoming":
+            unread.append(fname)
+
+    full_source_text = "\n\n".join(combined_text_parts).strip()
+
+    ai_parsed = {}
+    if auto_ai and (full_source_text or first_filename):
+        mem_prompt = ""
+        try:
+            with DB_LOCK:
+                with db_conn() as _mc:
+                    mem_prompt, applied_mems = get_active_memory_prompt(_mc, scope="task")
+        except Exception:
+            mem_prompt = ""
+        ai_parsed = parse_incoming_content(
+            full_source_text,
+            filename=first_filename,
+            source_hint=payload.get("source_channel") or "",
+            categories=categories,
+            config=cfg,
+            memory_prompt=mem_prompt,
+        )
+
+        for candidate in ai_parsed.get("deadline_candidates", []):
+            evidence = candidate["evidence"]
+            candidate["source"] = "通知与附件"
+            for name, value in parts:
+                position = value.find(evidence)
+                if position != -1:
+                    candidate["source"] = name
+                    candidate["line"] = value.count("\n", 0, position) + 1
+                    break
+        selected = [x for x in ai_parsed.get("deadline_candidates", [])
+                    if x["date"] == ai_parsed.get("deadline")]
+        ai_parsed["deadline_time"] = selected[0].get("time", "") if len(selected) == 1 else ""
+        ai_parsed["applied_memories"] = applied_mems
+    ai_parsed["unread_files"] = unread
+    return full_source_text, ai_parsed, extracted_file_blobs, pre_extracted_cache, first_filename
+
+
 def create_task_record(
     payload: Dict[str, Any], *,
     _spawn: Optional[Tuple[sqlite3.Connection, contextlib.ExitStack]] = None,
@@ -3543,50 +3658,8 @@ def create_task_record(
     auto_ai = bool(payload.get("auto_ai", True))
     reuse_doc_id = payload.get("reuse_doc_id")
 
-    combined_text_parts = []
-    if raw_text:
-        combined_text_parts.append(raw_text)
-
-    allow_local = bool(payload.get("_allow_local_path", False))
-    first_filename = ""
-    extracted_file_blobs: List[Tuple[str, bytes, str, str]] = []
-    pre_extracted_cache: Dict[int, Tuple[str, str]] = {}
-    for idx_f, fitem in enumerate(uploaded_files):
-        fname, raw_bytes, role = _decode_file_item_bytes(fitem, allow_local_path=allow_local)
-        sf_raw = str(fitem.get("sub_folder") or "").strip()
-        sf_clean = sanitize_filename(sf_raw) if sf_raw else ""
-        if not first_filename:
-            first_filename = fname
-        extracted_file_blobs.append((fname, raw_bytes, role, sf_clean))
-
-    # 锁外预解析所有上传文件（既供 AI 抽取，也避免在 DB_LOCK 内执行重解析）
-    for idx_f, (fname, raw_bytes, role, _sf) in enumerate(extracted_file_blobs):
-        if raw_bytes:
-            ext_txt, ftype = _extract_bytes_in_temp(fname, raw_bytes)
-            pre_extracted_cache[idx_f] = (ext_txt, ftype)
-            if auto_ai and role == "incoming" and ext_txt and not ext_txt.startswith("【影像图片文件："):
-                combined_text_parts.append(ext_txt)
-
-    full_source_text = "\n\n".join(combined_text_parts).strip()
-
-    ai_parsed = {}
-    if auto_ai and (full_source_text or first_filename):
-        mem_prompt = ""
-        try:
-            with DB_LOCK:
-                with db_conn() as _mc:
-                    mem_prompt, _ = get_active_memory_prompt(_mc, scope="task")
-        except Exception:
-            mem_prompt = ""
-        ai_parsed = parse_incoming_content(
-            full_source_text,
-            filename=first_filename,
-            source_hint=payload.get("source_channel") or "",
-            categories=categories,
-            config=cfg,
-            memory_prompt=mem_prompt,
-        )
-
+    full_source_text, ai_parsed, extracted_file_blobs, pre_extracted_cache, first_filename = _read_incoming(
+        payload, raw_text, uploaded_files, auto_ai, cfg, categories)
     title = sanitize_filename(payload.get("title") or ai_parsed.get("title") or first_filename or "新建工作事项")
     source_channel = payload.get("source_channel") or ai_parsed.get("source_channel") or "上级来文"
     doc_number = payload.get("doc_number") if payload.get("doc_number") is not None else ai_parsed.get("doc_number", "")
@@ -3597,6 +3670,8 @@ def create_task_record(
     deadline = normalize_task_deadline(
         payload["deadline"] if payload.get("deadline") is not None else ai_parsed.get("deadline", "")
     )
+    deadline_time = reports.clock(payload.get("deadline_time", ai_parsed.get("deadline_time")
+                                          if "deadline" not in payload else ""), deadline)
     category = payload.get("category") or ai_parsed.get("category") or categories[0]
     summary = payload.get("summary") or ai_parsed.get("summary") or full_source_text[:160]
     status = payload.get("status") or "in_progress"
@@ -3621,7 +3696,7 @@ def create_task_record(
     progress_logs = list(payload.get("progress_logs") or [])
     if payload.get("initial_progress"):
         progress_logs.insert(0, {
-            "time": datetime.now().strftime("%m-%d %H:%M"),
+            "time": datetime.now().strftime("%Y-%m-%d %H:%M"),
             "text": str(payload["initial_progress"]).strip(),
         })
 
@@ -3679,6 +3754,8 @@ def create_task_record(
                 ),
             )
             task_id = int(cur.lastrowid)
+            conn.execute("UPDATE tasks SET received_date=?,deadline_time=?,short_title=? WHERE id=?",
+                         (date_prefix, deadline_time, str(payload.get("short_title") or "").strip()[:120], task_id))
             if _receipt:
                 conn.execute(
                     "INSERT INTO task_create_receipts(operation_id, payload_hash, task_id) VALUES(?,?,?)",
@@ -3774,6 +3851,8 @@ def create_task_record(
                 batch.commit(conn)
             else:
                 batch.pop_all()  # 周期派生由外层事务负责清理。
+            if ai_parsed:
+                result["intake_info"] = {k:ai_parsed.get(k, []) for k in ("deadline_candidates","unread_files")}
             if auto_sch:
                 result["auto_schedule"] = auto_sch
     return result
@@ -4303,7 +4382,7 @@ def spawn_task_from_recurring_rule(rule_id: int, force_manual: bool = False) -> 
             WHERE t.recurring_id = ? AND d.doc_role IN ('draft', 'template')
             ORDER BY d.id DESC LIMIT 1
         """, (rule_id,)).fetchone()
-        hint = (f"已由周期规则自动派生，可参考上期定稿《{prev_doc['filename']}》起草本期材料"
+        hint = (f"已由周期规则自动派生，可参考上期材料《{prev_doc['filename']}》起草本期材料"
                 if prev_doc else "周期性工作自动派生")
         title = (rule["title_template"].replace("{period}", pkey)
                  .replace("{month}", f"{today.month}月").replace("{date}", today.strftime("%m-%d")))
@@ -5544,7 +5623,9 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                 arch_rows = conn.execute("SELECT * FROM archives ORDER BY is_pinned DESC, archive_date DESC, id DESC").fetchall()
                 archives = [serialize_archive(conn, ar, preloaded_docs=docs, ws_root=ws_root, docs_by_archive=docs_by_archive) for ar in arch_rows]
 
-                imp_rows = conn.execute("SELECT * FROM important_records ORDER BY is_pinned DESC, sort_order ASC, id DESC").fetchall()
+                rec_fields = ("id,title,category,tags_json,primary_doc_id,is_pinned,sort_order,folder_rel_path,"
+                              "created_at,updated_at" if compact else "*")
+                imp_rows = conn.execute(f"SELECT {rec_fields} FROM important_records ORDER BY is_pinned DESC, sort_order ASC, id DESC").fetchall()
                 important_records = [serialize_record(conn, ir, preloaded_docs=docs, ws_root=ws_root, include_structured_preview=False, docs_by_record=docs_by_record) for ir in imp_rows]
 
                 rec_rows = conn.execute("SELECT * FROM recurring_rules ORDER BY id ASC").fetchall()
@@ -5556,6 +5637,12 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                     pkey, is_due, next_dl = compute_current_period_key(r_dict["freq_type"], r_dict["freq_value"])
                     r_dict["current_period"] = pkey
                     r_dict["next_deadline"] = _recurring_deadline(next_dl, r_dict.get("deadline_offset_days"))
+                    r_dict["periods"] = reports.next_periods(r_dict, compute_current_period_key, date.today())
+                    for period in r_dict["periods"]:
+                        spawned = conn.execute("SELECT task_id FROM recurring_spawns WHERE rule_id=? AND period=?",
+                                               (rr["id"], period["period"])).fetchone()
+                        period["task_id"] = spawned["task_id"] if spawned else None
+                        period["created"] = bool(spawned or period["period"] == rr["last_spawned_period"])
                     recurring_rules.append(r_dict)
 
                 # 不在读事务中调用 executescript 初始化项，否则会切断同一份快照。
@@ -5716,6 +5803,19 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": True, "archive": a_obj})
             return
 
+        if path == "/api/records" and qs.get("ids_only") == ["1"]:
+            term = (qs.get("q") or [""])[0].strip().lower()
+            try:
+                before = int((qs.get("before") or ["0"])[0])
+            except ValueError:
+                self._send_json({"error": "记录页码无效"}, status=400)
+                return
+            with db_conn() as conn:
+                ids = [r[0] for r in conn.execute(
+                    "SELECT id FROM important_records WHERE (?=0 OR id<?) "
+                    "AND instr(lower(content_md),?)>0 ORDER BY id DESC LIMIT 201", (before, before, term))]
+            self._send_json({"ids": ids[:200], "next": ids[199] if len(ids) > 200 else None})
+            return
         if path == "/api/records":
             cat_filter = (qs.get("category") or [""])[0]
             q_filter = (qs.get("q") or [""])[0].strip().lower()
@@ -5772,17 +5872,27 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                 params.append(cat_filter)
             if role_filter == "starred" or starred_only:
                 where_clauses.append("is_starred = 1")
+            elif role_filter == "reported":
+                # Old Kylin SQLite builds may have no JSON1 extension.
+                where_clauses.append("is_reported(task_id,id,content_hash)=1")
             elif role_filter:
                 where_clauses.append("doc_role = ?")
                 params.append(role_filter)
             if q_filter:
                 for kw in [k for k in re.split(r"\s+", q_filter) if k]:
-                    where_clauses.append("(filename LIKE ? OR tags_json LIKE ? OR category LIKE ?)")
-                    lp = f"%{kw}%"
-                    params.extend([lp, lp, lp])
+                    where_clauses.append("""(filename LIKE ? OR tags_json LIKE ? OR category LIKE ?
+                        OR task_id IN (SELECT id FROM tasks WHERE title LIKE ? OR doc_number LIKE ? OR issuing_org LIKE ?)
+                        OR archive_id IN (SELECT id FROM archives WHERE title LIKE ?)
+                        OR record_id IN (SELECT id FROM important_records WHERE title LIKE ?))""")
+                    params.extend([f"%{kw}%"] * 8)
             where_sql = " AND ".join(where_clauses)
 
             with db_conn() as conn:
+                if role_filter == "reported":
+                    reported = {(row["id"], r["id"], r["content_hash"]) for row in conn.execute(
+                        "SELECT id,followup_json FROM tasks WHERE followup_json<>''")
+                        for r in reports.followup(dict(row))["receipts"] if not r.get("voided")}
+                    conn.create_function("is_reported", 3, lambda tid, did, sig: int((tid, did, sig) in reported))
                 total_all = int(conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0])
                 cat_cnt_rows = conn.execute("SELECT category, COUNT(*) AS cnt FROM documents GROUP BY category").fetchall()
                 category_counts = {str(cr["category"] or ""): int(cr["cnt"]) for cr in cat_cnt_rows}
@@ -5806,6 +5916,25 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                         params + [page_size, offset],
                     ).fetchall()
                     docs = [serialize_doc_light(r, ws_root=ws_root) for r in rows]
+                    for d in docs:
+                        preview = (d["content_preview"] or "").strip()
+                        d["text_state"] = _document_text_state(preview)
+                    for owner, table in (("task_id", "tasks"), ("record_id", "important_records"), ("archive_id", "archives")):
+                        ids = list({d[owner] for d in docs if d.get(owner)})
+                        if not ids:
+                            continue
+                        fields = "id,title,followup_json" if table == "tasks" else "id,title"
+                        lookup = {r["id"]:dict(r) for r in conn.execute(
+                            f"SELECT {fields} FROM {table} WHERE id IN (" + ",".join("?" for _ in ids) + ")", ids)}
+                        for d in docs:
+                            parent = lookup.get(d.get(owner))
+                            if parent:
+                                d["owner_title"] = parent["title"]
+                                if table == "tasks":
+                                    versions = [r["content_hash"] for r in reports.followup(parent)["receipts"]
+                                                if r["id"] == d["id"] and not r.get("voided")]
+                                    d["reported"] = bool(d["content_hash"] and d["content_hash"] in versions)
+                                    d["reported_previous"] = bool(versions and not d["reported"])
                     self._send_json({
                         "documents": docs,
                         "total": total_filtered,
@@ -6082,7 +6211,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                     org_num = " ".join(x for x in [t.get("issuing_org"), t.get("doc_number")] if x) or "-"
                     lines.append(
                         f"| {i} | {_md_cell(status_cn.get(t['status'], t['status']))} | {_md_cell(t['source_channel'])} | "
-                        f"{_md_cell(org_num)} | {_md_cell(t['title'])} | {_md_cell(t.get('deadline') or '常态')} | "
+                        f"{_md_cell(org_num)} | {_md_cell(t['title'])} | {_md_cell((t.get('deadline') or '常态') + ' ' + (t.get('deadline_time') or ''))} | "
                         f"{_md_cell(t.get('summary') or '', 60)} | {_md_cell(latest_prog, 80)} | {_md_cell(draft_names)} |"
                     )
                 md_bytes = ("\n".join(lines) + "\n").encode("utf-8")
@@ -6100,7 +6229,8 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                 writer.writerow([
                     "序号", "状态", "所属分类", "来源渠道", "来文单位", "发文字号",
                     "事项名称", "优先级", "截止日期", "办结归档时间", "核心要求摘要", "待办清单完成情况",
-                    "最新进展记录", "来文原件", "我撰写的材料", "本地文件夹路径", "创建时间",
+                    "进展记录", "来文原件", "我撰写的材料", "本地文件夹路径", "创建时间",
+                    "收文日期", "截止时刻", "待收单位", "有效报送回执",
                 ])
                 for i, t in enumerate(tasks, 1):
                     chk_str = "；".join(
@@ -6131,6 +6261,11 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                         drf_str,
                         t.get("folder_rel_path", ""),
                         t.get("created_at", ""),
+                        t.get("received_date", ""),
+                        t.get("deadline_time", ""),
+                        "、".join(u["name"] for u in t["tracking"]["units"] if not u["received"]),
+                        "；".join(r["date"] + " " + r["filename"] + " " + r["note"]
+                                 for r in t["tracking"]["receipts"] if not r.get("voided")),
                     ])
                 csv_bytes = out.getvalue().encode("utf-8-sig")
                 fname = urllib.parse.quote(f"办文与工作台账_{datetime.now().strftime('%Y%m%d')}.csv")
@@ -6453,7 +6588,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                         candidates = ["et", "wps", "xdg-open"]
                     elif ext in (".pptx", ".ppt", ".dps"):
                         candidates = ["wpp", "wps", "xdg-open"]
-                    elif ext in IMAGE_EXTS or ext in AUDIO_EXTS or ext in VIDEO_EXTS or ext == ".pdf":
+                    elif ext in IMAGE_EXTS or ext in AUDIO_EXTS or ext in VIDEO_EXTS or ext in (".pdf", ".ofd"):
                         candidates = ["xdg-open", "wps"]
                     for app in candidates:
                         if shutil.which(app):
@@ -6738,34 +6873,13 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/ai/parse":
-            text = str(body.get("text") or "")
-            filename = str(body.get("filename") or "")
-            if body.get("content_base64") and filename:
-                b64 = body["content_base64"]
-                if "," in b64 and b64.startswith("data:"):
-                    b64 = b64.split(",", 1)[1]
-                raw_bytes = base64.b64decode(b64)
-                ext_txt, _ = _extract_bytes_in_temp(filename, raw_bytes)
-                if ext_txt and not ext_txt.startswith("【影像图片文件："):
-                    text = (text + "\n\n" + ext_txt).strip()
-
-            mem_prompt, applied_mems = "", []
-            try:
-                with DB_LOCK:
-                    with db_conn() as _mc:
-                        mem_prompt, applied_mems = get_active_memory_prompt(_mc, scope="task")
-            except Exception:
-                pass
-            parsed = parse_incoming_content(
-                text,
-                filename=filename,
-                source_hint=str(body.get("source_channel") or ""),
-                categories=list_physical_categories(scope="task"),
-                config=cfg,
-                memory_prompt=mem_prompt,
-            )
+            files = body.get("files") or []
+            if not files and body.get("filename"):
+                files = [{"filename": body["filename"], "content_base64": body.get("content_base64", "")}]
+            text, parsed, _, _, _ = _read_incoming(
+                {"source_channel": body.get("source_channel")}, str(body.get("text") or "").strip(),
+                files, True, cfg, list_physical_categories(scope="task"))
             parsed["extracted_text"] = text
-            parsed["applied_memories"] = applied_mems
             self._send_json({"ok": True, "parsed": parsed})
             return
 
@@ -7567,118 +7681,25 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/ai/summary":
-            period_label = str(body.get("period_label") or "近期阶段工作").strip()
-            category_filter = str(body.get("category") or "").strip()
-            ws_root = get_workspace_root(cfg)
-            with DB_LOCK:
+            try:
                 with db_conn() as conn:
-                    doc_rows = conn.execute(f"SELECT {DOC_LIGHT_COLS} FROM documents ORDER BY id ASC").fetchall()
-                    docs = [serialize_doc_light(r, ws_root=ws_root) for r in doc_rows]
-                    docs_by_task: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
-                    docs_by_archive: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
-                    for _d in docs:
-                        if _d.get("task_id"):
-                            docs_by_task[int(_d["task_id"])].append(_d)
-                        if _d.get("archive_id"):
-                            docs_by_archive[int(_d["archive_id"])].append(_d)
-                    t_rows = conn.execute("SELECT * FROM tasks ORDER BY created_at DESC").fetchall()
-                    tasks = [
-                        serialize_task(conn, r, include_refs=False, preloaded_docs=docs, ws_root=ws_root, docs_by_task=docs_by_task)
-                        for r in t_rows
-                        if (not category_filter or r["category"] == category_filter)
-                    ]
-                    arch_rows = conn.execute("SELECT * FROM archives ORDER BY archive_date DESC").fetchall()
-                    archives = [serialize_archive(conn, ar, preloaded_docs=docs, ws_root=ws_root, docs_by_archive=docs_by_archive) for ar in arch_rows]
-
-            completed = [t for t in tasks if t["status"] == "archived"]
-            ongoing = [t for t in tasks if t["status"] != "archived"]
-            all_drafts = []
-            for t in tasks:
-                for d in t["drafted_files"]:
-                    all_drafts.append(f"《{d['filename']}》（对应事项：{t['title']}）")
-
-            prompt_context = [
-                f"统计周期：{period_label}",
-                f"共承办各类来文与通知事项 {len(tasks)} 项（其中已办结归档 {len(completed)} 项，正在推进 {len(ongoing)} 项），"
-                f"累计起草报送各类材料 {len(all_drafts)} 份，开展会议/培训/下沉督导等资料存档活动 {len(archives)} 次。",
-                "\n一、已办结重点工作与公文落实情况：",
-            ]
-            for idx, t in enumerate(completed, 1):
-                prog = t["progress_logs"][0]["text"] if t["progress_logs"] else "已按期办结"
-                prompt_context.append(
-                    f"{idx}. 【{t['category']}】《{t['title']}》（{t.get('doc_number') or t['source_channel']}）：{t.get('summary') or ''}。完成情况：{prog}。"
-                )
-            prompt_context.append("\n二、正在推进的重点工作：")
-            for idx, t in enumerate(ongoing, 1):
-                prog = t["progress_logs"][0]["text"] if t["progress_logs"] else "稳步推进中"
-                prompt_context.append(
-                    f"{idx}. 【{t['category']}】《{t['title']}》（截止：{t.get('deadline') or '常态'}）：当前进展为“{prog}”。"
-                )
-            prompt_context.append("\n三、会议、培训与一线督导资料存档情况：")
-            for idx, a in enumerate(archives[:10], 1):
-                prompt_context.append(
-                    f"{idx}. 【{a['category']}】{a['title']}（日期：{a['archive_date']}，归档附件 {len(a['files'])} 份）：{(a['notes_md'] or '')[:100]}"
-                )
-            prompt_context.append("\n四、期间撰写与留存的核心材料清单：")
-            for d_str in all_drafts:
-                prompt_context.append(f"- {d_str}")
-
-            raw_summary_data = "\n".join(prompt_context)
-            llm_text = None
-            if cfg.get("ai_api_base"):
-                mem_prompt = ""
-                try:
-                    with DB_LOCK:
-                        with db_conn() as _mc:
-                            mem_prompt, _ = get_active_memory_prompt(_mc, scope="report")
-                except Exception:
-                    pass
-                sys_p = "你是机关单位综合文字工作专家，请根据提供的工作台办文台账、会议培训下沉存档及材料清单，撰写一份条理清晰、用词规范的阶段性工作总结（包含：一、工作总体开展情况；二、重点工作与会议督导落实成效；三、下一步工作计划）。"
-                if mem_prompt:
-                    sys_p = sys_p + "\n\n" + mem_prompt
-                llm_text = call_openai_compatible_api(cfg, sys_p, raw_summary_data)
-
-            if not llm_text:
-                llm_text = (
-                    f"# {period_label}工作总结汇报（初稿）\n\n"
-                    f"## 一、总体办文与工作开展情况\n"
-                    f"本阶段共梳理承办上级来文及各渠道工作通知 **{len(tasks)}** 项，其中已圆满办结归档 **{len(completed)}** 项，"
-                    f"正在有序推进 **{len(ongoing)}** 项；累计组织会议、业务培训及一线督导排查存档 **{len(archives)}** 次，"
-                    f"起草报送各类方案、汇报及统计材料 **{len(all_drafts)}** 份，确保件件有着落、事事有回音。\n\n"
-                    f"## 二、重点事项落实情况\n"
-                    + "\n".join(
-                        f"- **{t['title']}**（{t.get('doc_number') or t['source_channel']}）：{t.get('summary') or ''}。"
-                        f"目前状态：{'已办结归档' if t['status'] == 'archived' else '推进中'}，"
-                        f"进展记录：{t['progress_logs'][0]['text'] if t['progress_logs'] else '已落实相关材料报送'}。"
-                        for t in tasks[:12]
-                    )
-                    + "\n\n## 三、会议培训与下沉督导开展情况\n"
-                    + (
-                        "\n".join(
-                            f"- **{a['title']}**（{a['archive_date']} · `{a['category']}`）：已归档 {len(a['files'])} 份现场记录/课件/影像资料。"
-                            for a in archives[:8]
-                        )
-                        if archives
-                        else "- 详见资料存档各分类目录。"
-                    )
-                    + "\n\n## 四、期间起草与归档材料明细\n"
-                    + ("\n".join(f"- {x}" for x in all_drafts) if all_drafts else "- 详见公文与材料库各分类目录")
-                    + "\n\n## 五、下一步工作计划\n"
-                    + (
-                        "\n".join(
-                            f"- 紧盯《{t['title']}》（截止期：{t.get('deadline') or '持续推进'}），按节点完成后续材料汇总与报送。"
-                            for t in ongoing[:6]
-                        )
-                        if ongoing
-                        else "- 持续做好上级来文跟踪督办与日常防灾减灾、安全防范材料归口整理。"
-                    )
-                )
-
-            self._send_json({
-                "ok": True,
-                "summary_markdown": llm_text,
-                "raw_context": raw_summary_data,
-            })
+                    report = reports.snapshot(conn, body)
+            except (ValueError, OverflowError):
+                self._send_json({"error": "请选择有效的统计起止日期，或填写年月（如 2026年12月）。"}, status=400)
+                return
+            if (body.get("use_ai") is True or body.get("revision")) and body.get("revision") != report["revision"]:
+                self._send_json({"error": "统计范围内有更新，请重新核对明细。"}, status=409)
+                return
+            raw = reports.markdown(report)
+            draft = None
+            if body.get("use_ai") is True and cfg.get("ai_api_base") and any(report["groups"].values()):
+                with db_conn() as conn:
+                    mem, _ = get_active_memory_prompt(conn, scope="report")
+                prompt = ("按给定台账整理工作摘要。每项事实标注原事项或存档编号。禁止推断未记录的进展、"
+                          "报送、成效、数字和按期完成情况。区分本期数据和当前存量。")
+                draft = call_openai_compatible_api(cfg, prompt + "\n" + (mem or ""), raw)
+            self._send_json({"ok": True, "report": report, "raw_context": raw, "ai_used": bool(draft),
+                             "summary_markdown": ("# 辅助初稿 · 待核对\n\n" + draft + "\n\n" if draft else "") + raw})
             return
 
         if path == "/api/settings":
@@ -8112,7 +8133,43 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                         self._send_json({"error": "事项不存在"}, status=404)
                         return
 
+                    op = body.get("operation_id")
+                    if op is not None:
+                        if not isinstance(op, str) or not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", op):
+                            self._send_json({"error": "操作号无效"}, status=400)
+                            return
+                        conn.execute("BEGIN IMMEDIATE")
+                        prior = conn.execute("SELECT * FROM task_write_receipts WHERE operation_id=?", (op,)).fetchone()
+                        row = conn.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+                        if not row:
+                            self._send_json({"error": "事项已移除"}, status=404)
+                            return
+                        if prior:
+                            if prior["task_id"] != task_id or prior["payload_hash"] != reports.signature(body):
+                                self._send_json({"error": "操作号已用于其他内容"}, status=409)
+                                return
+                            self._send_json({"ok":True, "task":serialize_task(conn, row, include_refs=False),
+                                             "replayed":True})
+                            return
+
                     t = dict(_before_readme_edit(conn, "tasks", row, body))
+                    try:
+                        deadline_time = reports.clock(body.get("deadline_time", t["deadline_time"])
+                                                      if body.get("deadline", t["deadline"]) else "",
+                                                      body.get("deadline", t["deadline"]))
+                        tracking = t["followup_json"]
+                        if "tracking" in body:
+                            tracking = reports.revise_followup(conn, t, body, now_str)
+                            if body["tracking"].get("action") == "receipt":
+                                version = json.loads(tracking)["receipts"][0]
+                                doc = conn.execute("SELECT rel_path FROM documents WHERE id=?", (version["id"],)).fetchone()
+                                root = get_workspace_root(cfg)
+                                file_path = root / doc["rel_path"]
+                                if not _is_safe_subpath(file_path, root) or _file_content_sig(file_path) != version["content_hash"]:
+                                    raise ValueError("定稿有改动或无法读取，请同步资料并刷新后再登记。")
+                    except (TypeError, ValueError) as exc:
+                        self._send_json({"error": str(exc)}, status=409 if "刷新" in str(exc) else 400)
+                        return
                     new_title = sanitize_filename(body.get("title") if body.get("title") is not None else t["title"])
                     new_cat = sanitize_filename(body.get("category") if body.get("category") is not None else t["category"])
                     new_status = body.get("status") if body.get("status") is not None else t["status"]
@@ -8127,7 +8184,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                     try:
                         progress_list = workbench_progress.apply(
                             json.loads(t["progress_json"] or "[]"),
-                            task_id, body, datetime.now().strftime("%m-%d %H:%M"),
+                            task_id, body, datetime.now().strftime("%Y-%m-%d %H:%M"),
                         )
                     except workbench_progress.ProgressConflict as exc:
                         self._send_json({"error": str(exc)}, status=409)
@@ -8137,7 +8194,18 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                         return
 
                     checklist = json.loads(t["checklist_json"] or "[]")
-                    if body.get("toggle_check_id"):
+                    if "set_check" in body:
+                        change = body["set_check"]
+                        if not isinstance(change, dict) or not isinstance(change.get("done"), bool):
+                            self._send_json({"error": "细项状态无效"}, status=400)
+                            return
+                        entry = next((c for c in checklist if c.get("id") == change.get("id")), None)
+                        if not entry or entry.get("text") != change.get("text") or (
+                                bool(entry.get("done")) != change.get("before")):
+                            self._send_json({"error":"细项已变更，请刷新后核对。"}, status=409)
+                            return
+                        entry["done"] = change["done"]
+                    elif body.get("toggle_check_id"):
                         cid = body["toggle_check_id"]
                         for item in checklist:
                             if item.get("id") == cid:
@@ -8234,10 +8302,18 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                             task_id,
                         ),
                     )
+                    conn.execute("UPDATE tasks SET deadline_time=?,short_title=?,followup_json=? WHERE id=?",
+                                 (deadline_time, str(body.get("short_title", t["short_title"]) or "").strip()[:120],
+                                  tracking, task_id))
+                    if op:
+                        conn.execute("INSERT INTO task_write_receipts VALUES (?,?,?)",
+                                     (op, task_id, reports.signature(body)))
                     if set(body) - {"is_pinned", "is_collapsed"}:
                         if write_task_readme_file(conn, task_id) is False:
                             raise ReadmeConflict("本地说明在保存时发生变化，已保留原件。请先同步再重试。")
                     sync_schedules_on_task_status_change(conn, task_id, t["status"], new_status)
+                    if body.get("deadline", t["deadline"]) != t["deadline"] or deadline_time != t["deadline_time"]:
+                        _update_auto_deadline(conn, task_id, body.get("deadline", t["deadline"]), deadline_time, now_str)
                     conn.commit()
                     updated_row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
                     res_task = serialize_task(conn, updated_row, include_refs=False, ws_root=ws_root)

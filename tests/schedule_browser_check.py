@@ -69,7 +69,7 @@ class BrowserTest(TemporaryWorkbench):
         page.on("pageerror", lambda err: errors.append(str(err)))
         page.on("response", lambda res: errors.append(f"{res.status} {res.url}")
                 if res.status >= 400 and "/api/" in res.url else None)
-        page.goto(f"http://127.0.0.1:{port}")
+        page.goto(f"http://127.0.0.1:{port}" + "/?layout=classic")
         q = page.locator
         expect(q("#navCntScheduleToday")).to_have_text("1")
         q("#browseModeFullBtn").click()

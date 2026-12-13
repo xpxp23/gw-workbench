@@ -35,7 +35,7 @@ def main():
         page.on("dialog", lambda dialog: dialog.dismiss())
         errors = []
         page.on("pageerror", lambda err: errors.append(str(err)))
-        page.goto(base)
+        page.goto(base + "/?layout=classic")
         page.wait_for_function("typeof STATE !== 'undefined' && STATE.can_edit === true")
         acts = []
         snaps = os.getenv("GW_R3_WORKFLOW_SHOTS")

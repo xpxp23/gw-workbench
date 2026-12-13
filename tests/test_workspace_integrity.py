@@ -78,6 +78,110 @@ class WorkspaceTest(unittest.TestCase):
     def delete_category(self, scope, name, status):
         self.request("DELETE", "/api/categories?" + urlencode({"scope": scope, "name": name}), status=status)
 
+
+    def test_operation_replay_and_stale_check_are_non_destructive(self):
+        task = app.create_task_record({"title":"复核", "auto_ai":False, "checklist":["复核原件"]})
+        url = "/api/tasks/%d" % task["id"]
+        payload = {"operation_id":"abcde12345678901", "append_progress":"复核中"}
+        self.request("PUT", url, payload)
+        replay = self.request("PUT", url, payload)
+        self.assertTrue(replay["replayed"])
+        self.assertEqual(len(replay["task"]["progress_logs"]), 1)
+        self.request("PUT", url, dict(payload, append_progress="覆盖"), status=409)
+        item = {"id": task["checklist"][0]["id"], "text":"复核原件", "before":False, "done":True}
+        self.request("PUT", url, {"set_check":item})
+        self.request("PUT", url, {"set_check":item}, status=409)
+        self.assertTrue(self.request("GET", url)["task"]["checklist"][0]["done"])
+        self.assertEqual(self.request("GET", url)["task"]["progress_logs"][0]["time"][4], "-")
+
+    def test_range_snapshot_keeps_facts_separate_and_rejects_stale_ai_requests(self):
+        report_url = "/api/ai/summary"
+        scope = {"start_date":"2024-02-01","end_date":"2024-02-29"}
+        a = self.new_task("跨期")
+        b = self.new_task("二月收文")
+        c = self.new_task("未到期")
+        with app.db_conn() as conn:
+            conn.execute("UPDATE tasks SET received_date='2023-12-10',progress_json=? WHERE id=?",
+                         (json.dumps([{"time":"2024-02-01 10:00","text":"一日进展"},
+                                      {"time":"02-12 10:00","text":"年份未知"},
+                                      {"time":"2024-03-01 10:00","text":"三月进展"}]),a["id"]))
+            conn.execute("UPDATE tasks SET received_date='2024-02-29',status='archived',"
+                         "completed_at='2024-02-29 23:59:59' WHERE id=?",(b["id"],))
+            conn.execute("UPDATE tasks SET received_date='2024-03-04' WHERE id=?",(c["id"],))
+            conn.commit()
+        result = self.request("POST", report_url, scope)
+        report = result["report"]
+        self.assertEqual(report["undated"],1)
+        for group,task in [("收文",b),("办结",b),("有进展",a),("跨期仍在办",a)]:
+            self.assertEqual([r["id"] for r in report["groups"][group]],[task["id"]])
+        for label in ("已报送","未到期","年份未知","三月进展"):
+            self.assertNotIn(label,result["raw_context"])
+        self.assertIn("一日进展",result["raw_context"])
+        self.request("POST", report_url, {"period_label":"随便一个月"}, status=400)
+        self.request("POST", report_url, dict(scope,use_ai=True),status=409)
+        with app.db_conn() as conn:
+            conn.execute("UPDATE tasks SET title='有改动' WHERE id=?",(b["id"],))
+            conn.commit()
+        self.request("POST", report_url, dict(scope,use_ai=True,revision=report["revision"]),status=409)
+
+    def test_receipt_requires_the_actual_file_and_matches_a_single_version(self):
+        task = app.create_task_record({"title":"东部地区统计","auto_ai":False,"files":[
+            {"filename":"定稿.txt","doc_role":"draft","raw_bytes":b"test"}]})
+        doc = task["drafted_files"][0]
+        path = self.ws / doc["rel_path"]
+        url = "/api/tasks/%d" % task["id"]
+        payload = {"tracking_revision":task["tracking_revision"],"tracking":{
+            "action":"receipt","date":"2023-01-01","note":"签收编号","doc":doc["id"]}}
+        path.write_bytes(b"new")
+        self.request("PUT",url,payload,status=409)
+        path.write_bytes(b"test")
+        result = self.request("PUT",url,payload)["task"]
+        self.request("PUT",url,payload,status=409)
+        library = "/api/docs?page=1&doc_role=reported&"+urlencode({"q":"东部 定稿"})
+        self.assertEqual(self.request("GET",library)["documents"][0]["owner_title"], task["title"])
+        scope = {"period_label":"2023年1月"}
+        groups = self.request("POST","/api/ai/summary",scope)["report"]["groups"]
+        self.assertEqual(len(groups["报送回执"]),1)
+        path.write_bytes(b"another version")
+        self.sync()
+        self.assertEqual(self.request("GET",library)["total"],0)
+        self.request("PUT",url,{"tracking_revision":result["tracking_revision"],
+                                "tracking":{"action":"void","index":0}})
+        self.assertFalse(self.request("POST","/api/ai/summary",scope)["report"]["groups"]["报送回执"])
+
+    def test_both_intakes_keep_clock_and_only_move_weak_deadlines(self):
+        import base64
+        def upload(name, text):
+            return {"filename":name, "content_base64":base64.b64encode(text.encode()).decode()}
+        files = [upload("来文通知.txt","请阅知。"),upload("附件2.txt","请于2027年1月3日下午3点半前报送统计表。")]
+        title = "关于报送冬季统计表的通知"
+        parsed = self.request("POST","/api/ai/parse",{"text":title,"files":files})["parsed"]
+        task = self.request("POST","/api/tasks",{"raw_notice_text":title,"files":files})["task"]
+        self.assertEqual(parsed["title"],task["title"])
+        self.assertNotEqual(parsed["title"],"来文通知")
+        self.assertEqual(parsed["deadline_candidates"][0]["source"],"附件2.txt")
+        self.assertEqual(parsed["deadline_time"],"15:30")
+        self.assertEqual(task["deadline_time"],"15:30")
+        self.assertEqual(task["auto_schedule"]["start_time"],"15:30")
+        url = "/api/tasks/%d" % task["id"]
+        self.request("PUT",url,{"deadline_time":"25:00"},status=400)
+        self.request("PUT",url,{"deadline_time":"16:00"})
+        self.assertEqual(self.query("SELECT start_time FROM schedules")[0]["start_time"],"16:00")
+        sid = task["auto_schedule"]["id"]
+        self.request("PUT","/api/schedules/%d"%sid,{"start_time":"15:00"})
+        self.request("PUT",url,{"deadline_time":"11:45"})
+        self.assertEqual(self.query("SELECT start_time FROM schedules WHERE id=?",sid)[0]["start_time"],"15:00")
+
+    def test_recurring_preview_across_year_boundary(self):
+        from datetime import date
+        rule = {"freq_type":"monthly","freq_value":27,"deadline_offset_days":2}
+        periods = app.reports.next_periods(rule,app.compute_current_period_key,date(2026,12,30))
+        self.assertEqual([p["period"] for p in periods],["2026-12","2027-01","2027-02"])
+        self.assertEqual(periods[-1]["deadline"],"2027-03-01")
+        quarters = app.reports.next_periods(dict(rule,freq_type="quarterly"),
+                                              app.compute_current_period_key,date(2026,12,30))
+        self.assertEqual(quarters[1]["trigger"],"2027-03-20")
+
     def test_empty_means_empty_on_disk(self):
         for scope, folder in [("task", self.ws), ("archive", self.ws / app.ARCHIVE_ROOT_DIRNAME),
                               ("record", self.ws / app.RECORD_ROOT_DIRNAME)]:

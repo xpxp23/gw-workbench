@@ -24,7 +24,7 @@ def main():
         page.on("request", lambda r: sent.append(r.post_data_json) if
                 r.url == base + "/api/tasks" and r.method == "POST" else None)
         page.route("**/*", lambda r: r.continue_() if r.request.url.startswith(base + "/") else r.abort())
-        page.goto(base)
+        page.goto(base + "/?layout=classic")
         page.wait_for_function("typeof STATE !== 'undefined' && STATE.can_edit")
         loc = page.locator
         omni = loc("#omniText")

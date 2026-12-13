@@ -68,6 +68,7 @@ def init_memory_tables(conn: sqlite3.Connection) -> None:
             source TEXT NOT NULL DEFAULT 'user_ui',
             hit_count INTEGER NOT NULL DEFAULT 0,
             last_used_at TEXT DEFAULT '',
+            reviewed_at TEXT DEFAULT '',
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
         );
@@ -84,6 +85,8 @@ def init_memory_tables(conn: sqlite3.Connection) -> None:
             ON agent_memories(kind, enabled, priority ASC);
         """
     )
+    if "reviewed_at" not in {r[1] for r in conn.execute("PRAGMA table_info(agent_memories)")}:
+        conn.execute("ALTER TABLE agent_memories ADD COLUMN reviewed_at TEXT DEFAULT ''")
     row = conn.execute("SELECT v FROM memory_meta WHERE k = 'revision'").fetchone()
     if row is None:
         conn.execute("INSERT OR IGNORE INTO memory_meta(k, v) VALUES ('revision', '1')")
@@ -164,6 +167,7 @@ def _serialize_memory_row(row: sqlite3.Row) -> Dict[str, Any]:
         "source": d.get("source", "user_ui"),
         "hit_count": int(d.get("hit_count", 0)),
         "last_used_at": d.get("last_used_at") or "",
+        "reviewed_at": d.get("reviewed_at") or "",
         "created_at": d.get("created_at") or "",
         "updated_at": d.get("updated_at") or "",
     }
@@ -421,6 +425,8 @@ def upsert_memory(
         mem_id = cur.lastrowid
         action = "created"
 
+    reviewed_at = now if source == "user_ui" and review_status == "approved" else ""
+    conn.execute("UPDATE agent_memories SET reviewed_at=? WHERE id=?", (reviewed_at, mem_id))
     rev = bump_memory_revision(conn)
     row = conn.execute("SELECT * FROM agent_memories WHERE id = ?", (mem_id,)).fetchone()
     sync_memories_to_markdown(conn, ws_root)
@@ -473,9 +479,10 @@ def approve_memory(
     row = _find_memory_row(conn, id_or_key)
     if not row:
         raise KeyError(f"未找到记忆条目: {id_or_key}")
+    now = _now_str()
     conn.execute(
-        "UPDATE agent_memories SET review_status='approved', enabled=1, updated_at=? WHERE id=?",
-        (_now_str(), row["id"]),
+        "UPDATE agent_memories SET review_status='approved', enabled=1, updated_at=?, reviewed_at=? WHERE id=?",
+        (now, now, row["id"]),
     )
     rev = bump_memory_revision(conn)
     updated = conn.execute("SELECT * FROM agent_memories WHERE id = ?", (row["id"],)).fetchone()

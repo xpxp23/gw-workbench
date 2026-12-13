@@ -202,7 +202,7 @@ def run(page, base, width):
     page.set_default_timeout(5000)
     page.route("**/*", lambda r: r.continue_() if r.request.url.startswith(base + "/")
                and "/api/ai/" not in r.request.url else r.abort())
-    page.goto(base)
+    page.goto(base + "/?layout=classic")
     rows = page.locator(".min-list-item")
     expect(rows).to_have_count(18)
     top = rows.first.bounding_box()["y"]

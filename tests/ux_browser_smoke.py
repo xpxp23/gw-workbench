@@ -425,11 +425,16 @@ def archive_chooser_batch(page):
     ])
     expect(page.locator("#archPendingFilesBar .file-pill")).to_have_count(2)
     with page.expect_response(lambda r: r.url.endswith("/api/archives") and r.request.method == "POST") as result:
-        page.get_by_role("button", name="立即存入本包").click()
+        page.get_by_role("button", name="存资料", exact=True).click()
     assert result.value.ok, result.value.text()
     saved = result.value.json()["archive"]
     assert saved["title"] == title and sorted(f["filename"] for f in saved["files"]) == sorted(names), saved
-    print("PASS: archive chooser preserves both files when resetting the input")
+    page.locator("#archiveTarget").select_option(str(saved["id"]))
+    page.locator("#archNotesInput").fill("追加的纪要")
+    with page.expect_response(lambda r: r.url.endswith("/archives/%d/files" % saved["id"])) as extra:
+        page.locator("#archiveSubmit").click()
+    assert extra.value.ok and "追加的纪要" in extra.value.json()["archive"]["notes_md"]
+    print("PASS: multi-file archive, reset and append to selected bundle")
 
 
 def layout_flows(page):
@@ -486,7 +491,7 @@ def main():
         page.on("pageerror", lambda exc: errors.append(str(exc)))
         page.route("**/*", lambda r: r.continue_() if r.request.url.startswith(base + "/")
                    and "/api/ai/" not in r.request.url else r.abort())
-        page.goto(base)
+        page.goto(base + "/?layout=classic")
         page.wait_for_function("typeof STATE !== 'undefined' && STATE.can_edit === true")
         record_flows(page, base)
         library_flows(page)

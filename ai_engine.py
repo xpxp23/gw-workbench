@@ -614,7 +614,7 @@ _RELATIVE_DAYS = {"今天": 0, "今日": 0, "立即": 0, "明天": 1, "明日": 
 def _deadline_details(clean_text: str, now: Optional[datetime] = None, doc_kind: str = "") -> Dict[str, Any]:
     """只在同一分句内关联交付动作和期限；多阶段或非法日期交人确认。"""
     now = now or datetime.now()
-    candidates: Dict[str, str] = {}
+    candidates = {}
     warnings: List[str] = []
     if (doc_kind or _detect_doc_kind("", clean_text)) != "fyi":
         for clause in re.split(r"[。；;！!？?\n，,]+", clean_text or ""):
@@ -649,8 +649,17 @@ def _deadline_details(clean_text: str, now: Optional[datetime] = None, doc_kind:
                         or (match["unit"] in (":", "：") and not match["minute"])))):
                     warnings.append(f"日期或时间无效：{match[0].strip()}，请核对原文。")
                     continue
-                candidates.setdefault(resolved, clause[max(0, match.start()-24):match.end()+34].strip())
-    options = [{"date": d, "evidence": candidates[d]} for d in sorted(candidates)]
+                clock = ""
+                if match["hour"]:
+                    hour = int(match["hour"])
+                    if re.search(r"下午|晚上|晚|中午", match[0]) and hour < 12:
+                        hour += 12
+                    minute = int(match["minute"] or 0)
+                    if not match["minute"] and after.startswith("半"):
+                        minute = 30
+                    clock = f"{hour:02d}:{minute:02d}"
+                candidates.setdefault((resolved, clock), clause[max(0, match.start()-24):match.end()+34].strip())
+    options = [{"date": d, "time": tm, "evidence": candidates[d, tm]} for d, tm in sorted(candidates)]
     if len(options) > 1:
         warnings.insert(0, "识别到多个办理节点，请选择本事项的主截止日期。")
     return {
@@ -742,7 +751,8 @@ def _rule_based_parse_document(
     if filename and not filename.startswith("微信通知截图_"):
         stem = re.sub(r"\.[a-zA-Z0-9]+$", "", filename)
         stem = re.sub(r"^(\[[^\]]+\]|【[^】]+】|\d{4}-\d{2}-\d{2}_?)+", "", stem).strip()
-        if len(stem) >= 4:
+        if len(stem) >= 4 and not re.fullmatch(
+                r"(?:来文通知|扫描件|扫描文件|扫描文档|附件|新建文档|微信图片|通知原件|文档|image|scan)[_\d ()（）-]*", stem, re.I):
             title = stem
 
     if not title:

@@ -658,7 +658,8 @@ def maybe_auto_create_schedule_for_task(
             {
                 "title": f"【截止】{title}",
                 "start_date": deadline,
-                "all_day": True,
+                "start_time": task_dict.get("deadline_time") or "",
+                "all_day": not bool(task_dict.get("deadline_time")),
                 "participants": issuing_org,
                 "category": "节点",
                 "notes": (task_dict.get("summary") or "")[:200],

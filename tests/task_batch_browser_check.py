@@ -17,7 +17,7 @@ def main():
         errors, writes = [], []
         page.on("pageerror", lambda err: errors.append(str(err)))
         page.on("request", lambda req: writes.append(req.post_data_json) if req.url.endswith("/api/tasks/batch") else None)
-        page.goto(base)
+        page.goto(base + "/?layout=classic")
         page.set_default_timeout(5000)
         loc = page.locator
         boxes = loc("#tasksContainer .task-sel-cb")

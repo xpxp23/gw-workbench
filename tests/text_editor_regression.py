@@ -182,7 +182,7 @@ def browser_regress(port, doc_id, path):
         p = context.new_page()
         p.on("pageerror", lambda error: errors.append(str(error)))
         p.set_default_timeout(6500)
-        p.goto(base)
+        p.goto(base + "/?layout=classic")
         p.wait_for_function("typeof STATE !== 'undefined' && STATE.can_edit && STATE.workspace_root")
         p.click("#tabBtnLibrary")
         return p
@@ -312,7 +312,7 @@ def main():
         for f in (*root.glob("*.py"), root / "VERSION"):
             shutil.copyfile(f, app / f.name)
         (app / "static").mkdir()
-        shutil.copyfile(root / "static/index.html", app / "static/index.html")
+        shutil.copytree(root / "static", app / "static", dirs_exist_ok=True)
         sys.path.insert(0, tmp)
         import server as s
         assert Path(s.__file__).resolve().parent == app.resolve()

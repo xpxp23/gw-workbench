@@ -16,7 +16,7 @@ a=p.parse_args()
 src=Path(a.source).resolve()
 temp = tempfile.TemporaryDirectory()
 code=Path(temp.name)
-for name in [p.name for p in src.glob('*.py')] + ['VERSION','static/index.html']:
+for name in [p.name for p in src.glob('*.py')] + ['VERSION','static/index.html','static/desk.js','static/desk.css']:
     (code/name).parent.mkdir(exist_ok=True)
     shutil.copy(src/name,code/name)
 sys.path.insert(0,str(code))
@@ -80,7 +80,7 @@ with sync_playwright() as pw:
     page.on('pageerror',lambda e:page_errors.append(str(e)))
     page.on('console',lambda m:print('console',m.type,m.text[:200],flush=True) if m.type in ('error','warning') else None)
     page.on('response',lambda r:bust.append((r.status,r.url[len(origin):])) if '/api/' in r.url else None)
-    page.goto(origin)
+    page.goto(origin + "/?layout=classic")
     try:page.wait_for_function('()=>document.querySelectorAll("#tasksContainer [id^=task_card_]").length===40',timeout=8000)
     except Exception:
         print('api errors',bust,flush=True)

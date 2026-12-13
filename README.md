@@ -1,9 +1,16 @@
-# 🏛️ 公文与材料智能工作台 (GW-Workbench)
-**专为银河麒麟 Kylin V10 (海光 3350) 与局域网跨系统协同打造 · 六栏目四维政务知识资产平台**
+# 公文工作台 · GW-Workbench
 
-工作台办理、批量撤销和窄窗口的验收路径见[体验回归清单](docs/ux-round3-checklist.md)。
+**[3.5.0 办理指南](docs/desk-3.5.md)** · [版本](VERSION) · [快速启动](#一快速启动) · [麒麟与 Windows 运维](docs/operations.md) · [备份与恢复](docs/backup-restore.md)
 
-**安装版本：[VERSION](VERSION)** · [快速启动](#一快速启动) · [麒麟与 Windows 运维](docs/operations.md) · [备份与恢复](docs/backup-restore.md)
+主理人打开工作台，选中事项即可核对期限、查看原件、记录进展、催报和登记回执。局域网只读用户默认进入材料库。支持本地部署，基础办理与台账核对可离线完成。
+
+![新版清单与办理区，使用合成数据](docs/desk-3.5.png)
+
+“更多栏目与设置”中可进入定期报送、汇总与导出、重要记录、资料存档和记忆与规则。左下角“卡片与台账”可切回原有界面。详细改动见[办理指南](docs/desk-3.5.md)，设计依据见[3.4.1 体验审查](docs/ux-review/README.md)。
+
+升级前请先停止写入并校验完整备份。在独立目录演练，保留现场配置、数据库与工作区。新版本必须一并更新根目录 Python 模块、VERSION、启动脚本和整个 static 目录。
+
+## 早期版本记录
 
 > **历史本机版说明**：本机代码基线 = 上游 `xpxp23/gw-workbench` v3.1.0（commit ae38de40），另叠加以下本地补丁：
 > 1. `ai_engine.py` 修复关键词拆解正则里的 `\s` 非法转义（SyntaxWarning），现有反斜杠双写为 `\\"`，行为不变。

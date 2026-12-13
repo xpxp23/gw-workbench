@@ -19,7 +19,7 @@ def check(page, app, base):
     app.create_archive_record({"title": "假日统计存档", "files": [
         {"filename": "汇总样例.txt", "raw_bytes": b"fixture"}]})
 
-    page.goto(base)
+    page.goto(base + "/?layout=classic")
     loc = page.locator
     query = loc("#globalSearchInput")
     palette = loc("#searchResultsBox")

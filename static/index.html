@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
+  <link rel="icon" href="data:,">
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>公文与材料智能工作台 (GW-Workbench)</title>
@@ -3213,6 +3214,7 @@
     }
 
   </style>
+  <link rel="stylesheet" href="/desk.css">
 </head>
 <body>
   <svg id="gwIconSprite" xmlns="http://www.w3.org/2000/svg" style="display:none;">
@@ -3295,7 +3297,7 @@
         <div class="sb-brand-left">
           <svg class="ico ico-lg" style="color:#60a5fa;"><use href="#ico-gov"/></svg>
           <div class="sb-brand-titles">
-            <span class="sb-text">公文智能工作台</span>
+            <span class="sb-text">公文工作台</span>
             <span class="sb-ver" id="verBadge"></span>
           </div>
         </div>
@@ -3325,8 +3327,8 @@
           <span class="sb-nav-btn-main"><svg class="ico"><use href="#ico-library"/></svg><span class="sb-text">公文与材料库</span></span>
           <span class="sb-badge" id="libCountBadge">0</span>
         </button>
-        <button class="sb-nav-btn" id="tabBtnRecurring" title="周期性派生 (Alt+6)" aria-label="周期性派生" onclick="switchMainTab('recurring')">
-          <span class="sb-nav-btn-main"><svg class="ico"><use href="#ico-repeat"/></svg><span class="sb-text">周期性派生</span></span>
+        <button class="sb-nav-btn" id="tabBtnRecurring" title="定期报送 (Alt+6)" aria-label="定期报送" onclick="switchMainTab('recurring')">
+          <span class="sb-nav-btn-main"><svg class="ico"><use href="#ico-repeat"/></svg><span class="sb-text">定期报送</span></span>
           <span class="sb-badge" id="recCountBadge">0</span>
         </button>
         <button class="sb-nav-btn" id="tabBtnSummary" title="台账导出与总结 (Alt+7)" aria-label="台账导出与总结" onclick="switchMainTab('summary')">
@@ -3382,6 +3384,7 @@
         </div>
 
         <div class="top-actions" id="globalTools">
+          <button id="btnDesk" class="btn btn-sm" hidden onclick="Desk.layout(true)">新版工作台</button>
           <button class="btn btn-primary btn-sm" id="btnToggleOmnibox" onclick="toggleOmniboxPanel()" title="新建待办或拖入来文建档">
             <svg class="ico ico-sm"><use href="#ico-plus"/></svg> 极速建档
           </button>
@@ -3532,13 +3535,13 @@
         <div class="min-quick-bar wb-min-only" id="minQuickBar">
           <div class="min-quick-search">
             <svg class="ico ico-sm"><use href="#ico-search"/></svg>
-            <input type="text" id="minQuickFilterInput" aria-label="筛选当前待办" placeholder="筛选事项、文件名或文号" oninput="handleMinQuickFilter()" />
+            <input type="text" id="minQuickFilterInput" aria-label="筛选当前待办" placeholder="筛选事项、文件名或文号" oninput="if(!event.isComposing)handleMinQuickFilter()" oncompositionend="handleMinQuickFilter()" />
           </div>
           <div class="min-ext-pills" id="minExtPills">
             <button class="min-ext-pill active" data-ext="" onclick="setMinExtFilter('', this)">全部</button>
             <button class="min-ext-pill" data-ext="pdf" onclick="setMinExtFilter('pdf', this)">PDF</button>
-            <button class="min-ext-pill" data-ext="doc" onclick="setMinExtFilter('doc', this)">DOCX</button>
-            <button class="min-ext-pill" data-ext="xls" onclick="setMinExtFilter('xls', this)">XLS</button>
+            <button class="min-ext-pill" data-ext="doc" onclick="setMinExtFilter('doc', this)">文字文档</button>
+            <button class="min-ext-pill" data-ext="xls" onclick="setMinExtFilter('xls', this)">表格</button>
             <button class="min-ext-pill" data-ext="ofd" onclick="setMinExtFilter('ofd', this)">OFD</button>
             <button class="min-ext-pill" data-ext="img" onclick="setMinExtFilter('img', this)">图片</button>
           </div>
@@ -3618,7 +3621,7 @@
             <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;cursor:pointer;" onclick="toggleArchiveIntakeBox()">
               <div style="font-weight:700;color:var(--teal);font-size:13.5px;display:flex;align-items:center;gap:6px;">
                 <svg class="ico ico-sm"><use href="#ico-plus"/></svg>
-                <span>快速存入资料存档包（点击展开或直接拖入录音/照片/PPT/文档）</span>
+                <span>存资料 · 拖入文件，选择新建或追加</span>
               </div>
               <div style="display:flex;gap:6px;align-items:center;" onclick="event.stopPropagation()">
                 <button class="btn btn-xs" onclick="toggleArchiveIntakeBox(true); fillArchiveTodayPrefix()">填入今日前缀</button>
@@ -3626,11 +3629,14 @@
               </div>
             </div>
             <div class="arch-intake-body" style="margin-top:9px;">
+              <select id="archiveTarget" class="form-control" aria-label="新建或追加资料" style="margin-bottom:10px" onchange="updateArchiveTarget()">
+                <option value="">新建资料包</option>
+              </select>
               <div style="display:grid;grid-template-columns: 1.5fr 1fr 145px auto;gap:8px;align-items:center;flex-wrap:wrap;">
                 <input type="text" id="archTitleInput" class="form-control" placeholder="输入存档标题，如：11.17会议记录 / 11.18xx事项下沉照片..." />
                 <select id="archCatSelect" class="form-control"></select>
                 <input type="date" id="archDateInput" class="form-control" />
-                <button class="btn btn-teal" onclick="submitNewArchiveBundle()">立即存入本包</button>
+                <button class="btn btn-teal" id="archiveSubmit" onclick="submitNewArchiveBundle()">存资料</button>
               </div>
               <div style="display:grid;grid-template-columns: 1fr auto;gap:8px;margin-top:8px;align-items:start;">
                 <textarea id="archNotesInput" class="form-control" rows="2" placeholder="可选：随手写几句会议核心纪要、培训要点或现场下沉情况说明（支持直接粘贴文字或 Ctrl+V 粘贴照片）..."></textarea>
@@ -3685,8 +3691,11 @@
           </div>
 
           <input type="text" id="recTreeFilterInput" class="form-control" style="width:100%;padding:5px 9px;font-size:12.5px;margin-bottom:8px;"
-                 placeholder="速查事项名称或底数关键词..." oninput="debouncedRenderRecords()" />
+                 placeholder="速查事项名称或底数关键词..." oninput="if(!event.isComposing)debouncedRenderRecords()" oncompositionend="debouncedRenderRecords()" />
 
+          <select class="form-control" id="recordOrder" aria-label="记录范围" onchange="renderRecordsModule()">
+            <option value="">全部记录</option><option value="pinned">固定记录</option><option value="recent">本次最近查看</option>
+          </select>
           <div class="pill-group" id="recCatPillsBar" style="margin-bottom:10px;"></div>
 
           <div id="recordsTreeList"></div>
@@ -3714,7 +3723,8 @@
             <button class="btn btn-xs btn-primary" onclick="createScopeCategoryPrompt('task')" id="btnNewCat">+ 新建</button>
           </div>
           <p style="font-size:11.5px;color:var(--text-muted);margin-top:4px;">
-            拖动文件到目录可移动文件。
+            <button class="btn btn-xs" onclick="switchMainTab('archives')">资料存档</button>
+            <button class="btn btn-xs" onclick="switchMainTab('records')">重要记录</button>
           </p>
           <ul class="cat-list" id="libCategoryList"></ul>
         </aside>
@@ -3725,14 +3735,15 @@
               <button class="filter-pill active" onclick="setLibRoleFilter('', this)">全部文件</button>
               <button class="filter-pill" onclick="setLibRoleFilter('starred', this)">⭐ 常用范文/模板</button>
               <button class="filter-pill" onclick="setLibRoleFilter('draft', this)">我写的材料</button>
-              <button class="filter-pill" onclick="setLibRoleFilter('incoming', this)">上级来文原件</button>
+              <button class="filter-pill" onclick="setLibRoleFilter('incoming', this)">来文原件</button>
+              <button class="filter-pill" onclick="setLibRoleFilter('reported', this)">已报送版本</button>
               <button class="filter-pill" onclick="setLibRoleFilter('archive', this)">资料存档文件</button>
               <button class="filter-pill" onclick="setLibRoleFilter('record', this)">重要事项原件</button>
               <button class="filter-pill" onclick="setLibRoleFilter('historical', this)">历史公文归档</button>
             </div>
             <div class="pill-group">
               <input type="text" id="libQuickFilterInput" class="form-control" style="padding:4px 10px;width:170px;font-size:12.5px;"
-                     placeholder="筛选文件名或标签" aria-label="筛选材料库" oninput="debouncedRenderLibrary()" />
+                     placeholder="文件名、归属或文号" aria-label="筛选材料库" oninput="if(!event.isComposing)debouncedRenderLibrary()" oncompositionend="debouncedRenderLibrary()" />
               <div id="libEditActions" style="display:inline-flex;gap:6px;flex-wrap:wrap;">
                 <button class="btn btn-xs btn-success" onclick="openOnlineEditorNewStandalone()">在线新建材料</button>
                 <button class="btn btn-primary btn-xs" onclick="openUploadLibraryModal()">上传文件</button>
@@ -3752,6 +3763,7 @@
               <button class="btn btn-xs btn-primary" onclick="executeBatchMoveCat()">批量移入该目录</button>
               <button class="btn btn-xs" onclick="executeBatchAddTags()">批量加标签</button>
               <button class="btn btn-xs" onclick="executeBatchStar()">⭐ 设为常用范文</button>
+              <button class="btn btn-xs batch-download" id="compareFiles" hidden onclick="compareDocuments(...STATE.libSelectedIds)">对照两份材料</button>
               <button class="btn btn-xs btn-success batch-download" onclick="executeBatchDownloadZip()">批量打包下载 (.zip)</button>
               <button class="btn btn-xs btn-danger-ghost" onclick="executeBatchDelete()">批量移除</button>
             </div>
@@ -3802,7 +3814,7 @@
           <div>
             <h3>周期性 / 常态化工作自动派生引擎（周调度表 / 月度总结 / 风险会商 / 值班报送）</h3>
             <p style="font-size:13px;color:var(--text-secondary);margin-top:3px;">
-              配置好周期规则后，系统会在每个周期自动为您创建对应的事项专属文件夹，并自动关联上一期写好的定稿材料作为本期参考底稿；您也可随时点【立即派生本期事项】或【编辑】修改规则。
+              配置好周期规则后，系统会在每个周期自动为您创建对应的事项专属文件夹，并自动关联上一期写好的定稿材料作为本期参考底稿；您也可随时点【生成或查看本期事项】或【编辑】修改规则。
             </p>
           </div>
           <button class="btn btn-primary" onclick="openRecurringModal()" id="btnAddRecurring">+ 新增周期性工作规则</button>
@@ -3829,21 +3841,29 @@
     <!-- ==================== TAB 6: 台账导出与阶段总结 ==================== -->
     <section id="tabSummary" style="display:none;">
       <div style="background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:18px;box-shadow:var(--shadow);">
-        <h3 style="margin-bottom:8px;">办文与工作台账一键导出 & 阶段工作总结生成（自动融合待办台账与资料存档实绩）</h3>
-        <p style="color:var(--text-secondary);font-size:13px;margin-bottom:14px;">
-          支持导出带 UTF-8 BOM 的标准 CSV 表格（银河麒麟 WPS 表格与 Windows Excel 直接双击打开不乱码）及 Markdown 台账；或一键汇总阶段办文、会议培训及下沉存档生成阶段工作总结汇报初稿。
-        </p>
-        <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:16px;">
-          <a class="btn btn-success" href="/api/export/ledger?format=csv" target="_blank">导出 Excel/WPS 兼容台账 (.csv)</a>
-          <a class="btn" href="/api/export/ledger?format=md" target="_blank">导出 Markdown 台账 (.md)</a>
-          <span style="color:var(--border-strong);">|</span>
-          <input type="text" id="summaryPeriodInput" class="form-control" value="" placeholder="如：2026年11月阶段性" style="width:180px;" />
-          <button class="btn btn-purple" onclick="generatePeriodicSummary()">一键生成阶段工作总结初稿</button>
-          <button class="btn btn-sm" onclick="copySummaryText()">复制总结全文</button>
+        <h2>工作汇总</h2>
+        <p class="period-help">收文、办结、进展分别按事项计数。报送只计有效回执。跨期仍在办反映当前状态。</p>
+        <div class="period-controls">
+          <select id="summaryPreset" class="form-control" aria-label="统计周期" onchange="choosePeriod(this.value)">
+            <option value="week">本周</option><option value="month" selected>本月</option>
+            <option value="last">上月</option><option value="custom">自定义</option><option value="all">全库</option>
+          </select>
+          <input type="date" aria-label="开始日期" class="form-control" id="periodStart" oninput="choosePeriod('custom')">至
+          <input type="date" aria-label="结束日期" class="form-control" id="periodEnd" oninput="choosePeriod('custom')">
+          <button class="btn btn-primary" id="previewPeriod" onclick="generatePeriodicSummary()">核对范围与明细</button>
         </div>
-        <div id="summaryResultArea" class="preview-rendered-box" style="min-height:260px;">
-          点击上方“一键生成阶段工作总结初稿”，系统将自动汇总工作台中的已办结事项、推进中事项、会议培训与下沉资料存档以及您撰写的全部材料，生成规范的总结汇报初稿。
+        <div id="summarySources" aria-live="polite"></div>
+        <div id="summaryActions" hidden>
+          <button class="btn" onclick="copySummaryText()">复制汇总</button>
+          <button class="btn" onclick="exportPeriod('csv')">导出明细 CSV</button>
+          <button class="btn" onclick="exportPeriod('md')">导出汇总 Markdown</button>
+          <button class="btn" onclick="generatePeriodicSummary(true)">用已配置的 AI 整理初稿</button>
         </div>
+        <div id="summaryResultArea" class="preview-rendered-box" style="white-space:pre-wrap" hidden></div>
+        <details class="period-help"><summary>全库台账（独立于以上筛选范围）</summary>
+          <a class="btn" href="/api/export/ledger?format=csv" target="_blank">全部事项 CSV</a>
+          <a class="btn" href="/api/export/ledger?format=md" target="_blank">全部事项 Markdown</a>
+        </details>
       </div>
     </section>
 
@@ -3852,9 +3872,9 @@
       <div class="panel" style="padding:18px 20px;">
         <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
           <div>
-            <h2 style="margin:0;font-size:17px;">🧠 常驻业务记忆与红头规则库 <span id="memRevBadge" class="badge badge-normal" style="font-size:11.5px;margin-left:6px;">rev=1</span></h2>
+            <h2 style="margin:0;font-size:17px;">常用信息与模板 <span id="memRevBadge" class="badge badge-normal" style="font-size:11.5px;margin-left:6px;">rev=1</span></h2>
             <div style="font-size:12.5px;color:var(--text-muted);margin-top:4px;">
-              透明记录科室邮箱、联系电话、常用红头、发文对象与注意事项；Agent 调用时极低成本读取，口头交代修改可实时同步，你可在此随时审核、开关或编辑。
+              管理常用信息和模板。待核对的建议经批准后才会用于起草。
             </div>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
@@ -3865,6 +3885,7 @@
         <div class="mem-toolbar">
           <div class="filter-pills" id="memKindFilter">
             <button class="filter-pill active" data-kind="" onclick="setMemoryKindFilter('')">全部</button>
+            <button class="filter-pill" data-kind="pending" onclick="setMemoryKindFilter('pending')">待核对建议</button>
             <button class="filter-pill" data-kind="contact" onclick="setMemoryKindFilter('contact')">联络名片</button>
             <button class="filter-pill" data-kind="redhead" onclick="setMemoryKindFilter('redhead')">红头配置</button>
             <button class="filter-pill" data-kind="recipient" onclick="setMemoryKindFilter('recipient')">发文对象</button>
@@ -4130,9 +4151,13 @@
           <div class="form-group">
             <label for="editTaskDeadline">截止日期（留空即不设截止日期）</label>
             <input type="date" id="editTaskDeadline" class="form-control" aria-describedby="deadlineReview taskDateError" />
+            <label for="editTaskClock">截止时刻（选填）</label>
+            <input type="time" id="editTaskClock" class="form-control" />
             <span class="intake-error" id="taskDateError" role="alert"></span>
           </div>
           <div class="form-group">
+            <label for="editShortTitle">清单短标题（选填，保留完整名称）</label>
+            <input type="text" id="editShortTitle" maxlength="120" class="form-control" />
             <label for="editTaskPriority">紧急程度</label>
             <select id="editTaskPriority" class="form-control">
               <option value="普通">普通</option>
@@ -4735,7 +4760,7 @@
       <div id="customDialogMessage" style="font-size:13.5px;color:var(--text-secondary);margin-bottom:12px;line-height:1.6;"></div>
       <div class="form-group" id="customDialogInputWrap" style="display:none;">
         <input type="text" id="customDialogInput" class="form-control"
-               onkeydown="if(event.key==='Enter' && !event.isComposing) confirmCustomDialog()" />
+               onkeydown="if(event.key==='Enter' && !event.isComposing && event.keyCode!==229) confirmCustomDialog()" />
       </div>
       <div class="form-group" id="customDialogCheckWrap" style="display:none;">
         <label style="display:flex;align-items:center;gap:7px;cursor:pointer;font-size:13px;color:var(--danger);">
@@ -4762,7 +4787,7 @@
       </p>
       <div class="form-group">
         <input type="password" id="loginPwdInput" class="form-control" placeholder="输入访问密码..."
-               onkeydown="if(event.key==='Enter' && !event.isComposing) submitLogin()" />
+               onkeydown="if(event.key==='Enter' && !event.isComposing && event.keyCode!==229) submitLogin()" />
       </div>
       <button class="btn btn-primary" style="width:100%;justify-content:center;" onclick="submitLogin()">进入工作台（自动记住）</button>
     </div>
@@ -5713,6 +5738,13 @@
           if (seq !== _bootstrapSeq) return;
         }
         STATE = { ...STATE, ...data };
+        recordBodyQuery = '';
+        bodySearchSeq++;
+        recordBodyMatches.clear();
+        if (!window._initialViewSet) {
+          window._initialViewSet = true;
+          if (!STATE.can_edit && !STATE.is_localhost && window.Desk?.active()) switchMainTab('library');
+        }
         _LAST_BOOTSTRAP_AT = Date.now();
         window._LAST_STATE_HASH = data.state_hash || '';
         document.getElementById('loginModalBackdrop').style.display = 'none';
@@ -5738,7 +5770,7 @@
       }
     });
 
-    function updateSingleTaskInStateAndDOM(updatedTask) {
+    function updateSingleTaskInStateAndDOM(updatedTask, refreshCalendar = true) {
       if (!updatedTask || !updatedTask.id) return;
       const idx = STATE.tasks.findIndex(x => x.id === updatedTask.id);
       if (idx !== -1) {
@@ -5762,33 +5794,14 @@
       renderLanBanner();
 
       const cardEl = document.getElementById(`task_card_${updatedTask.id}`);
+      if (STATE.activeMainTab !== 'workbench') DIRTY_TABS.workbench = true;
       const stillMatches = doesTaskMatchCurrentFilter(updatedTask);
       let samePosition = false;
       if (cardEl && cardEl.parentNode && stillMatches && !STATE.minQuickKw && !STATE.minExtFilter) {
         const size = STATE.task_page_size || 40;
         const ordered = filteredTaskList().slice((_taskPage - 1) * size, _taskPage * size);
-        if (STATE.browseMode === 'minimal') {
-          const curMonth = localYearMonthStr();
-          const groupKey = updatedTask.is_pinned ? 'pinned' : (taskReceivedDate(updatedTask).startsWith(curMonth) ? 'month' : 'earlier');
-          const groupItems = ordered.filter(x => (x.is_pinned ? 'pinned' : (taskReceivedDate(x).startsWith(curMonth) ? 'month' : 'earlier')) === groupKey);
-          const groupIdx = groupItems.findIndex(x => x.id === updatedTask.id);
-          const domIdx = Array.prototype.indexOf.call(cardEl.parentNode.children, cardEl);
-          const wrapEl = cardEl.closest('[data-min-group]');
-          const domGroupKey = wrapEl ? wrapEl.dataset.minGroup : '';
-          if (groupIdx !== -1 && domGroupKey === groupKey) {
-            if (cardEl.parentNode.classList && cardEl.parentNode.classList.contains('min-col')) {
-              const colParent = cardEl.parentNode.parentNode;
-              const colIdx = colParent ? Array.prototype.indexOf.call(colParent.children, cardEl.parentNode) : -1;
-              samePosition = (colIdx === (groupIdx % 2) && domIdx === Math.floor(groupIdx / 2));
-            } else {
-              samePosition = (groupIdx === domIdx);
-            }
-          }
-        } else {
-          const targetIdx = ordered.findIndex(x => x.id === updatedTask.id);
-          const domIdx = Array.prototype.indexOf.call(cardEl.parentNode.children, cardEl);
-          samePosition = (targetIdx !== -1 && targetIdx === domIdx);
-        }
+        const target = ordered.findIndex(x => x.id === updatedTask.id);
+        samePosition = target !== -1 && target === Array.prototype.indexOf.call(cardEl.parentNode.children, cardEl);
       }
       if (cardEl && stillMatches && samePosition && STATE.browseMode === 'minimal') {
         const temp = document.createElement('div');
@@ -5799,12 +5812,12 @@
         temp.innerHTML = buildSingleTaskCardHtml(updatedTask);
         if (temp.firstElementChild) cardEl.replaceWith(temp.firstElementChild);
       } else {
-        renderTasks();
+        if (STATE.activeMainTab==='workbench') renderTasks();
       }
       if (STATE.drawerMode === 'task' && STATE.taskDetailId === updatedTask.id) {
         renderTaskDetailDrawer(updatedTask);
       }
-      if (typeof refreshSchedulesSilently === 'function') refreshSchedulesSilently();
+      if (refreshCalendar && typeof refreshSchedulesSilently === 'function') refreshSchedulesSilently();
     }
 
     function doesTaskMatchCurrentFilter(t) {
@@ -5821,13 +5834,14 @@
     }
 
     function renderKpiStrip() {
-      const tasks = STATE.tasks || [];
+      const category = document.getElementById('wbCatFilter').value;
+      const tasks = (STATE.tasks || []).filter(t=>(!category || t.category === category) && matchQuickFilter(t,STATE.minQuickKw,STATE.minExtFilter));
       const cntUrgent = tasks.filter(t => t.status !== 'archived' && t.deadline_info && (t.deadline_info.level === 'danger' || t.deadline_info.level === 'warning')).length;
       const cntInProgress = tasks.filter(t => t.status === 'in_progress').length;
       const cntPending = tasks.filter(t => t.status === 'pending').length;
       const cntArchived = tasks.filter(t => t.status === 'archived').length;
 
-      document.getElementById('navCntActive').textContent = cntInProgress + cntPending;
+      document.getElementById('navCntActive').textContent = (STATE.tasks||[]).filter(t=>t.status!=='archived').length;
       document.getElementById('cntActive').textContent = cntInProgress + cntPending;
       document.getElementById('cntUrgent').textContent = cntUrgent;
       document.getElementById('cntInProgress').textContent = cntInProgress;
@@ -5838,6 +5852,7 @@
     }
 
     function renderHeaderAndAuth() {
+      document.body.classList.toggle('library-reader', !STATE.can_edit && !STATE.is_localhost);
       const version = STATE.version ? 'v' + STATE.version : '';
       document.getElementById('verBadge').textContent = version;
       document.title = '公文与材料智能工作台 (GW-Workbench' + (version ? ' ' + version : '') + ')';
@@ -5931,6 +5946,7 @@
         clearTaskSelection();
       }
       STATE.activeMainTab = tab;
+      window.Desk?.sync();
       updateTaskBatchBar();
       const tabMap = {
         workbench: 'Workbench',
@@ -6201,6 +6217,7 @@
       intakeEl('omniOpenRefs').hidden = typeof openTaskReferencesFromReceipt !== 'function';
       intakeEl('omniOpenRefs').onclick = () => openTaskReferencesFromReceipt(task.id);
       intakeEl('taskCreatedNotice').hidden = !STATE.can_edit;
+      if (window.Desk?.active()) Desk.created(task);
       intakeEl('omniError').textContent = '';
     }
 
@@ -6219,9 +6236,8 @@
       updateIntakeBusy();
       if (!openModalFirst) intakeEl('taskCreatedNotice').hidden = true;
       try {
-        const first = draft.files[0] || {};
         const payload = openModalFirst
-          ? { text, filename: first.filename || '', content_base64: first.content_base64 || '', source_channel: draft.source }
+          ? { text, files:draft.files, source_channel: draft.source }
           : { raw_notice_text: text, source_channel: draft.source, auto_ai: true, review_before_create: true, files: draft.files };
         if (!openModalFirst) {
           omniAttempt = intakeOperation(omniAttempt, payload);
@@ -6328,6 +6344,7 @@
     };
 
     function taskReceivedDate(t) {
+      if (t.received_date) return t.received_date;
       const m = String(t.folder_rel_path || '').match(/(\d{4}-\d{2}-\d{2})/);
       if (m) return m[1];
       return String(t.created_at || '').slice(0, 10);
@@ -6335,7 +6352,7 @@
 
     function taskDeadlineKey(t) {
       const d = String(t.deadline || '').slice(0, 10);
-      return d || '9999-99-99';
+      return d ? d + (t.deadline_time || '24:00') : '9999-99-99';
     }
 
     function sortTaskList(list) {
@@ -6376,7 +6393,9 @@
 
     function taskFocusStatus(t) {
       if (t.status === 'archived' || !t.deadline_info) return '';
-      const days = t.deadline_info.days_left;
+      const today = localDateStr();
+      const days = t.deadline ? Math.round((Date.parse(t.deadline) - Date.parse(today)) / 86400000) : t.deadline_info.days_left;
+      if (days === 0 && t.deadline_time && t.deadline_time < new Date().toTimeString().slice(0,5)) return 'overdue';
       if (!Number.isFinite(days)) return '';
       return days < 0 ? 'overdue' : days === 0 ? 'today' : days <= 3 ? 'soon' : '';
     }
@@ -6392,8 +6411,8 @@
       const bar = document.getElementById('wbFocusBar');
       const scope = STATE.taskStatusFilter;
       const cat = document.getElementById('wbCatFilter').value;
-      const kw = STATE.browseMode === 'minimal' ? (STATE.minQuickKw || '').trim().toLowerCase() : '';
-      const ext = STATE.browseMode === 'minimal' ? STATE.minExtFilter : '';
+      const kw = (STATE.minQuickKw || '').trim().toLowerCase();
+      const ext = STATE.minExtFilter;
       const count = { overdue: 0, today: 0, soon: 0 };
       (STATE.tasks || []).forEach(t => {
         const group = taskFocusStatus(t);
@@ -6446,9 +6465,9 @@
 
       const foldLabel = document.getElementById('btnFoldAllMinLabel');
       if (foldLabel) {
-        const visible = (STATE.tasks || []).filter(doesTaskMatchCurrentFilter);
+        const visible = _visibleTaskIds.map(id => ({id}));
         const allFolded = visible.length > 0 && visible.every(t => isMinFolded(t.id));
-        foldLabel.textContent = allFolded ? '全部展开' : '全部收起';
+        foldLabel.textContent = allFolded ? '展开本页' : '收起本页';
       }
     }
 
@@ -6468,50 +6487,37 @@
     }
 
     function toggleMinFold(taskId, cardEl) {
-      if (_searchVisit?.expanded === taskId) {
-        _searchVisit.expanded = null;
-        if (STATE.minLayout === 'list') window._MIN_LIST_EXPANDED?.add(taskId);
-        else STATE.minFold = (STATE.minFold || []).filter(id => id !== taskId);
-      }
-      const targetEl = cardEl || document.getElementById(`task_card_${taskId}`);
+      const target = cardEl || document.getElementById(`task_card_${taskId}`);
+      const opening = isMinFolded(taskId);
+      if (_searchVisit?.expanded === taskId) _searchVisit.expanded = null;
       if (STATE.minLayout === 'list') {
         if (!window._MIN_LIST_EXPANDED) window._MIN_LIST_EXPANDED = new Set();
-        if (window._MIN_LIST_EXPANDED.has(taskId)) {
-          window._MIN_LIST_EXPANDED.delete(taskId);
-          if (targetEl) targetEl.classList.add('is-folded');
-        } else {
-          window._MIN_LIST_EXPANDED.add(taskId);
-          if (targetEl) targetEl.classList.remove('is-folded');
-        }
-        applyTaskToolbarState();
-        return;
+        window._MIN_LIST_EXPANDED[opening ? 'add' : 'delete'](taskId);
+      } else {
+        const set = new Set(STATE.minFold || []);
+        set[opening ? 'delete' : 'add'](taskId);
+        STATE.minFold = Array.from(set);
+        persistMinFold();
       }
-      const set = new Set(STATE.minFold || []);
-      let nowFolded = false;
-      if (set.has(taskId)) { set.delete(taskId); nowFolded = false; }
-      else { set.add(taskId); nowFolded = true; }
-      STATE.minFold = Array.from(set);
-      persistMinFold();
-      if (targetEl) {
-        targetEl.classList.toggle('is-folded', nowFolded);
-        const sumEl = targetEl.querySelector('.min-fold-sum');
-        if (sumEl) sumEl.style.display = nowFolded ? 'inline-flex' : 'none';
-      }
+      const t = STATE.tasks.find(x => x.id === taskId);
+      const focus = target?.contains(document.activeElement);
+      if (t && target) target.outerHTML = STATE.minLayout === 'grid' ? buildMinimalTaskCardHtml(t) : buildMinimalListItemHtml(t);
+      if (focus) document.querySelector(`#task_card_${taskId} .min-toggle`)?.focus({preventScroll:true});
       applyTaskToolbarState();
     }
 
     function toggleAllMinFold() {
-      const visible = sortTaskList((STATE.tasks || []).filter(doesTaskMatchCurrentFilter));
+      const visible = _visibleTaskIds.map(id => ({id}));
       const allFolded = visible.length > 0 && visible.every(t => isMinFolded(t.id));
       if (STATE.minLayout === 'list') {
         if (!window._MIN_LIST_EXPANDED) window._MIN_LIST_EXPANDED = new Set();
         if (allFolded) visible.forEach(t => window._MIN_LIST_EXPANDED.add(t.id));
-        else window._MIN_LIST_EXPANDED.clear();
+        else visible.forEach(t => window._MIN_LIST_EXPANDED.delete(t.id));
         document.querySelectorAll('#tasksContainer .min-list-item').forEach(el => {
           el.classList.toggle('is-folded', !allFolded);
         });
-        applyTaskToolbarState();
-        showToast(allFolded ? '已展开全部事项文件区' : '已收起全部事项为单行速查');
+        renderTasks();
+        showToast(allFolded ? '已展开本页文件区' : '已收起本页文件区');
         return;
       }
       if (allFolded) {
@@ -6524,7 +6530,7 @@
       document.querySelectorAll('#tasksContainer .min-card').forEach(el => {
         el.classList.toggle('is-folded', !allFolded);
       });
-      applyTaskToolbarState();
+      renderTasks();
       showToast(allFolded ? '已展开全部卡片' : '已收起全部卡片');
     }
 
@@ -6933,14 +6939,14 @@
                  ondragleave="onDropZoneLeave(event, this)"
                  ondrop="handleFileColDrop(event, ${t.id}, 'incoming', '')">
               <div class="min-file-block-title blk-incoming">${ico('file')} 来文通知原件 <span class="min-count">${inc.length}</span></div>
-              ${buildMinimalFileRows(inc, STATE.can_edit ? '无来文原件（可拖文件到此处）' : '无来文原件', t.id, 6, false, t)}
+              ${folded ? '' : buildMinimalFileRows(inc, STATE.can_edit ? '无来文原件（可拖文件到此处）' : '无来文原件', t.id, 6, false, t)}
             </div>
             <div class="min-file-block" data-drop-label="松手存入【我写的材料】"
                  ondragover="onDropZoneOver(event, this)"
                  ondragleave="onDropZoneLeave(event, this)"
                  ondrop="handleFileColDrop(event, ${t.id}, 'draft', '')">
               <div class="min-file-block-title blk-draft">${ico('edit')} 我写的材料 <span class="min-count">${draft.length}</span></div>
-              ${buildMinimalFileRows(draft, STATE.can_edit ? '暂未放入材料（可拖文件或文件夹到此处）' : '暂未放入材料', t.id, 6, true, t)}
+              ${folded ? '' : buildMinimalFileRows(draft, STATE.can_edit ? '暂未放入材料（可拖文件或文件夹到此处）' : '暂未放入材料', t.id, 6, true, t)}
             </div>
           </div>
         </article>
@@ -6986,7 +6992,7 @@
               <div class="min-file-block-title blk-incoming">
                 ${ico('file')} 来文通知原件 <span class="min-count">${inc.length}</span>
               </div>
-              ${buildMinimalFileRows(inc, STATE.can_edit ? '无来文原件（可拖文件到此处）' : '无来文原件', t.id, 4, false, t)}
+              ${folded ? '' : buildMinimalFileRows(inc, STATE.can_edit ? '无来文原件（可拖文件到此处）' : '无来文原件', t.id, 4, false, t)}
             </div>
             <div class="min-file-block" data-drop-label="松手存入【我写的材料】"
                  ondragover="onDropZoneOver(event, this)"
@@ -6995,7 +7001,7 @@
               <div class="min-file-block-title blk-draft">
                 ${ico('edit')} 我写的材料 <span class="min-count">${draft.length}</span>
               </div>
-              ${buildMinimalFileRows(draft, STATE.can_edit ? '暂未放入材料（可拖文件或文件夹到此处）' : '暂未放入材料', t.id, 4, true, t)}
+              ${folded ? '' : buildMinimalFileRows(draft, STATE.can_edit ? '暂未放入材料（可拖文件或文件夹到此处）' : '暂未放入材料', t.id, 4, true, t)}
             </div>
           </div>
         </article>
@@ -7014,31 +7020,9 @@
         draftTotal += (t.drafted_files || []).length;
       });
 
-      // 按 置顶 / 本月 / 更早 插入轻量时间分组分隔条
-      const curMonth = localYearMonthStr();
-      const groups = [
-        { key: 'pinned', label: '置顶事项', items: [] },
-        { key: 'month', label: `本月 (${curMonth})`, items: [] },
-        { key: 'earlier', label: '更早事项', items: [] }
-      ];
-      list.forEach(t => {
-        if (t.is_pinned) groups[0].items.push(t);
-        else if (taskReceivedDate(t).startsWith(curMonth)) groups[1].items.push(t);
-        else groups[2].items.push(t);
-      });
-
-      const isGrid = STATE.minLayout === 'grid';
-      const nonEmptyGroups = groups.filter(g => g.items.length > 0);
-      const bodyHtml = nonEmptyGroups.map(g => {
-        const sep = nonEmptyGroups.length > 1 ? `<div class="min-group-sep">${escapeHtml(g.label)} (${g.items.length})</div>` : '';
-        if (isGrid) {
-          const leftCol = [], rightCol = [];
-          g.items.forEach((it, idx) => (idx % 2 === 0 ? leftCol : rightCol).push(buildMinimalTaskCardHtml(it)));
-          return `${sep}<div class="min-grid-cols" data-min-group="${g.key}"><div class="min-col">${leftCol.join('')}</div><div class="min-col">${rightCol.join('')}</div></div>`;
-        }
-        return `${sep}<div class="min-list-wrap" data-min-group="${g.key}">${g.items.map(buildMinimalListItemHtml).join('')}</div>`;
-      }).join('');
-
+      const grid = STATE.minLayout === 'grid';
+      const bodyHtml = `<div class="${grid ? 'min-grid-cols' : 'min-list-wrap'}" data-min-group="all">
+        ${list.map(grid ? buildMinimalTaskCardHtml : buildMinimalListItemHtml).join('')}</div>`;
       container.innerHTML = `
         <div class="min-bar">
           <span>共 <b>${allMatches.length}</b> 个事项 · 来文原件 <b>${incTotal}</b> 份 · 我写的材料 <b>${draftTotal}</b> 份
@@ -7066,22 +7050,15 @@
       if (ext && !files.some(f => matchExtFilter(f.filename, ext))) return false;
       if (!kw) return true;
       const names = files.map(f => `${f.filename} ${f.sub_folder || ''}`).join(' ');
-      return `${t.title} ${t.category || ''} ${t.issuing_org || ''} ${t.doc_number || ''} ${names}`.toLowerCase().includes(kw);
+      return `${t.title} ${t.short_title || ''} ${t.category || ''} ${t.issuing_org || ''} ${t.doc_number || ''} ${names}`.toLowerCase().includes(kw);
     }
 
     function filteredTaskList() {
       let list = (STATE.tasks || []).filter(doesTaskMatchCurrentFilter);
-      const minimal = STATE.browseMode === 'minimal';
-      const kw = minimal ? (STATE.minQuickKw || '').trim().toLowerCase() : '';
-      const ext = minimal ? STATE.minExtFilter : '';
+      const kw = (STATE.minQuickKw || '').trim().toLowerCase();
+      const ext = STATE.minExtFilter;
       if (kw || ext) list = list.filter(t => matchQuickFilter(t, kw, ext));
-      list = sortTaskList(list);
-      if (!minimal) return list;
-      // 先做全局分组再切页；否则“本月”会被分散到历史组后面，定位也会偏移。
-      const month = localYearMonthStr();
-      const groups = [[], [], []];
-      for (const t of list) groups[t.is_pinned ? 0 : taskReceivedDate(t).startsWith(month) ? 1 : 2].push(t);
-      return groups[0].concat(groups[1], groups[2]);
+      return sortTaskList(list);
     }
 
     function resetTaskFilters() {
@@ -7125,7 +7102,7 @@
     async function renderTasks(options = {}) {
       const seq = ++_taskRenderSeq;
       applyBrowseModeChrome();
-      updateTaskFocus();
+      renderKpiStrip();
       applyTaskToolbarState();
       let list = filteredTaskList();
       const container = document.getElementById('tasksContainer');
@@ -7155,6 +7132,7 @@
           if (seq !== _taskRenderSeq) return false;
           container.removeAttribute('aria-busy');
           updateTaskBatchBar();
+          if (window.Desk?.active()) Desk.error(err);
           container.innerHTML = `<div role="alert">${escapeHtml(err.message || '本页未能加载')}
             <button class="btn btn-sm" onclick="loadBootstrap()">刷新重试</button></div>`;
           return false;
@@ -7163,7 +7141,11 @@
       if (seq !== _taskRenderSeq) return false;
       container.removeAttribute('aria-busy');
       _visibleTaskIds = page.map(t => t.id);
-      if (!page.length) {
+      applyTaskToolbarState();
+      if (window.Desk?.active()) {
+        container.replaceChildren();
+        Desk.render(page, list, options, pager);
+      } else if (!page.length) {
         container.innerHTML = taskEmptyHtml();
       } else if (STATE.browseMode === 'minimal') {
         renderMinimalBrowse(page, list);
@@ -7172,7 +7154,7 @@
       } else {
         container.innerHTML = '<div class="tasks-grid">' + page.map(buildSingleTaskCardHtml).join('') + '</div>';
       }
-      if (pager) {
+      if (pager && !window.Desk?.active()) {
         container.insertAdjacentHTML('afterbegin', pager);
         container.insertAdjacentHTML('beforeend', pager);
       }
@@ -7318,7 +7300,7 @@
         <li class="chk-item ${c.done ? 'done' : ''}">
           <div class="chk-item-left">
             <input type="checkbox" aria-label="完成：${escapeHtml(c.text)}" ${c.done ? 'checked' : ''} ${STATE.can_edit ? '' : 'disabled'}
-              onchange="toggleCheckItem(${t.id}, '${escapeJsAttr(c.id)}')" />
+              onchange="toggleCheckItem(${t.id}, '${escapeJsAttr(c.id)}', this)" />
             <span class="chk-text" ${STATE.can_edit ? `ondblclick="startInlineEditCheckItem(this, ${t.id}, '${escapeJsAttr(c.id)}')" title="双击直接修改文字"` : ''}>${escapeHtml(c.text)}</span>
           </div>
           ${STATE.can_edit ? `
@@ -7376,7 +7358,7 @@
               <a class="btn btn-xs" href="/api/tasks/${t.id}/zip" title="打包下载本事项全部文件 (.zip)">打包下载</a>
               ${STATE.can_edit ? `
                 <select class="form-control" style="padding:2px 6px;font-size:12px;width:auto;font-weight:600;"
-                        onchange="quickChangeStatus(${t.id}, this.value)">
+                        onchange="quickChangeStatus(${t.id}, this.value, this)">
                   <option value="pending" ${t.status === 'pending' ? 'selected' : ''}>待办</option>
                   <option value="in_progress" ${t.status === 'in_progress' ? 'selected' : ''}>进行中</option>
                   <option value="archived" ${t.status === 'archived' ? 'selected' : ''}>办结归档</option>
@@ -7416,8 +7398,8 @@
               </div>
               ${STATE.can_edit ? `
                 <div class="inline-input-row">
-                  <input type="text" class="inline-input" id="chkInput_${t.id}" placeholder="+ 补充待办细项，回车保存..."
-                         onkeydown="if(event.key==='Enter' && !event.isComposing) appendCheckItem(${t.id}, this)" />
+                  <input type="text" class="inline-input" id="chkInput_${t.id}" data-note="check" data-task-id="${t.id}" value="${escapeHtml(taskDraft(t.id).check || '')}" placeholder="+ 补充待办细项，回车保存..."
+                         onkeydown="if(event.key==='Enter' && !event.isComposing && event.keyCode!==229) appendCheckItem(${t.id}, this)" />
                 </div>
               ` : ''}
             </div>
@@ -7436,8 +7418,8 @@
               </div>
               ${STATE.can_edit ? `
                 <div class="inline-input-row">
-                  <input type="text" class="inline-input" id="progInput_${t.id}" placeholder="随手记一句最新进展，回车即存..."
-                         onkeydown="if(event.key==='Enter' && !event.isComposing) quickAppendProgress(${t.id})" />
+                  <input type="text" class="inline-input" id="progInput_${t.id}" data-note="progress" data-task-id="${t.id}" value="${escapeHtml(taskDraft(t.id).progress || '')}" placeholder="随手记一句最新进展，回车即存..."
+                         onkeydown="if(event.key==='Enter' && !event.isComposing && event.keyCode!==229) quickAppendProgress(${t.id})" />
                   <button class="btn btn-xs btn-primary" onclick="quickAppendProgress(${t.id})">记录</button>
                 </div>
               ` : ''}
@@ -7531,14 +7513,14 @@
                       <div style="font-size:11.5px;color:var(--text-muted);">${escapeHtml(t.source_channel)} ${escapeHtml(t.doc_number || '')}</div>
                     </td>
                     <td style="max-width:340px;">
-                      <div style="font-weight:700;cursor:pointer;" onclick="openEditTaskModal(${t.id})">${escapeHtml(t.title)}</div>
+                      <button class="task-text-button" style="font-weight:700;" onclick="openTaskDetailDrawer(${t.id})">${escapeHtml(t.title)}</button>
                       <div style="font-size:12px;color:var(--text-secondary);margin-top:2px;">${escapeHtml(t.summary || '')}</div>
                     </td>
                     <td style="min-width:220px;">
                       <div style="font-size:12px;margin-bottom:4px;">${escapeHtml(latestProg)}</div>
                       ${STATE.can_edit ? `
-                        <input type="text" class="inline-input" style="width:100%;" placeholder="+ 回车追加进展..."
-                               onkeydown="if(event.key==='Enter' && !event.isComposing) quickAppendProgressFromEl(${t.id}, this)" />
+                        <input type="text" class="inline-input" style="width:100%;" placeholder="+ 回车追加进展..." data-note="progress" data-task-id="${t.id}" value="${escapeHtml(taskDraft(t.id).progress || '')}"
+                               onkeydown="if(event.key==='Enter' && !event.isComposing && event.keyCode!==229) quickAppendProgressFromEl(${t.id}, this)" />
                       ` : ''}
                     </td>
                     <td>
@@ -7580,7 +7562,7 @@
       note.scroll = body.scrollTop;
       for (const el of body.querySelectorAll('[data-note]')) {
         const field = el.dataset.note;
-        note[field] = el.value;
+        if (field === "query") note[field] = el.value;
         if (el === document.activeElement) {
           note.focus = field;
           note.selection = [el.selectionStart, el.selectionEnd];
@@ -7605,6 +7587,7 @@
       body.dataset.notesKey = key;
       for (const el of body.querySelectorAll('[data-note]')) {
         const field = el.dataset.note;
+        el.dataset.taskId = id;
         el.value = note[field] || '';
         if (focusField === field) {
           el.focus({preventScroll:true});
@@ -7618,32 +7601,63 @@
       });
     }
 
+    function taskDraft(id) {
+      const key = taskNoteKey(id);
+      if (!_taskNotes.has(key)) _taskNotes.set(key, {});
+      return _taskNotes.get(key);
+    }
+
+    function syncDraftInputs(id, field, value, source) {
+      document.querySelectorAll(`[data-task-id="${id}"][data-note="${field}"]`).forEach(el => {
+        if (el !== source) el.value = value;
+      });
+      window.Desk?.draftChanged(id);
+    }
+
+    document.addEventListener('input', ev => {
+      const el = ev.target, field = el.dataset.note, id = Number(el.dataset.taskId);
+      if (!id || !['progress','check'].includes(field)) return;
+      const note = taskDraft(id);
+      note[field] = el.value;
+      note[field+'Op'] = null;
+      note[field+'Failed'] = false;
+      syncDraftInputs(id, field, el.value, el);
+    });
+
     async function submitTaskNote(taskId, el) {
-      const raw = el.value;
-      const field = el.dataset.note;
-      const key = taskNoteKey(taskId);
+      if (!el || !STATE.can_edit) return;
+      const raw = el.value, field = el.dataset.note, key = taskNoteKey(taskId);
       const requestKey = key + ':' + field;
       if (!raw.trim() || _noteRequests.has(requestKey)) return;
-      stashTaskNotes();
+      const note = taskDraft(taskId);
+      const data = field === 'check' ? {append_check_text: raw.trim()} : {append_progress: raw.trim()};
+      note[field] = raw;
+      const op = note[field+'Op'] = intakeOperation(note[field+'Op'], data);
+      data.operation_id = op.id;
       _noteRequests.add(requestKey);
+      window.Desk?.draftChanged(taskId);
       try {
-        const data = field === 'check' ? {append_check_text: raw.trim()} : {append_progress: raw.trim()};
-        const res = await apiFetch(`/api/tasks/${taskId}`, {method: 'PUT', body: JSON.stringify(data)});
-        const note = _taskNotes.get(key);
-        // 异步请求结束时控件可能已经重画、正在写下一条或已经切换到另一事项。
-        if (note && note[field] === raw) note[field] = '';
+        const res = await apiFetch(`/api/tasks/${taskId}`, {method:'PUT', body:JSON.stringify(data)});
+        if (res?.task?.id !== taskId) throw new Error('未收到事项确认');
         if (key !== taskNoteKey(taskId)) return;
-        const body = document.getElementById('taskDetailBody');
-        if (body.dataset.notesKey === key) {
-          const input = body.querySelector(`[data-note="${field}"]`);
-          if (input && input.value === raw) input.value = '';
+        if (note[field+'Op'] === op && note[field] === raw) {
+          note[field] = '';
+          note[field+'Failed'] = false;
+          note[field+'Op'] = null;
+          syncDraftInputs(taskId, field, '');
         }
-        updateSingleTaskInStateAndDOM(res.task);
+        const focused = document.activeElement === el;
+        updateSingleTaskInStateAndDOM(res.task, false);
+        if (focused && el.id) document.getElementById(el.id)?.focus({preventScroll:true});
         showToast(field === 'check' ? '已添加待办细项' : '进展已记录');
+        return true;
       } catch (err) {
+        if (note[field+'Op']===op) note[field+'Failed']=true;
         showToast('操作失败，输入已保留，请核对后重试：' + (err.message || err));
+        return false;
       } finally {
         _noteRequests.delete(requestKey);
+        window.Desk?.draftChanged(taskId);
       }
     }
 
@@ -7898,12 +7912,28 @@
       });
     }
 
-    async function toggleCheckItem(taskId, checkId) {
-      const res = await apiFetch(`/api/tasks/${taskId}`, {
-        method: 'PUT',
-        body: JSON.stringify({ toggle_check_id: checkId })
-      });
-      updateSingleTaskInStateAndDOM(res.task);
+    const pendingChecks = new Set();
+    async function toggleCheckItem(taskId, checkId, el) {
+      const item = STATE.tasks.find(t => t.id === taskId)?.checklist?.find(c => c.id === checkId);
+      if (!item || !STATE.can_edit) return;
+      const before = !!item.done;
+      if (el) el.checked = before;
+      if (pendingChecks.has(taskId)) return;
+      pendingChecks.add(taskId);
+      if (el) el.disabled = true;
+      try {
+        const res = await apiFetch(`/api/tasks/${taskId}`, {
+          method:'PUT', body:JSON.stringify({set_check:{id:checkId, before, done:!before, text:item.text}})
+        });
+        if (!res?.task) throw new Error('未收到更新确认');
+        updateSingleTaskInStateAndDOM(res.task, false);
+      } catch (err) {
+        showToast('勾选未确认，请核对后重试。' + err.message);
+        await refreshSingleTask(taskId).catch(() => {});
+      } finally {
+        pendingChecks.delete(taskId);
+        if (el) el.disabled = false;
+      }
     }
 
     async function editCheckItemPrompt(taskId, checkId) {
@@ -8035,43 +8065,10 @@
       });
     }
 
-    async function appendCheckItem(taskId, inputEl) {
-      const val = inputEl.value.trim();
-      if (!val || inputEl.dataset.submitting === '1') return;
-      inputEl.dataset.submitting = '1';
-      try {
-        const res = await apiFetch(`/api/tasks/${taskId}`, {
-          method: 'PUT',
-          body: JSON.stringify({ append_check_text: val })
-        });
-        inputEl.value = '';
-        updateSingleTaskInStateAndDOM(res.task);
-        const nextInp = document.getElementById(`chkInput_${taskId}`);
-        if (nextInp) nextInp.focus();
-        showToast('已添加待办细项');
-      } finally {
-        inputEl.dataset.submitting = '0';
-      }
-    }
+    function appendCheckItem(taskId, el) { return submitTaskNote(taskId, el); }
 
-    async function quickAppendProgress(taskId) {
-      const el = document.getElementById(`progInput_${taskId}`);
-      if (!el || !el.value.trim() || el.dataset.submitting === '1') return;
-      const text = el.value.trim();
-      el.dataset.submitting = '1';
-      try {
-        const res = await apiFetch(`/api/tasks/${taskId}`, {
-          method: 'PUT',
-          body: JSON.stringify({ append_progress: text })
-        });
-        el.value = '';
-        updateSingleTaskInStateAndDOM(res.task);
-        const nextEl = document.getElementById(`progInput_${taskId}`);
-        if (nextEl) nextEl.focus();
-        showToast('进展已记录并同步到本地说明文件');
-      } finally {
-        el.dataset.submitting = '0';
-      }
+    function quickAppendProgress(taskId) {
+      return submitTaskNote(taskId, document.getElementById(`progInput_${taskId}`));
     }
 
     function openInlineDeadlinePicker(badgeEl, taskId, curDate) {
@@ -8187,15 +8184,23 @@
       function update(includeHidden) {
         targets = includeHidden ? chosen : here;
         list.textContent = '';
+        const blocked = (deleting || label==='办结归档') && targets.some(t=>taskDraft(t.id).check || taskDraft(t.id).progress);
         for (const t of targets) {
           const item = document.createElement('li');
           item.textContent = (visible.has(t.id) ? '' : '〔隐藏〕') + t.title + ' · #' + t.id;
+          if (blocked && (taskDraft(t.id).check || taskDraft(t.id).progress)) item.textContent+=' · 请先处理草稿';
+          if (label==='办结归档') {
+            const n = STATE.tasks.find(x=>x.id===t.id)?.checklist?.filter(c=>!c.done).length;
+            const links = (STATE.schedules||[]).filter(s=>Number(s.task_id)===t.id && !s.is_deleted && s.status==='pending');
+            if (n) item.textContent+=' · 未完成细项 '+n;
+            if (links.length) item.textContent+=' · 将完成关联日程 '+links.length+' 条';
+          }
           list.appendChild(item);
         }
         if (!targets.length) list.textContent = '当前页没有勾选项。要处理其他页或已筛掉的事项，请先勾选“包含隐藏项”。';
         const verb = label.startsWith('移至 ') ? '移动' : label;
         confirm.textContent = `确认${verb}（${targets.length} 项）`;
-        confirm.disabled = !targets.length;
+        confirm.disabled = !targets.length || blocked;
       }
       if (hidden) {
         const include = document.createElement('label');
@@ -8210,6 +8215,7 @@
       const result = await dialog;
       confirm.disabled = false;
       if (!result || !result.confirmed || !targets.length) return null;
+      if ((deleting || label==='办结归档') && targets.some(t=>taskDraft(t.id).check || taskDraft(t.id).progress)) return null;
       return {task_ids: targets.map(t => t.id), expected_tasks: targets, delete_disk: !!result.checked};
     }
 
@@ -8253,8 +8259,10 @@
         const res = await apiFetch('/api/tasks/batch', {method:'POST',
           body: JSON.stringify({action: 'undo_archive', undo_token: _archiveReceipt.token})});
         if (!res.ok) throw new Error('服务未确认本次撤销，请刷新核对');
+        const restoredId = _archiveReceipt?.taskId;
         rememberArchiveReceipt(null);
         await loadBootstrap();
+        if (restoredId && window.Desk?.active()) await Desk.go(restoredId);
         showToast(`已撤销本次归档，${res.updated_count} 项已恢复原状态`);
       } catch (err) {
         showToast(err.message || '撤销未完成，请核对列表。', 5500);
@@ -8277,25 +8285,23 @@
       return batchTasksAction('delete');
     }
 
-    async function quickAppendProgressFromEl(taskId, el) {
-      const text = el.value.trim();
-      if (!text) return;
-      el.value = '';
-      const res = await apiFetch(`/api/tasks/${taskId}`, {
-        method: 'PUT',
-        body: JSON.stringify({ append_progress: text })
-      });
-      updateSingleTaskInStateAndDOM(res.task);
-      showToast('进展已记录');
-    }
+    function quickAppendProgressFromEl(taskId, el) { return submitTaskNote(taskId, el); }
 
-    async function quickChangeStatus(taskId, newStatus) {
-      const res = await apiFetch(`/api/tasks/${taskId}`, {
-        method: 'PUT',
-        body: JSON.stringify({ status: newStatus })
-      });
-      updateSingleTaskInStateAndDOM(res.task);
-      showToast(newStatus === 'archived' ? '已标记为完成归档！' : '状态已更新');
+    async function quickChangeStatus(taskId, newStatus, el) {
+      const t = STATE.tasks.find(x => x.id === taskId);
+      if (!t) return;
+      if (el) { el.value = t.status; el.disabled = true; }
+      try {
+        if (newStatus === 'archived' && window.Desk) return await Desk.finish(t);
+        const res = await apiFetch(`/api/tasks/${taskId}`, {
+          method: 'PUT', body: JSON.stringify({status:newStatus})
+        });
+        updateSingleTaskInStateAndDOM(res.task);
+        showToast('状态已更新');
+      } catch (err) {
+        showToast('状态未确认，请核对后重试。' + err.message);
+        await refreshSingleTask(taskId).catch(() => {});
+      } finally { if (el) el.disabled = false; }
     }
 
     async function toggleTaskPin(taskId, isPinned) {
@@ -8500,7 +8506,20 @@
       `).join('');
     }
 
+    function updateArchiveTarget() {
+      const append = !!intakeEl('archiveTarget').value;
+      for (const id of ['archTitleInput','archCatSelect','archDateInput','archTagsInput']) intakeEl(id).disabled = append;
+      intakeEl('archiveSubmit').textContent = append ? '追加到所选包' : '存资料';
+    }
+
     async function submitNewArchiveBundle() {
+      const submit = intakeEl('archiveSubmit');
+      if (submit.disabled) return;
+      submit.disabled = true;
+      try { await saveArchiveBundle(); } finally { submit.disabled = false; }
+    }
+
+    async function saveArchiveBundle() {
       let title = document.getElementById('archTitleInput').value.trim();
       const cat = document.getElementById('archCatSelect').value;
       const archDate = document.getElementById('archDateInput').value || localDateStr();
@@ -8508,6 +8527,18 @@
       const rawTags = document.getElementById('archTagsInput').value.trim();
       const tags = rawTags ? rawTags.split(/[\s,，、]+/).filter(Boolean) : [];
 
+      const target = intakeEl('archiveTarget');
+      if (target.value) {
+        if (!STATE.archPendingFiles.length && !notes) return showToast('请先选择文件或填写要追加的说明');
+        const dest = target.value, files = STATE.archPendingFiles.slice();
+        await apiFetch('/api/archives/'+dest+'/files', {method:'POST',body:JSON.stringify({files,notes_append:notes})});
+        STATE.archPendingFiles = STATE.archPendingFiles.filter(x=>!files.includes(x));
+        if (intakeEl('archNotesInput').value.trim()===notes) intakeEl('archNotesInput').value='';
+        renderArchivePendingFiles();
+        await refreshSingleArchive(Number(dest));
+        showToast('已追加至所选资料包');
+        return;
+      }
       if (!title && STATE.archPendingFiles.length === 0 && !notes) {
         showToast('请输入存档标题（如 11.17会议记录）或拖入要存档的文件');
         return;
@@ -8546,6 +8577,27 @@
       renderArchives();
     }
 
+    // 目录、全库检索仍可直达深处条目，首屏只创建一批 DOM 节点。
+    const visibleRange = {archives: {}, records: {}};
+    function pageSliceFor(kind, rows, scope, targetId) {
+      const view=visibleRange[kind];
+      if(view.scope!==scope){view.scope=scope;view.limit=80;}
+      const index=rows.findIndex(row=>row.id===targetId);
+      if(index>=view.limit)view.limit=Math.ceil((index+1)/80)*80;
+      return rows.slice(0,view.limit);
+    }
+    function appendMoreButton(kind, container, count) {
+      const view=visibleRange[kind];
+      if(view.limit>=count)return;
+      const more=document.createElement('button');
+      more.className='btn btn-sm';
+      more.textContent='再显示 '+Math.min(80,count-view.limit)+' 条 · 共 '+count+' 条';
+      more.onclick=()=>{
+        view.limit+=80;
+        if(kind==='archives')renderArchives();else renderRecordsModule();
+      };
+      container.appendChild(more);
+    }
     function renderArchives() {
       const catListEl = document.getElementById('archiveCategoryList');
       const allArchives = STATE.archives || [];
@@ -8580,6 +8632,14 @@
       });
       if (catListEl) catListEl.innerHTML = catHtml;
 
+      const target = intakeEl('archiveTarget'), dest = target.value;
+      target.innerHTML = '<option value="">新建资料包</option>' + allArchives.map(a=>
+        `<option value="${a.id}">追加 · ${escapeHtml(a.archive_date)} · ${escapeHtml(a.title)} · #${a.id}</option>`).join('');
+      if (dest && !allArchives.some(a=>String(a.id)===dest)) {
+        target.add(new Option('目标资料包已移除，请重新选择',dest));
+      }
+      target.value = dest;
+      updateArchiveTarget();
       const dateInp = document.getElementById('archDateInput');
       if (dateInp && !dateInp.value) dateInp.value = localDateStr();
 
@@ -8593,6 +8653,9 @@
         return true;
       });
 
+      if (!localStorage.getItem('gw_arch_mode')) {
+        STATE.archMode=filtered.some(a=>a.images?.length) ? 'card' : 'dense';
+      }
       document.getElementById('archCurrentCatTitle').textContent = STATE.archCategoryFilter ? `${STATE.archCategoryFilter}` : '全部资料存档包（按时间轴倒序）';
       document.getElementById('archFilteredCountBadge').textContent = `${filtered.length} 包`;
 
@@ -8606,9 +8669,11 @@
       // 置顶、追加附件等会重建卡片。保留当前控件，也更新抽屉关闭时的返回目标。
       const focused = document.activeElement;
       const opener = _layerReturnFocus.get(_drawerLayer);
+      const visibleArchives=pageSliceFor('archives',filtered,JSON.stringify([STATE.archCategoryFilter,kw]),STATE.archDetailId);
       container.innerHTML = STATE.archView === 'group'
-        ? renderArchiveGroupsHtml(filtered, kw)
-        : `<div class="arch-grid ${STATE.archMode === 'dense' ? 'dense' : ''}">${filtered.map(a => archTileHtml(a, kw)).join('')}</div>`;
+        ? renderArchiveGroupsHtml(visibleArchives, kw)
+        : `<div class="arch-grid ${STATE.archMode === 'dense' ? 'dense' : ''}">${visibleArchives.map(a => archTileHtml(a, kw)).join('')}</div>`;
+      appendMoreButton('archives',container,filtered.length);
       for (const target of [focused, opener]) {
         const tile = target?.closest('.arch-tile');
         if (!tile) continue;
@@ -8702,8 +8767,8 @@
       if (vids.length) typeParts.push(`视 ${vids.length}`);
       if (docs.length) typeParts.push(`文 ${docs.length}`);
       if (typeParts.length) chips.push(`<span class="arch-chip">${typeParts.join(' · ')}</span>`);
-      if (notes) chips.push(`<span class="arch-chip">${notes.length} 字</span>`);
-      if (total === 0) chips.push(`<span class="arch-chip" style="color:var(--warning);">空包</span>`);
+      // 优先展示纪要与日期，字数无需常驻。
+      if (total === 0 && !notes) chips.push(`<span class="arch-chip" style="color:var(--warning);">空包</span>`);
 
       const isActive = STATE.archDetailId === a.id;
       return `
@@ -8842,7 +8907,7 @@
         <li class="chk-item ${c.done ? 'done' : ''}">
           <div class="chk-item-left">
             <input type="checkbox" aria-label="完成：${escapeHtml(c.text)}" ${c.done ? 'checked' : ''} ${STATE.can_edit ? '' : 'disabled'}
-              onchange="toggleCheckItem(${t.id}, '${escapeJsAttr(c.id)}')" />
+              onchange="toggleCheckItem(${t.id}, '${escapeJsAttr(c.id)}', this)" />
             <span class="chk-text" ${STATE.can_edit ? `ondblclick="startInlineEditCheckItem(this, ${t.id}, '${escapeJsAttr(c.id)}')" title="双击直接修改文字"` : ''}>${escapeHtml(c.text)}</span>
           </div>
           ${STATE.can_edit ? `
@@ -8881,7 +8946,7 @@
           <span class="badge ${badgeClass} ${STATE.can_edit ? 'badge-clickable task-key-action' : ''}" ${STATE.can_edit ? `role="button" tabindex="0" onclick="openInlineDeadlinePicker(this, ${t.id}, '${escapeJsAttr(t.deadline || '')}')" title="点击快速修改截止日期"` : ''}>${escapeHtml(dl.label)}</span>
           ${STATE.can_edit ? `
             <span class="badge ${t.priority === '紧急' ? 'badge-danger' : (t.priority === '重要' ? 'badge-warning' : 'badge-priority-normal')} badge-clickable task-key-action" role="button" tabindex="0" onclick="cycleTaskPriority(${t.id}, '${escapeJsAttr(t.priority || '普通')}')" title="点击切换优先级">${escapeHtml(t.priority || '普通')}</span>
-            <select class="form-control" aria-label="办理状态" style="padding:2px 8px;font-size:12px;width:auto;font-weight:600;" onchange="quickChangeStatus(${t.id}, this.value)">
+            <select class="form-control" aria-label="办理状态" style="padding:2px 8px;font-size:12px;width:auto;font-weight:600;" onchange="quickChangeStatus(${t.id}, this.value, this)">
               <option value="pending" ${t.status === 'pending' ? 'selected' : ''}>待办</option>
               <option value="in_progress" ${t.status === 'in_progress' ? 'selected' : ''}>进行中</option>
               <option value="archived" ${t.status === 'archived' ? 'selected' : ''}>办结归档</option>
@@ -9247,7 +9312,14 @@
     }
 
     // ==================== TAB 3 (新增): 重要事项记录 (左树 + 右直读画布) 交互实现 ====================
+    const recentRecords = new Map();
+    function recordHistory() {
+      const key = taskNoteKey(0);
+      if (!recentRecords.has(key)) recentRecords.set(key, []);
+      return recentRecords.get(key);
+    }
     function openRecordInTab(recordId) {
+      intakeEl('recordOrder').value = '';
       // 全库检索、置顶直达不应被上一次的树筛选重定向到别的记录。
       STATE.recCategoryFilter = '';
       document.getElementById('recTreeFilterInput').value = '';
@@ -9256,11 +9328,36 @@
       selectImportantRecord(recordId);
     }
 
+    let recordBodyQuery = '', recordBodyMatches = new Set(), bodySearchSeq = 0;
     function renderRecordsModule() {
       const allRecs = STATE.important_records || [];
       const recCats = STATE.record_categories || [];
       const kw = (document.getElementById('recTreeFilterInput')?.value || '').trim().toLowerCase();
 
+      if (recordBodyQuery !== kw) {
+        recordBodyQuery = kw;
+        recordBodyMatches = new Set();
+        const seq = ++bodySearchSeq;
+        if (kw) {
+          (async () => {
+            let before = 0;
+            const ids = new Set();
+            do {
+              const res = await apiFetch('/api/records?ids_only=1&before='+before+'&q='+encodeURIComponent(kw));
+              if (seq !== bodySearchSeq) return;
+              res.ids.forEach(id => ids.add(id));
+              before = res.next;
+            } while (before);
+            recordBodyMatches = ids;
+            renderRecordsModule();
+          })().catch(() => {
+            if (seq === bodySearchSeq) {
+              recordBodyQuery = '';
+              showToast('正文检索失败，当前仅显示标题与附件匹配项');
+            }
+          });
+        }
+      }
       // 渲染分类筛选胶囊
       const pillsBar = document.getElementById('recCatPillsBar');
       let pillsHtml = `<button class="filter-pill ${STATE.recCategoryFilter === '' ? 'active' : ''}" style="padding:2px 9px;font-size:11.5px;" onclick="STATE.recCategoryFilter='';renderRecordsModule();">全部 (${allRecs.length})</button>`;
@@ -9270,15 +9367,18 @@
       });
       if (pillsBar) pillsBar.innerHTML = pillsHtml;
 
+      const order = intakeEl('recordOrder').value, recent = recordHistory();
       const filtered = allRecs.filter(r => {
+        if (order === 'pinned' && !r.is_pinned || order === 'recent' && !recent.includes(r.id)) return false;
         if (STATE.recCategoryFilter && r.category !== STATE.recCategoryFilter) return false;
         if (kw) {
-          const hay = `${r.title} ${r.category} ${r.content_md} ${(r.tags || []).join(' ')} ${(r.files || []).map(f => f.filename).join(' ')}`.toLowerCase();
-          if (!hay.includes(kw)) return false;
+          const hay = `${r.title} ${r.category} ${r.content_md || ''} ${(r.tags || []).join(' ')} ${(r.files || []).map(f => f.filename).join(' ')}`.toLowerCase();
+          if (!hay.includes(kw) && !recordBodyMatches.has(r.id)) return false;
         }
         return true;
       });
 
+      if (order === 'recent') filtered.sort((a,b)=>recent.indexOf(a.id)-recent.indexOf(b.id));
       const treeEl = document.getElementById('recordsTreeList');
       const hiddenEditor = _recordEditor && !filtered.some(r => r.id === _recordEditor.id);
       const notice = hiddenEditor
@@ -9301,7 +9401,8 @@
         selectImportantRecord(filtered[0].id, false);
       }
 
-      treeEl.innerHTML = notice + filtered.map(r => `
+      const visibleRecords=pageSliceFor('records',filtered,JSON.stringify([STATE.recCategoryFilter,kw,order]),STATE.activeRecordId);
+      treeEl.innerHTML = notice + visibleRecords.map(r => `
         <div class="record-tree-item ${STATE.activeRecordId === r.id ? 'active' : ''}" role="button" tabindex="0"
              aria-pressed="${STATE.activeRecordId === r.id}" onclick="selectImportantRecord(${r.id}, true)"
              onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click();}">
@@ -9317,12 +9418,14 @@
           </div>
         </div>
       `).join('');
+      appendMoreButton('records',treeEl,filtered.length);
     }
 
     let _recordReqSeq = 0;
     let _recordEditor = null;
 
     function clearRecordFilters() {
+      intakeEl('recordOrder').value = '';
       STATE.recCategoryFilter = '';
       document.getElementById('recTreeFilterInput').value = '';
       renderRecordsModule();
@@ -9346,6 +9449,7 @@
         if (mySeq !== _recordReqSeq || recordId !== STATE.activeRecordId) return;
         if (res.record?.id !== recordId) throw new Error('记录与所选事项不一致，请重试');
         STATE.activeRecordDetail = res.record;
+        recentRecords.set(taskNoteKey(0), [recordId,...recordHistory().filter(id=>id!==recordId)].slice(0,20));
         renderActiveRecordCanvas();
       } catch (err) {
         if (mySeq !== _recordReqSeq) return;
@@ -9384,6 +9488,41 @@
     }
 
     // 每次提交取独立快照，同一会话只允许一个写请求；重复 Ctrl+S 只保留最后一次显式提交。
+    function lineChanges(oldText, newText) {
+      const left = String(oldText||'').split(/\r?\n/), right = String(newText||'').split(/\r?\n/);
+      const result = [];
+      for(let i=0;i<Math.max(left.length,right.length);i++) {
+        if(left[i]===right[i]) continue;
+        if(left[i]!==undefined)result.push(`− ${i+1}  ${left[i]}`);
+        if(right[i]!==undefined)result.push(`+ ${i+1}  ${right[i]}`);
+        if(result.length>=80){result.push('仅显示前 80 行差异');break;}
+      }
+      return result.join('\n') || '所比较的文本一致';
+    }
+
+    async function compareRecordText() {
+      const ed=_recordEditor;
+      if(!ownsRecordEditor(ed))return;
+      const res=await apiFetch('/api/records/'+ed.id);
+      if(ownsRecordEditor(ed)) intakeEl('recordDiff').textContent='− 当前库内　+ 本次输入\n'+lineChanges(res.record.content_md,ed.input.value);
+    }
+
+    async function copyRecordText() {
+      const ed=_recordEditor;
+      if(!ownsRecordEditor(ed)||ed.copying)return;
+      const choice=await showCustomDialog({title:'另存正文',message:'归入原分类，附件仍在原记录。',inputDefault:ed.title+'（副本）'});
+      if(!choice?.confirmed||!choice.value.trim()||!ownsRecordEditor(ed))return;
+      ed.copying=true;
+      try {
+        const res=await apiFetch('/api/records',{method:'POST',body:JSON.stringify({
+          title:choice.value.trim(),category:STATE.activeRecordDetail.category,content_md:ed.input.value
+        })});
+        STATE.important_records.unshift(res.record);
+        renderRecordsModule();
+        showToast('已另存正文，原记录未覆盖');
+      } finally {ed.copying=false;}
+    }
+
     async function saveRecordInlineEdit() {
       const ed = _recordEditor;
       if (!ownsRecordEditor(ed) || !STATE.can_edit) {
@@ -9404,6 +9543,8 @@
             });
             if (!ownsRecordEditor(ed)) return false;
             if (res.record?.id !== ed.id) throw new Error('返回的记录不一致，请重新核对');
+            intakeEl('recordConflict').hidden = true;
+            recordBodyQuery = '';
             ed.saved = content;
             ed.revision = res.record.revision;
             STATE.activeRecordDetail = res.record;
@@ -9416,6 +9557,11 @@
           return clean;
         } catch (err) {
           ed.queued = null;
+          if (err.status===409 && ownsRecordEditor(ed)) {
+            const conflict = intakeEl('recordConflict');
+            conflict.hidden=false;
+            conflict.innerHTML = '另一份内容已更新，当前输入已保留。<button class="btn btn-xs" onclick="compareRecordText()">查看差异</button> <button class="btn btn-xs" onclick="copyRecordText()">另存记录</button><div id="recordDiff"></div>';
+          }
           showToast(`保存失败：${err.message}`, 6000);
           return false;
         }
@@ -9512,6 +9658,7 @@
                 <button class="btn btn-xs btn-primary" onclick="finishRecordEdit(true)">保存并退出</button>
               </div>
             </div>
+            <div id="recordConflict" class="record-filter-note" hidden></div>
             <div class="rec-inline-editor">
               <textarea id="recInlineMdTextarea" aria-label="重要事项正文"
                 onkeydown="if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='s'){event.preventDefault();saveRecordInlineEdit();}"></textarea>
@@ -9549,7 +9696,7 @@
           bodyContentHtml = `
             <div>
               <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px;padding:8px 12px;background:var(--primary-soft);border-radius:7px;">
-                <span style="font-size:12.5px;color:var(--primary);font-weight:600;">本地物理路径：${escapeHtml(activeFile.abs_path)}</span>
+                <span style="font-size:12.5px;color:var(--primary);font-weight:600;">${escapeHtml(activeFile.filename)} · ${escapeHtml(activeFile.updated_at || '')}</span>
                 <div style="display:flex;gap:6px;">
                   ${STATE.is_localhost ? `<button class="btn btn-xs btn-primary" onclick="openLocalPath('file', ${activeFile.id})">本机 WPS 打开</button>` : ''}
                   <a class="btn btn-xs" href="/api/docs/${activeFile.id}/download">⬇下载此文件</a>
@@ -9572,7 +9719,7 @@
               ${(r.tags || []).map(t => `<span class="badge badge-routine">#${escapeHtml(t)}</span>`).join('')}
             </div>
             <div style="font-size:12px;color:var(--text-muted);margin-top:4px;">
-              本地物理目录：<code>${escapeHtml(r.folder_rel_path)}</code> · 更新于：${escapeHtml(r.updated_at)}
+              更新于 ${escapeHtml(r.updated_at)} · 来源 ${escapeHtml(files[0]?.filename || '手写记录')}
             </div>
           </div>
 
@@ -9606,7 +9753,7 @@
       if (recordId) {
         const r = STATE.activeRecordDetail && STATE.activeRecordDetail.id === recordId
           ? STATE.activeRecordDetail
-          : (STATE.important_records || []).find(x => x.id === recordId);
+          : (await apiFetch(`/api/records/${recordId}`)).record;
         if (!r) return;
         document.getElementById('recordModalTitle').textContent = `编辑重要事项记录 #${r.id}`;
         editId.value = r.id;
@@ -9810,7 +9957,10 @@
           copyText(res.abs_path, `已复制本机绝对路径 (${res.abs_path})`);
         }
       } catch (err) {
-        showToast('' + err.message);
+        const hint = relPath ? (STATE.workspace_root || '') + '/' + relPath : '';
+        if (!hint) return showToast(err.message);
+        const dlg = await showCustomDialog({title:'无法打开，请检查默认应用',message:err.message+'。确认可复制路径，在文件管理器中打开。',inputDefault:hint});
+        if (dlg?.confirmed) copyText(hint,'已复制路径');
       }
     }
 
@@ -10002,9 +10152,10 @@
               <button type="button" class="file-name-link lib-clip" title="预览：${escapeHtml(d.filename)}"
                       onclick="openDocPreview(${d.id})">${escapeHtml(d.filename)}</button>
             </div>
-            <div class="lib-sub lib-clip" title="${escapeHtml((d.tags || []).join(' · '))}">
-              <span class="lib-folder-inline">${escapeHtml(d.category)} · </span>
-              <span class="lib-narrow">${escapeHtml(libraryTagLabel(d.tags))} </span>${escapeHtml((d.content_preview || '').slice(0, 72))}
+            <div class="lib-sub lib-clip" title="${escapeHtml([d.owner_title,d.updated_at,...(d.tags||[])].filter(Boolean).join(' · '))}">
+              ${d.reported?'已登记报送 · ':d.reported_previous?'报送后有改动 · ':''}
+              ${d.owner_title ? escapeHtml(d.owner_title)+' · '+escapeHtml((d.updated_at||'').slice(0,16)) : escapeHtml(d.category)}
+              · ${escapeHtml(d.text_state || '待核对')} · <span class="lib-narrow">${escapeHtml(libraryTagLabel(d.tags))} </span>${escapeHtml((d.content_preview || '').slice(0, 72))}
             </div>
           </td>
           <td class="lib-type">${roleLabelMap[d.doc_role] || escapeHtml(d.doc_role)}</td>
@@ -10118,6 +10269,18 @@
       renderBatchBar();
     }
 
+    async function compareDocuments(first,second) {
+      if (!first || !second) return;
+      const [a,b] = await Promise.all([first,second].map(async id=>{
+        const result = await apiFetch('/api/docs/'+id+'/preview');
+        return result.document;
+      }));
+      const label = d=>[d.filename, d.updated_at, d.rel_path].filter(Boolean).join(' · ');
+      const change = a.extracted_text && b.extracted_text
+        ? lineChanges(a.extracted_text,b.extracted_text) : '有文件未提取出正文，请打开原件核对。';
+      return showCustomDialog({title:'提取文本对照',message:'− '+label(a)+'\n+ '+label(b)+'\n\n'+change});
+    }
+
     function renderBatchBar() {
       const docs = getFilteredLibraryDocs();
       const selected = STATE.libSelectedIds;
@@ -10130,6 +10293,7 @@
         el.checked = selected.has(Number(el.dataset.docId));
       });
       document.getElementById('batchSelectedCount').textContent = selected.size;
+      document.getElementById('compareFiles').hidden=selected.size!==2;
       document.getElementById('libSelectionScope').textContent =
         `（本页 ${pageCount} / ${docs.length}，其他页 ${selected.size - pageCount}）`;
       document.getElementById('libBatchBar').style.display = selected.size ? 'flex' : 'none';
@@ -10387,7 +10551,11 @@
             <div style="font-size:11.5px;color:var(--text-muted);margin-top:2px;">${escapeHtml(r.issuing_org || '')}</div>
           </td>
           <td style="font-size:12px;color:var(--text-muted);">
-            <div>已派生周期: <code>${escapeHtml(r.last_spawned_period || '无')}</code></div>
+            ${(r.periods||[]).map(p=>`<div style="margin:6px 0"><strong>${escapeHtml(p.period)}</strong>
+              ${escapeHtml(p.trigger)} 提醒 · ${escapeHtml(p.deadline)} 截止
+              ${p.task_id ? `<button class="btn btn-xs" onclick="openTaskDetailDrawer(${p.task_id})">查看 #${p.task_id}</button>` :
+                p.created?'原事项已移除，不重复创建':!r.enabled?'已暂停':p.due?'待生成':'未到期'}</div>`).join('')}
+            <div>最近生成周期: <code>${escapeHtml(r.last_spawned_period || '无')}</code></div>
             <div>时间: ${escapeHtml(r.last_spawned_at || '-')}</div>
           </td>
           <td>
@@ -10461,6 +10629,7 @@
     async function spawnRecurringNow(ruleId) {
       const res = await apiFetch(`/api/recurring/${ruleId}/spawn`, { method: 'POST', body: '{}' });
       await loadBootstrap();
+      if (res.task?.id && window.Desk) await Desk.go(res.task.id);
       if (res.already_spawned) {
         showToast(res.task.id ? `本期已经派生事项 #${res.task.id}，未重复创建。` : '本期已派生，原事项已移除，未重复创建。');
         return;
@@ -10503,7 +10672,7 @@
       const visit = _searchVisit = {
         seq: ++_visitSeq, kind, id, expanded: kind === 'task' ? id : null,
         tab: STATE.activeMainTab, page: _taskPage, filterKey: _taskFilterKey,
-        scroll: window.scrollY, top: document.getElementById('searchResultsBox').scrollTop,
+        desk:window.Desk?.position(), scroll: window.scrollY, top: document.getElementById('searchResultsBox').scrollTop,
         row: Array.from(document.querySelectorAll('#searchMatchedContent .search-res-item')).indexOf(hit),
         arch: {category:STATE.archCategoryFilter, query:document.getElementById('archSearchInput').value,
           collapsed:{...STATE.archCollapsedGroups}, detail:STATE.archDetailId},
@@ -10543,7 +10712,10 @@
       _searchVisit = null;
       _returnBar.hidden = true;
       if (visit.kind === 'task') {
-        if (_taskFilterKey === visit.filterKey) _taskPage = visit.page;
+        if (_taskFilterKey === visit.filterKey) {
+          _taskPage = visit.page;
+          window.Desk?.restore(visit.desk);
+        }
         DIRTY_TABS.workbench = true;
       } else if (visit.kind === 'archive') {
         STATE.archCategoryFilter = visit.arch.category;
@@ -10885,6 +11057,7 @@
     async function locateTaskCard(taskId) {
       clearSearch();
       switchMainTab('workbench');
+      if (window.Desk?.active()) return Desk.go(taskId);
       const t = STATE.tasks.find(x => x.id === taskId);
       // 清除可能隐藏目标事项的分类/极简快筛冲突
       const catSel = document.getElementById('wbCatFilter');
@@ -11790,27 +11963,31 @@
       const date = document.getElementById('editTaskDeadline');
       panel.textContent = '';
       panel.dataset.docKind = parsed.doc_kind || '';
-      panel.style.display = parsed.deadline_needs_confirmation ? 'flex' : 'none';
-      date.oninput = () => clearIntakeFieldError(date, 'taskDateError');
-      if (!parsed.deadline_needs_confirmation) return;
+      const clock = intakeEl('editTaskClock');
+      clock.value = parsed.deadline_time || '';
+      const unread = parsed.unread_files || [];
+      const review = !!parsed.deadline_needs_confirmation;
+      panel.style.display = review || unread.length || parsed.deadline_candidates?.length ? 'flex' : 'none';
       const note = document.createElement('strong');
-      note.textContent = (parsed.deadline_warnings || []).join(' ') + ' 可点选或手动填写日期。';
+      note.textContent = (unread.length ? '未能读取正文，请手动核对期限 · ' + unread.join('、') + ' ' : '') +
+        (review ? (parsed.deadline_warnings || []).join(' ') + ' 可点选或手动填写日期。' : parsed.deadline_candidates?.length ? '期限依据' : '');
       panel.appendChild(note);
       const skip = document.createElement('input');
       skip.id = 'skipDeadline';
       skip.type = 'checkbox';
       skip.onchange = () => {
-        if (skip.checked) { date.value = ''; clearIntakeFieldError(date, 'taskDateError'); }
+        if (skip.checked) { date.value = clock.value = ''; clearIntakeFieldError(date, 'taskDateError'); }
       };
-      date.oninput = () => { skip.checked = false; clearIntakeFieldError(date, 'taskDateError'); };
+      date.oninput = () => { if (!date.value) clock.value = ''; skip.checked = false; clearIntakeFieldError(date, 'taskDateError'); };
       for (const candidate of parsed.deadline_candidates || []) {
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'btn btn-sm';
         btn.style.whiteSpace = 'normal';
-        btn.textContent = candidate.date + ' · ' + candidate.evidence;
+        btn.textContent = [candidate.date, candidate.time, candidate.source, candidate.line && '第 '+candidate.line+' 行', candidate.evidence].filter(Boolean).join(' · ');
         btn.onclick = () => {
           date.value = candidate.date;
+          clock.value = candidate.time || '';
           skip.checked = false;
           clearIntakeFieldError(date, 'taskDateError');
           date.focus();
@@ -11818,6 +11995,7 @@
         panel.appendChild(btn);
       }
       const label = document.createElement('label');
+      if (!review) return;
       label.append(skip, ' 确认不设截止日期');
       panel.appendChild(label);
     }
@@ -11855,6 +12033,7 @@
     function openNewTaskModalWithParsed(parsed, draft) {
       ++_taskModalReqSeq;
       renderDeadlineReview(parsed);
+      intakeEl('editShortTitle').value = '';
       document.getElementById('taskModalTitle').textContent = '新建工作事项 · 核对并建档';
       document.getElementById('editTaskId').value = '';
       document.getElementById('editTaskTitleInput').value = parsed.title || '';
@@ -11889,6 +12068,8 @@
       document.getElementById('editTaskOrg').value = t.issuing_org || '';
       document.getElementById('editTaskPriority').value = t.priority || '普通';
       renderDeadlineReview();
+      intakeEl('editShortTitle').value = t.short_title || '';
+      intakeEl('editTaskClock').value = t.deadline_time || '';
       document.getElementById('editTaskDeadline').value = t.deadline || '';
       document.getElementById('editTaskSummary').value = t.summary || '';
       document.getElementById('editTaskChecklist').value = (t.checklist || []).map(c => (c.done ? '[x] ' : '') + c.text).join('\n');
@@ -11913,6 +12094,7 @@
       const skipDeadline = intakeEl('skipDeadline');
       intakeEl('taskSaveError').textContent = '';
       if (!title.value.trim()) return invalidIntakeField(title, 'taskTitleError', '请填写事项名称。');
+      if (intakeEl('editTaskClock').value && !deadline.value) return invalidIntakeField(deadline,'taskDateError','指定时刻后请补充截止日期。');
       if (deadline.validity.badInput || (skipDeadline && !deadline.value && !skipDeadline.checked)) {
         return invalidIntakeField(deadline, 'taskDateError', skipDeadline
           ? '请核对截止日期，或勾选「确认不设截止日期」。' : '请填写有效日期，或清空日期。');
@@ -11938,6 +12120,8 @@
         issuing_org: document.getElementById('editTaskOrg').value.trim(),
         priority: document.getElementById('editTaskPriority').value,
         deadline: document.getElementById('editTaskDeadline').value,
+        deadline_time: intakeEl('editTaskClock').value,
+        short_title: intakeEl('editShortTitle').value.trim(),
         summary: document.getElementById('editTaskSummary').value.trim(),
         checklist,
         raw_notice_text: document.getElementById('editTaskRawText').value.trim()
@@ -11982,6 +12166,7 @@
     async function deleteCurrentTask() {
       const id = document.getElementById('editTaskId').value;
       if (!id) return;
+      if (taskDraft(id).check || taskDraft(id).progress) return showToast('请先记录或清空本事项的草稿');
       const dlg = await showCustomDialog({
         title: '删除工作事项确认',
         message: '确定要删除该工作事项吗？',
@@ -11997,22 +12182,76 @@
     }
 
     // ==================== 阶段总结与设置 ====================
-    async function generatePeriodicSummary() {
-      const period = document.getElementById('summaryPeriodInput').value.trim() || '近期阶段工作';
-      const box = document.getElementById('summaryResultArea');
-      box.textContent = '正在汇总工作台办文台账、会议培训下沉存档并生成阶段工作总结汇报初稿...';
-      try {
-        const res = await apiFetch('/api/ai/summary', {
-          method: 'POST',
-          body: JSON.stringify({ period_label: period })
-        });
-        box.dataset.rawMd = res.summary_markdown || '';
-        box.innerHTML = renderSimpleMarkdown(res.summary_markdown || '');
-        showToast('阶段工作总结初稿已生成！');
-      } catch (err) {
-        box.textContent = '生成失败：' + (err && err.message ? err.message : '请求异常');
-        showToast('阶段总结生成失败');
+    let periodResult = null, reportSeq = 0;
+    function choosePeriod(key) {
+      const now = new Date(), y = now.getFullYear(), m = now.getMonth();
+      const first = intakeEl('periodStart'), last = intakeEl('periodEnd');
+      intakeEl('summaryPreset').value = key;
+      first.disabled = last.disabled = key === 'all';
+      if (key !== 'custom') {
+        const start = key === 'week' ? new Date(y,m,now.getDate()-(now.getDay()+6)%7) : new Date(y,m-(key==='last'?1:0),1);
+        const end = key === 'week' ? new Date(y,m,now.getDate()-(now.getDay()+6)%7+6)
+          : new Date(y,m+(key==='last'?0:1),0);
+        first.value = key === 'all' ? '' : localDateStr(start);
+        last.value = key === 'all' ? '' : localDateStr(end);
       }
+      ++reportSeq;
+      periodResult = null;
+      intakeEl('summarySources').textContent = '';
+      intakeEl('summaryActions').hidden = intakeEl('summaryResultArea').hidden = true;
+    }
+
+    async function generatePeriodicSummary(useAI=false) {
+      const start_date = intakeEl('periodStart').value, end_date = intakeEl('periodEnd').value;
+      const box = intakeEl('summaryResultArea'), sources = intakeEl('summarySources'), controls = intakeEl('summaryActions');
+      if (intakeEl('summaryPreset').value !== 'all' && (!start_date || !end_date || start_date > end_date))
+        return showToast('请核对起止日期');
+      const seq = ++reportSeq;
+      if (useAI) {
+        if (!periodResult) return;
+        const ok = await showCustomDialog({title:'确认使用 AI 整理',message:'将已核对的范围、标题、进展和回执摘要发送至设置中的模型服务。请确认材料适合发送。'});
+        if (!ok?.confirmed || seq !== reportSeq) return;
+      }
+      controls.hidden = box.hidden = true;
+      sources.textContent = '正在读取台账…';
+      try {
+        const res = await apiFetch('/api/ai/summary', {method:'POST', timeoutMs:90000,
+          body:JSON.stringify({start_date,end_date,use_ai:useAI,revision:useAI?periodResult.report.revision:undefined})});
+        if (seq !== reportSeq) return;
+        periodResult = res;
+        const report = res.report;
+        sources.innerHTML = `<h3>${escapeHtml(report.label)}</h3>` +
+          (report.undated ? `<p>全库有 ${report.undated} 条进展日期不完整，按日期统计时已排除。</p>` : '') +
+          Object.entries(report.groups).map(([k,rows]) => `<details class="period-group">
+          <summary>${escapeHtml(k)}　<strong>${rows.length}</strong></summary>
+          ${rows.map(r=>`<div><button class="task-text-button" onclick="${k==='资料存档'?'openArchiveDetail':'openTaskDetailDrawer'}(${r.id})">
+            ${escapeHtml(r.date)} · #${r.id}　${escapeHtml(r.title)}</button>
+            ${r.note?`<p>${escapeHtml(r.note)}</p>`:''}</div>`).join('')||'本期无记录'}</details>`).join('');
+        box.dataset.rawMd = res.summary_markdown;
+        controls.hidden = false;
+        box.textContent = res.ai_used ? res.summary_markdown.split(res.raw_context)[0] : '';
+        box.hidden = !res.ai_used;
+        if (useAI && !res.ai_used) showToast('未生成 AI 初稿，已保留核对明细');
+      } catch (err) {
+        if (seq === reportSeq) sources.textContent = err.message || '汇总失败，请重新核对。';
+      }
+    }
+
+    function exportPeriod(format) {
+      if (!periodResult) return;
+      const report = periodResult.report;
+      let data = periodResult.summary_markdown;
+      if (format === 'csv') {
+        const lines = [['口径','来源编号','日期','标题','明细']];
+        Object.entries(report.groups).forEach(([key,rows])=>rows.forEach(r=>lines.push([key,r.id,r.date,r.title,r.note||''])));
+        const quote = v => '"' + String(v).replace(/^\s*[=+\-@]/,m=>"'"+m).replace(/"/g,'""') + '"';
+        data = '\ufeff' + lines.map(line=>line.map(quote).join(',')).join('\r\n');
+      }
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([data],{type:format==='csv'?'text/csv;charset=utf-8':'text/markdown;charset=utf-8'}));
+      a.download = '工作汇总-'+report.label+'.'+format;
+      a.click();
+      setTimeout(()=>URL.revokeObjectURL(a.href),10000);
     }
 
     function copySummaryText() {
@@ -12365,6 +12604,10 @@
       if (!box) return;
       const shouldOpen = typeof forceOpen === 'boolean' ? forceOpen : !box.classList.contains('is-open');
       box.classList.toggle('is-open', shouldOpen);
+      if (window.Desk?.active()) {
+        document.getElementById('desk').toggleAttribute('inert',shouldOpen);
+        if (!shouldOpen) document.querySelector('#desk [data-a=new]')?.focus({preventScroll:true});
+      }
       if (shouldOpen) {
         if (STATE.activeMainTab !== 'workbench') switchMainTab('workbench');
         box.classList.add('expanded');
@@ -12567,7 +12810,7 @@
           more.open = false; more.querySelector('summary').focus(); return;
         }
         if (searchOpen || window._searchTimer || active?.id === 'globalSearchInput') {
-          ev.preventDefault(); clearSearch(); return;
+          ev.preventDefault(); clearSearch(); if (window.Desk?.active()) document.getElementById('openSearch').focus(); return;
         }
       }
       if (_hasModalOpen) {
@@ -12736,7 +12979,7 @@
       if (document.visibilityState === 'visible' && Date.now() - _LAST_BOOTSTRAP_AT > 20000) {
         const ae = document.activeElement;
         const tag = (ae && ae.tagName || '').toUpperCase();
-        if (tag === 'INPUT' || tag === 'TEXTAREA' || (ae && ae.isContentEditable)) return;
+        if (ae?.id !== 'note' && (tag === 'INPUT' || tag === 'TEXTAREA' || (ae && ae.isContentEditable))) return;
         if (typeof _topOpenBackdropId === 'function' && _topOpenBackdropId()) return;
         if (document.getElementById('previewDrawer')?.style.display === 'flex') return;
         try {
@@ -12749,7 +12992,11 @@
         } catch (_) {
           return;
         }
-        loadBootstrap();
+        const activeId = window.Desk?.active() && Desk.position().id;
+        const filesFor = id => (STATE.documents||[]).filter(d=>d.task_id===id).map(d=>[d.id,d.filename,d.content_hash]);
+        const before = activeId && JSON.stringify(filesFor(activeId));
+        await loadBootstrap();
+        if (activeId && Desk.position().id===activeId && before!==JSON.stringify(filesFor(activeId))) showToast('当前事项的附件已有更新');
       }
     });
 
@@ -12811,7 +13058,8 @@
       if (!grid) return;
       const q = (document.getElementById('memSearchInput')?.value || '').trim().toLowerCase();
       const list = (STATE.memories || []).filter(m => {
-        if (STATE.memoryKindFilter && m.kind !== STATE.memoryKindFilter) return false;
+        if (STATE.memoryKindFilter === 'pending' ? m.review_status !== 'pending_review' :
+          STATE.memoryKindFilter && m.kind !== STATE.memoryKindFilter) return false;
         if (q) {
           const hay = `${m.mem_key} ${m.title} ${m.rule_text} ${(m.triggers || []).join(' ')} ${JSON.stringify(m.meta || {})}`.toLowerCase();
           if (!hay.includes(q)) return false;
@@ -12839,10 +13087,11 @@
             <div class="mem-card-rule">${escapeHtml(m.rule_text)}</div>
             ${rhInfo}
             <div class="mem-card-meta">
-              <span>key: <code>${escapeHtml(m.mem_key)}</code></span>
-              <span>范围: ${escapeHtml(m.scope_label || m.scope)}</span>
+              <span title="${escapeHtml(m.mem_key)}">${escapeHtml(m.kind_label || m.kind)}</span>
+              <span>适用范围 ${escapeHtml(m.scope_label || m.scope)}</span>
               <span>调用 ${m.hit_count || 0} 次</span>
-              <span>来源: ${escapeHtml(m.source || 'user_ui')}</span>
+              <span>来源 ${escapeHtml(m.source || 'user_ui')}</span>
+              <span>${isPend?'待核对':m.reviewed_at?'核对于 '+escapeHtml(m.reviewed_at.slice(0,10)):'未记录核对日期'} · 最近更新 ${escapeHtml((m.updated_at||'').slice(0,10))}</span>
               <span style="margin-left:auto;display:flex;gap:5px;">
                 ${(STATE.can_edit && isPend) ? `<button class="btn btn-xs btn-success" onclick="approveMemoryItem(${m.id})">批准生效</button>` : ''}
                 ${STATE.can_edit ? `<button class="btn btn-xs" onclick="openMemoryModal(${m.id})">编辑</button><button class="btn btn-xs" style="color:var(--danger);" onclick="deleteMemoryItem(${m.id})">删除</button>` : ''}
@@ -12863,7 +13112,7 @@
       const m = id ? (STATE.memories || []).find(x => x.id === id) : null;
       document.getElementById('memoryModalTitle').textContent = m ? '编辑业务记忆 / 红头规则' : '新增业务记忆 / 红头规则';
       document.getElementById('memEditId').value = m ? String(m.id) : '';
-      document.getElementById('memEditKind').value = m ? m.kind : (STATE.memoryKindFilter || 'contact');
+      document.getElementById('memEditKind').value = m ? m.kind : (STATE.memoryKindFilter && STATE.memoryKindFilter !== 'pending' ? STATE.memoryKindFilter : 'contact');
       document.getElementById('memEditPriority').value = m ? String(m.priority || 2) : '1';
       document.getElementById('memEditTitle').value = m ? m.title : '';
       document.getElementById('memEditScope').value = m ? m.scope : 'global';
@@ -12912,7 +13161,8 @@
           triggers: document.getElementById('memEditTriggers').value.trim(),
           meta,
           source: 'user_ui',
-          review_status: 'approved'
+          enabled: !id || STATE.memories.find(m=>m.id===Number(id))?.enabled !== false,
+          review_status: STATE.memories.find(m=>m.id===Number(id))?.review_status || 'approved'
         };
         await apiFetch(id ? `/api/memories/${id}` : '/api/memories', {
           method: id ? 'PUT' : 'POST',
@@ -13051,11 +13301,7 @@
       const isDark = localStorage.getItem('wb_theme') === 'dark';
       if (isDark) document.body.classList.add('dark-mode');
       updateThemeBtnUI(isDark);
-      const sumInp = document.getElementById('summaryPeriodInput');
-      if (sumInp && !sumInp.value.trim()) {
-        const now = new Date();
-        sumInp.value = `${now.getFullYear()}年${now.getMonth() + 1}月阶段性`;
-      }
+      choosePeriod('month');
       applyBrowseModeChrome();
       loadBootstrap();
     });
@@ -13396,9 +13642,9 @@
       const spanBadge = s.end_date ? `<span class="badge badge-teal">${escapeHtml(s.start_date)} 至 ${escapeHtml(s.end_date)} · ${s.span_days || 2}天</span>` : '';
       const weakTag = s.is_auto_weak ? `<span class="sch-weak-tag" title="收文建档时自动弱识别生成，编辑后自动转正">待办自动</span>` : '';
       const privTag = s.is_private ? `<span class="sch-priv-tag">仅主理人</span>` : '';
-      const taskChip = s.task_id ? `<span class="sch-task-link" onclick="locateTaskCard(${s.task_id})" title="点击跳转到关联待办事项">关联待办 #${s.task_id}${s.task_title ? ' · ' + escapeHtml(s.task_title.slice(0, 18)) : ''}</span>` : '';
+      const taskChip = s.task_id ? `<button type="button" class="sch-task-link" onclick="openTaskDetailDrawer(${s.task_id})" title="查看关联事项">关联待办 #${s.task_id}${s.task_title ? ' · ' + escapeHtml(s.task_title.slice(0, 18)) : ''}</button>` : '';
       return `
-        <div class="sch-card cat-${escapeHtml(s.category || '其他')} ${s.is_auto_weak ? 'is-weak' : ''} ${(isDone || isCancelled) ? 'is-done' : ''}" id="sch_card_${s.id}">
+        <div class="sch-card ${s.is_auto_weak && s.category==='节点'?'auto-node':''} cat-${escapeHtml(s.category || '其他')} ${s.is_auto_weak ? 'is-weak' : ''} ${(isDone || isCancelled) ? 'is-done' : ''}" id="sch_card_${s.id}">
           ${STATE.can_edit ? `
             <button class="sch-check-btn ${isDone ? 'done' : ''}" onclick="toggleScheduleDone(${s.id}, ${!isDone})" title="${isDone ? '标为待进行' : '标为已完成'}">
               ${isDone ? '✓' : ''}
@@ -13424,8 +13670,8 @@
           ${STATE.can_edit ? `
             <div class="sch-card-ops">
               ${s.is_auto_weak ? `<button class="btn btn-xs" onclick="promoteWeakSchedule(${s.id})" title="固定为正式日程，不受隐藏开关影响">转正式</button>` : ''}
-              <button class="btn btn-xs" onclick="duplicateScheduleNextWeek(${s.id})" title="复制并顺延 7 天到下周">顺延下周</button>
-              <button class="btn btn-xs" onclick="openScheduleModal(${s.id})">编辑</button>
+              <button class="btn btn-xs" onclick="duplicateScheduleNextWeek(${s.id})" title="复制并顺延 7 天到下周">复制到下周</button>
+              <button class="btn btn-xs" onclick="openScheduleModal(${s.id})">改期或编辑</button>
               <button class="btn btn-xs" style="color:var(--danger);" onclick="deleteScheduleById(${s.id})">删除</button>
             </div>
           ` : ''}
@@ -13719,5 +13965,6 @@
     }
 
   </script>
+  <script src="/desk.js"></script>
 </body>
 </html>

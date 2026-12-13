@@ -23,8 +23,7 @@ class ReleaseTests(unittest.TestCase):
         self.app.mkdir()
         for source in [*ROOT.glob("*.py"), ROOT / "VERSION", ROOT / "start.sh", ROOT / "start.bat"]:
             shutil.copy(source, self.app)
-        (self.app / "static").mkdir()
-        shutil.copy(ROOT / "static" / "index.html", self.app / "static")
+        shutil.copytree(ROOT / "static", self.app / "static")
         self.env = {**os.environ, "HOME": str(self.home), "USERPROFILE": str(self.home),
                     "XDG_CONFIG_HOME": str(self.home / ".config"), "GW_LOCAL_ONLY": "1",
                     "PYTHONUTF8": "1", "PYTHONNOUSERSITE": "1",
