@@ -140,6 +140,44 @@ class WorkspaceTest(unittest.TestCase):
         rows = self.request("POST", "/api/ai/summary", {})["report"]["groups"]["资料存档"]
         self.assertEqual([x["id"] for x in rows], [old["id"]])
 
+    def test_two_columns_retain_role_and_rename_after_sync(self):
+        files = [{"filename": prefix + "底稿.txt", "doc_role": role, "raw_bytes": b"same"}
+                 for role, prefix in [("incoming", "[来文]_"), ("draft", "【材料】_[材料]_")]]
+        task = app.create_task_record({"title": "来文与材料", "files": files, "auto_ai": False})
+        url = "/api/tasks/%s" % task["id"]
+        self.assertEqual(task["incoming_files"][0]["filename"], "底稿.txt")
+        doc = task["drafted_files"][0]
+        self.assertNotEqual(doc["filename"], "底稿.txt")
+        self.assertNotIn("材料", doc["filename"])
+        self.request("POST", url+"/files", {"doc_role":"draft","files":[
+            {"filename":"[材料]_底稿.txt","content_base64":"c2FtZQ=="}]})
+        self.assertEqual(len(self.request("GET", url)["task"]["drafted_files"]), 1)
+        doc_url = "/api/docs/%s" % doc["id"]
+        self.request("PUT", doc_url, {"filename":"[材料]_统计12.13.txt", "expected_filename":doc["filename"]})
+        self.request("PUT", doc_url, {"filename":"过期.txt", "expected_filename":doc["filename"]}, 409)
+        self.sync()
+        result = self.request("GET", url)["task"]
+        self.assertEqual(result["incoming_files"][0]["filename"], "底稿.txt")
+        self.assertEqual(result["drafted_files"][0]["filename"], "统计12.13.txt")
+        for f in [result["incoming_files"][0], result["drafted_files"][0]]:
+            self.assertEqual((self.ws / f["rel_path"]).read_bytes(), b"same")
+
+    def test_page_actions_reject_stale_data_and_split_lines_once(self):
+        task = self.new_task()
+        url = "/api/tasks/%s" % task["id"]
+        data = {"append_check_text":"第一行\n\n 第二行 ", "operation_id":"add_lines_12345678","split_lines":True}
+        self.request("PUT",url,data)
+        saved = self.request("PUT",url,data)["task"]
+        self.assertEqual([c["text"] for c in saved["checklist"]], ["第一行", "第二行"])
+        self.assertNotEqual(saved["checklist"][0]["id"], saved["checklist"][1]["id"])
+        self.request("PUT",url,{"clear_checklist":True,"expected_checklist":[]},409)
+        self.request("PUT",url,{"summary":"其他内容","expected_fields":{"summary":"旧要求"}},409)
+        self.request("PUT",url,{"append_progress":"进展一"})
+        page = self.request("GET","/api/tasks?view=workbench&ids=%s" % task["id"])["tasks"][0]
+        self.assertEqual(page["summary"], "初始摘要")
+        self.assertEqual(page["checklist"], saved["checklist"])
+        self.request("PUT",url,{"clear_progress":True,"progress_revision":page["progress_revision"]})
+
     def test_operation_replay_and_stale_check_are_non_destructive(self):
         task = app.create_task_record({"title":"复核", "auto_ai":False, "checklist":["复核原件"]})
         url = "/api/tasks/%d" % task["id"]
@@ -242,6 +280,9 @@ class WorkspaceTest(unittest.TestCase):
         quarters = app.reports.next_periods(dict(rule,freq_type="quarterly"),
                                               app.compute_current_period_key,date(2026,12,30))
         self.assertEqual(quarters[1]["trigger"],"2027-03-20")
+        weekly = app.reports.next_periods(dict(rule,freq_type="weekly",freq_value=1),
+                                          app.compute_current_period_key,date(2026,12,30))
+        self.assertEqual([p["due"] for p in weekly], [True,False,False])
 
     def test_empty_means_empty_on_disk(self):
         for scope, folder in [("task", self.ws), ("archive", self.ws / app.ARCHIVE_ROOT_DIRNAME),

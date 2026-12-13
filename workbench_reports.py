@@ -159,6 +159,6 @@ def next_periods(rule, compute, today):
         else:
             d = target.replace(day=28) + timedelta(days=4)
         start = target - timedelta(days=7) if rule["freq_type"] == "quarterly" else target
-        result.append({"period": key, "trigger": start.isoformat(), "due": due,
+        result.append({"period": key, "trigger": start.isoformat(), "due": i == 0 and due,
                        "deadline": (target+timedelta(days=rule["deadline_offset_days"])).isoformat()})
     return result

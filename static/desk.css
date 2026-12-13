@@ -325,8 +325,6 @@ body.dark-mode #desk button:not(:disabled):hover{color:white;background:#245c55}
 #desk .previous{margin-top:10px;font-size:.94em}
 #desk .previous button{white-space:normal;text-align:left;overflow-wrap:anywhere;max-width:100%}
 #customDialogMessage,#recordDiff{white-space:pre-wrap;max-height:52vh;overflow:auto;overflow-wrap:anywhere}
-#recCatPillsBar{max-height:116px;overflow:auto;margin-top:8px}
-#recCatPillsBar .filter-pill{max-width:100%;overflow:hidden;text-overflow:ellipsis}
 .sch-card.auto-node .sch-notes{display:none}
 .sch-card.auto-node .sch-card-body{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
 .sch-card.auto-node .sch-meta-row{margin-top:0}

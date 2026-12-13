@@ -1,6 +1,6 @@
 """Real browser checks for scoped batch actions. All data in a temporary workspace."""
 import os
-from ux_browser_smoke import expect, sandbox, sync_playwright
+from ux_browser_smoke import expect, hold_first, sandbox, sync_playwright
 
 
 def main():
@@ -83,10 +83,14 @@ def main():
         loc("#taskBatchIncludeHidden").check()
         expect(targets).to_contain_text(first)
         expect(targets).to_contain_text(second)
+        release = hold_first(page, "**/api/bootstrap*", "GET")
         with page.expect_response("**/api/tasks/batch") as result:
             confirm.click()
         assert result.value.status == 200 and len(writes[-1]["task_ids"]) == 2, writes
         expect(undo).to_be_visible()
+        expect(undo).to_be_disabled()
+        release()
+        expect(undo).to_be_enabled()
         undo.click()
         expect(undo).not_to_be_visible()
         with server.db_conn() as conn:

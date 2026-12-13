@@ -3124,7 +3124,8 @@
     <symbol id="ico-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></symbol>
     <symbol id="ico-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/></symbol>
     <symbol id="ico-calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18M8 14h.01M12 14h.01M16 14h.01M8 18h.01M12 18h.01"/></symbol>
-      <symbol id="ico-clipboard" viewBox="0 0 24 24"><rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V2h6v2M9 11h6M9 15h4"/></symbol>
+      <symbol id="ico-copy" viewBox="0 0 24 24"><path d="M9 9h11v12H9zM15 6V3H4v12h2"/></symbol>
+    <symbol id="ico-clipboard" viewBox="0 0 24 24"><rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V2h6v2M9 11h6M9 15h4"/></symbol>
     <symbol id="ico-box" viewBox="0 0 24 24"><path d="M21 8l-9-5-9 5v8l9 5 9-5V8z"/><path d="M3 8l9 5 9-5M12 13v9"/></symbol>
     <symbol id="ico-pin" viewBox="0 0 24 24"><path d="M12 17v5M9 3h6l-1 6 3 3v2H7v-2l3-3-1-6z"/></symbol>
     <symbol id="ico-library" viewBox="0 0 24 24"><path d="M4 19V5a2 2 0 0 1 2-2h4v18H6a2 2 0 0 1-2-2zM10 3h8a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-8"/></symbol>
@@ -3492,24 +3493,23 @@
       <div class="section-title"><h1>重要事项记录</h1><button class="btn btn-primary" onclick="openRecordModal(null)" id="btnNewRecord">＋ 新建记录</button></div>
       <div class="records-split-layout">
         <!-- 左侧：分类管理 + 重要事项快速切换树 -->
-        <aside class="records-nav-panel">
-          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
-            <strong style="font-size:14px;" title="重要事项与底数预案库">记录目录</strong>
-            <div style="display:flex;gap:4px;">
-              <button class="btn btn-xs" onclick="createScopeCategoryPrompt('record')" id="btnNewRecCat" title="新建自定义分类">+分类</button>
-
+        <aside class="records-nav-panel" aria-label="记录目录">
+          <div class="record-filters">
+            <div class="record-query">
+              <input type="search" id="recTreeFilterInput" class="form-control" aria-label="搜索记录"
+                     placeholder="搜索标题、正文或附件" oninput="if(!event.isComposing)debouncedRenderRecords()" oncompositionend="debouncedRenderRecords()" />
+              <button class="btn btn-xs" onclick="createScopeCategoryPrompt('record')" id="btnNewRecCat" title="新建记录分类">＋ 分类</button>
             </div>
+            <div class="record-query">
+              <select class="form-control" id="recordCategory" aria-label="记录分类" onchange="STATE.recCategoryFilter=this.value;renderRecordsModule()"></select>
+              <select class="form-control" id="recordOrder" aria-label="记录范围" onchange="renderRecordsModule()">
+                <option value="">全部记录</option><option value="pinned">已置顶</option><option value="recent">最近查看</option>
+              </select>
+            </div>
+            <div class="record-query"><span id="recordCount" aria-live="polite"></span>
+              <button class="btn btn-xs" id="recordReset" onclick="clearRecordFilters()" hidden>重置</button></div>
           </div>
-
-          <input type="text" id="recTreeFilterInput" class="form-control" style="width:100%;padding:5px 9px;font-size:12.5px;margin-bottom:8px;"
-                 placeholder="速查事项名称或底数关键词..." oninput="if(!event.isComposing)debouncedRenderRecords()" oncompositionend="debouncedRenderRecords()" />
-
-          <select class="form-control" id="recordOrder" aria-label="记录范围" onchange="renderRecordsModule()">
-            <option value="">全部记录</option><option value="pinned">固定记录</option><option value="recent">本次最近查看</option>
-          </select>
-          <div class="pill-group" id="recCatPillsBar" style="margin-bottom:10px;"></div>
-
-          <div id="recordsTreeList"></div>
+          <div id="recordsTreeList" onkeydown="moveRecordFocus(event)"></div>
         </aside>
 
         <!-- 右侧：全宽零跳转直读画布 (Instant Reader Canvas) -->
@@ -3621,22 +3621,8 @@
         <button class="btn btn-primary" onclick="openRecurringModal()" id="btnAddRecurring">＋ 新增报送规则</button>
       </div>
       <div class="panel">
-        <p class="period-help">按周期创建事项和专属文件夹。打开本期事项，即可参考上期定稿。</p>
-        <div class="ledger-table-wrap">
-          <table class="ledger-table">
-            <thead>
-              <tr>
-                <th>状态</th>
-                <th>周期类型与触发规则</th>
-                <th>派生事项标题模板</th>
-                <th>所属分类 / 来文单位</th>
-                <th>上期派生记录</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody id="recurringTableBody"></tbody>
-          </table>
-        </div>
+        <p class="period-help">按周期自动生成事项。点击已生成的周期可直接办理，参考上期定稿。</p>
+        <div id="recurringTableBody"></div>
       </div>
     </section>
 
@@ -3712,9 +3698,9 @@
     <div class="drawer-header">
       <div style="overflow:hidden;min-width:0;flex:1;">
         <div class="drawer-title-row">
-          <div id="drawerTitle" tabindex="-1" ondblclick="renameCurrentDocPrompt()"
-               title="双击或按 F2 重命名该文件"
-               style="font-weight:700;font-size:15px;overflow-wrap:anywhere;line-height:1.35;cursor:text;"></div>
+          <div id="drawerTitle" tabindex="0" role="button" data-copy="" data-label="名称" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click()}" ondblclick="renameCurrentDocPrompt()"
+               title="单击复制名称，文件可按 F2 重命名"
+               style="font-weight:700;font-size:15px;overflow-wrap:anywhere;line-height:1.35;cursor:copy;"></div>
           <button class="btn btn-xs" id="btnDrawerRename" style="display:none;padding:2px 5px;" onclick="renameCurrentDocPrompt()" title="重命名文件 (F2)" aria-label="重命名文件">
             <svg class="ico ico-sm"><use href="#ico-edit"/></svg>
           </button>
@@ -4959,7 +4945,15 @@
       layerObserver.observe(el, { attributes: true, attributeFilter: ['style'] });
     }
 
-    function showToast(msg, duration = 2600) {      const el = document.getElementById('toastBox');
+    function showToast(msg, duration = 2600) {
+      const el = document.getElementById('toastBox');
+      if (el.style.display==='block' && el.querySelector('.toast-undo-btn')) {
+        // 复制、保存等反馈不能提前挤掉仍可用的撤销入口。
+        let extra = el.querySelector('.toast-note');
+        if (!extra) {extra=document.createElement('div');extra.className='toast-note';el.appendChild(extra);}
+        extra.textContent = msg;
+        return;
+      }
       el.textContent = msg;
       el.style.display = 'block';
       clearTimeout(window._toastTimer);
@@ -5717,6 +5711,24 @@
       window.Desk?.sync();
     }
 
+    function cleanAttachmentName(filename) {
+      return (filename || '').replace(/^(?:(?:\[(?:来文|材料)\]|【(?:来文|材料)】)_)+/, '') || '未命名';
+    }
+
+    // 纯文本标题直接复制。列表里已承担定位或展开的标题保留原动作，另配复制按钮。
+    function copyLabel(value, label = '标题', iconOnly = false) {
+      if (!value) return '';
+      return `<button type="button" class="copy-label${iconOnly?' copy-only':''}" data-copy="${escapeHtml(value)}"
+        data-label="${escapeHtml(label)}" title="单击复制${escapeHtml(label)}"
+        ${iconOnly?'aria-label="复制'+escapeHtml(label)+'"':''}>${iconOnly?ico('copy'):escapeHtml(value)}</button>`;
+    }
+    document.addEventListener('click', ev => {
+      const el = ev.target.closest('[data-copy]');
+      if (!el || ev.detail > 1 || (window.getSelection()?.toString() && el.contains(window.getSelection().anchorNode))) return;
+      ev.stopPropagation();
+      copyText(el.dataset.copy || el.textContent, '已复制' + (el.dataset.label || '标题'));
+    }, true);
+
     function renderLanBanner() {
       const pinnedTasks = (STATE.tasks || []).filter(t => t.is_pinned);
       const pinnedRecords = (STATE.important_records || []).filter(r => r.is_pinned);
@@ -5724,13 +5736,13 @@
       const container = document.getElementById('lanPinnedList');
       let html = '';
       pinnedRecords.forEach(r => {
-        html += `<span class="pinned-chip" onclick="openRecordInTab(${r.id})" title="点击直读置顶重要事项">[底数/预案] ${escapeHtml(r.title)}</span>`;
+        html += `<button class="pinned-chip" onclick="openRecordInTab(${r.id})" title="打开重要事项记录">${ico('pin')} 记录 · ${escapeHtml(r.title)}</button>`;
       });
       pinnedTasks.forEach(t => {
-        html += `<a class="pinned-chip" href="/api/tasks/${t.id}/zip" title="点击打包下载该置顶事项">[事项包] ${escapeHtml(t.title)} ⬇</a>`;
+        html += `<button class="pinned-chip" onclick="locateTaskCard(${t.id})" title="定位到该事项">${ico('pin')} 事项 · ${escapeHtml(t.title)}</button>`;
       });
       pinnedDocs.forEach(d => {
-        html += `<span class="pinned-chip" onclick="openDocPreview(${d.id})" title="点击预览置顶共享文件">${escapeHtml(d.filename)}</span>`;
+        html += `<button class="pinned-chip" onclick="openDocPreview(${d.id})" title="预览置顶文件">${ico('file')} ${escapeHtml(d.filename)}</button>`;
       });
       container.innerHTML = html;
     }
@@ -6558,10 +6570,14 @@
         }
         return;
       }
-      // 支持拖入整个本地文件夹（自动以文件夹名创建子目录并批量入库）
+      // 材料目录只存一层。浏览器会在 drop 回调返回时释放文件句柄，先取出散件。
       const items = ev.dataTransfer && ev.dataTransfer.items ? Array.from(ev.dataTransfer.items) : [];
       const dirEntries = items.map(it => (it.webkitGetAsEntry ? it.webkitGetAsEntry() : null)).filter(e => e && e.isDirectory);
       if (dirEntries.length > 0 && targetRole === 'draft' && !subFolder) {
+        const looseFiles = items
+          .filter(it => !(it.webkitGetAsEntry && it.webkitGetAsEntry()?.isDirectory))
+          .map(it => it.getAsFile && it.getAsFile())
+          .filter(Boolean);
         let totalUploaded = 0;
         for (const dirEnt of dirEntries) {
           const dirFiles = await _readEntryFiles(dirEnt);
@@ -6570,18 +6586,16 @@
             totalUploaded += dirFiles.length;
           }
         }
-        const looseFiles = items
-          .filter(it => !(it.webkitGetAsEntry && it.webkitGetAsEntry()?.isDirectory))
-          .map(it => it.getAsFile && it.getAsFile())
-          .filter(Boolean);
         if (looseFiles.length > 0) {
           await uploadTaskFiles(taskId, 'draft', looseFiles, '');
           totalUploaded += looseFiles.length;
         }
-        if (totalUploaded > 0) return;
+        if (!totalUploaded) showToast('文件夹顶层没有可添加的文件，请直接选择文件');
+        return;
       }
+      if (dirEntries.length) return showToast('请将文件夹拖入材料栏根目录，或选择其中的文件');
       if (ev.dataTransfer.files && ev.dataTransfer.files.length > 0) {
-        await uploadTaskFiles(taskId, targetRole, ev.dataTransfer.files, subFolder);
+        await uploadTaskFiles(taskId, targetRole, Array.from(ev.dataTransfer.files), subFolder);
       }
     }
 
@@ -6614,7 +6628,7 @@
              oncontextmenu="openDocContextMenu(event, ${f.id}, ${taskId})"
              title="点击在线预览全文 · 拖拽可跨栏/入文件夹 · 右键更多操作">
           ${fileKindTag(f.filename)}
-          <button type="button" class="mf-name task-text-button" title="预览文件">${escapeHtml(f.filename)}</button>
+          <button type="button" class="mf-name task-text-button" title="预览文件">${escapeHtml(cleanAttachmentName(f.filename))}</button>
           ${meta ? `<span class="mf-meta">${escapeHtml(meta)}</span>` : ''}
           <span class="mf-acts" onclick="event.stopPropagation()">
             ${STATE.is_localhost ? `<button class="mf-wps" onclick="openLocalPath('file', ${f.id})" title="本机 WPS 打开">WPS</button>` : ''}
@@ -6717,7 +6731,7 @@
             <span class="min-list-chevron">${ico('chev-r')}</span>
             <span class="badge ${badgeClass}">${escapeHtml(dl.label)}</span>
             ${t.is_pinned ? `<span class="badge badge-warning">置顶</span>` : ''}
-            <button type="button" class="min-list-title min-toggle task-text-button" aria-expanded="${!folded}" aria-controls="minFiles_${t.id}" title="${escapeHtml(t.title)}">${escapeHtml(t.title)}</button>
+            <button type="button" class="min-list-title min-toggle task-text-button" aria-expanded="${!folded}" aria-controls="minFiles_${t.id}" title="${escapeHtml(t.title)}">${escapeHtml(t.title)}</button>${copyLabel(t.title,'事项名称',true)}
             <span class="min-list-sub">
               <span>${escapeHtml((t.category || '').replace(/^\d+_/, ''))}</span>
               ${t.issuing_org ? `<span>· ${escapeHtml(t.issuing_org)}</span>` : ''}
@@ -6772,7 +6786,7 @@
             ${taskSelectionInput(t)}
             <span class="badge ${badgeClass}" style="margin-top:2px;">${escapeHtml(dl.label)}</span>
             ${t.is_pinned ? `<span class="badge badge-warning" style="margin-top:2px;">置顶</span>` : ''}
-            <button type="button" class="min-card-title min-toggle task-text-button" aria-expanded="${!folded}" aria-controls="minFiles_${t.id}">${escapeHtml(t.title)}</button>
+            <button type="button" class="min-card-title min-toggle task-text-button" aria-expanded="${!folded}" aria-controls="minFiles_${t.id}">${escapeHtml(t.title)}</button>${copyLabel(t.title,'事项名称',true)}
             <span class="min-fold-sum" style="${folded ? '' : 'display:none;'}">来文 ${inc.length} · 材料 ${draft.length}</span>
             ${minimalTaskActions(t)}
           </div>
@@ -6965,7 +6979,7 @@
              draggable="${STATE.can_edit ? 'true' : 'false'}"
              ondragstart="onTaskFileDragStart(event, ${f.id}, ${taskId}, '${role}')"
              oncontextmenu="openDocContextMenu(event, ${f.id}, ${taskId})">
-          <button type="button" class="file-name-link task-text-button" onclick="openDocPreview(${f.id})" title="点击预览 · 拖拽可移动/切换栏位 · 右键更多操作">${escapeHtml(f.filename)}</button>
+          <button type="button" class="file-name-link task-text-button" onclick="openDocPreview(${f.id})" title="点击预览 · 拖拽可移动/切换栏位 · 右键更多操作">${escapeHtml(cleanAttachmentName(f.filename))}</button>
           <div class="file-acts">
             ${role === 'draft' && STATE.can_edit ? `<button class="btn btn-xs" onclick="quickFormatDocToGw(${f.id})" title="按 GB/T 9704 国标公文排版导出 .docx">国标</button>` : ''}
             ${STATE.is_localhost ? `<button class="btn btn-xs" onclick="openLocalPath('file', ${f.id})" title="在本机 WPS 中直接打开">WPS</button>` : ''}
@@ -7140,7 +7154,7 @@
                   : (t.priority === '重要'
                     ? `<span class="badge badge-warning ${STATE.can_edit ? 'badge-clickable task-key-action' : ''}" ${STATE.can_edit ? `role="button" tabindex="0" onclick="cycleTaskPriority(${t.id}, '重要')" title="点击切换紧急程度"` : ''}>重要</span>`
                     : (STATE.can_edit ? `<span class="badge badge-priority-normal badge-clickable task-key-action" role="button" tabindex="0" onclick="cycleTaskPriority(${t.id}, '普通')" title="点击切换紧急程度">普通</span>` : ''))}
-                <span class="task-title" ${STATE.can_edit ? `ondblclick="event.stopPropagation();startInlineEditTaskField(this, ${t.id}, 'title')" title="双击就地修改标题 · 点右侧编辑按钮打开完整表单"` : ''}>${escapeHtml(t.title)}</span>
+                <span class="task-title" ${STATE.can_edit ? `ondblclick="event.stopPropagation();startInlineEditTaskField(this, ${t.id}, 'title')"` : ''}>${copyLabel(t.title,'事项名称')}</span>
               </div>
               <div class="task-submeta">
                 ${subMetaParts.map(p => `<span>${escapeHtml(p)}</span>`).join('<span>·</span>')}
@@ -7308,7 +7322,7 @@
                       <div style="font-size:11.5px;color:var(--text-muted);">${escapeHtml(t.source_channel)} ${escapeHtml(t.doc_number || '')}</div>
                     </td>
                     <td style="max-width:340px;">
-                      <button class="task-text-button" style="font-weight:700;" onclick="openTaskDetailDrawer(${t.id})">${escapeHtml(t.title)}</button>
+                      <button class="task-text-button" style="font-weight:700;" onclick="openTaskDetailDrawer(${t.id})">${escapeHtml(t.title)}</button> ${copyLabel(t.title,'事项名称',true)}
                       <div style="font-size:12px;color:var(--text-secondary);margin-top:2px;">${escapeHtml(t.summary || '')}</div>
                     </td>
                     <td style="min-width:220px;">
@@ -7319,8 +7333,8 @@
                       ` : ''}
                     </td>
                     <td>
-                      ${incList.length ? `<div class="tbl-file-sec sec-inc">来文 (${incList.length})</div>` + incList.map(f => `<div class="file-name-link" onclick="openDocPreview(${f.id})" oncontextmenu="openDocContextMenu(event, ${f.id}, ${t.id})">${escapeHtml(f.filename)}</div>`).join('') : ''}
-                      ${drList.length ? `<div class="tbl-file-sec sec-draft">材料 (${drList.length})</div>` + drList.map(f => `<div class="file-name-link" onclick="openDocPreview(${f.id})" oncontextmenu="openDocContextMenu(event, ${f.id}, ${t.id})">${f.sub_folder ? `[${escapeHtml(f.sub_folder)}] ` : ''}${escapeHtml(f.filename)}</div>`).join('') : ''}
+                      ${incList.length ? `<div class="tbl-file-sec sec-inc">来文 (${incList.length})</div>` + incList.map(f => `<div class="file-name-link" onclick="openDocPreview(${f.id})" oncontextmenu="openDocContextMenu(event, ${f.id}, ${t.id})">${escapeHtml(cleanAttachmentName(f.filename))}</div>`).join('') : ''}
+                      ${drList.length ? `<div class="tbl-file-sec sec-draft">材料 (${drList.length})</div>` + drList.map(f => `<div class="file-name-link" onclick="openDocPreview(${f.id})" oncontextmenu="openDocContextMenu(event, ${f.id}, ${t.id})">${f.sub_folder ? `[${escapeHtml(f.sub_folder)}] ` : ''}${escapeHtml(cleanAttachmentName(f.filename))}</div>`).join('') : ''}
                     </td>
                     <td>
                       <div style="display:flex;gap:4px;flex-wrap:wrap;">
@@ -7370,7 +7384,7 @@
     _notesBody.addEventListener('input', stashTaskNotes);
     _notesBody.addEventListener('focusout', stashTaskNotes);
     window.addEventListener('beforeunload', ev => {
-      if (![..._taskNotes.values()].some(d => d.progress || d.check)) return;
+      if (![..._taskNotes.values()].some(d => d.progress || d.check || d.inline)) return;
       ev.preventDefault();
       ev.returnValue = '';
     });
@@ -7426,6 +7440,7 @@
       if (!raw.trim() || _noteRequests.has(requestKey)) return;
       const note = taskDraft(taskId);
       const data = field === 'check' ? {append_check_text: raw.trim()} : {append_progress: raw.trim()};
+      if (field === 'check' && raw.trim().includes('\n')) data.split_lines = true;
       note[field] = raw;
       const op = note[field+'Op'] = intakeOperation(note[field+'Op'], data);
       data.operation_id = op.id;
@@ -7456,14 +7471,14 @@
       }
     }
 
-    function referenceResults(t, inDetail) {
+    function referenceResults(t, inDetail, inQueue=false) {
       const manual = inDetail && _refQueries.get(taskNoteKey(t.id));
       const docs = manual ? manual.items : STATE.taskRefsCache[t.id] || (t.reference_docs?.length ? t.reference_docs : null);
       if (!docs) return '';
       if (!docs.length) return '<span class="td-ref-hint">未找到匹配旧稿，请试试其他关键词。</span>';
       return docs.map(d => {
         const source = (d.rel_path || '').split('/').slice(0, -1).join('/') || d.category || '材料库';
-        const preview = inDetail ? `openDocFromTaskDrawer(${d.id}, ${t.id})` : `openDocPreview(${d.id})`;
+        const preview = inDetail && !inQueue ? `openDocFromTaskDrawer(${d.id}, ${t.id})` : `openDocPreview(${d.id})`;
         return `<div class="ref-chip td-ref-item">
           <div class="td-ref-label">
             <button type="button" class="td-ref-preview" data-doc="${d.id}" onclick="${preview}">${d.is_starred ? '★ ' : ''}${escapeHtml(d.filename)}</button>
@@ -7481,26 +7496,29 @@
       return '“' + result.q + '” · 显示 ' + count + ' 份' + (count === 20 ? '（可缩小范围查找）' : '');
     }
 
-    function referenceSearchHtml(t) {
+    function referenceSearchHtml(t, inQueue=false) {
+      const prefix=inQueue?'queue':'td';
       return `<div class="td-ref-tools">
         <button class="btn btn-xs" onclick="loadTaskReferences(${t.id}, this)">查看相似旧稿</button>
-        <input class="form-control" id="tdRefQuery_${t.id}" data-note="query" aria-label="查找旧稿关键词"
+        <input class="form-control" id="${prefix}RefQuery_${t.id}" data-note="query" aria-label="查找旧稿关键词"
                placeholder="按文件名或正文找旧稿" maxlength="256"
                onkeydown="if(event.key==='Enter' && !event.isComposing && event.keyCode!==229){event.preventDefault();loadTaskReferences(${t.id}, null, true);}" />
         <button class="btn btn-xs" onclick="loadTaskReferences(${t.id}, this, true)">查找旧稿</button>
       </div>
-      <div class="td-ref-hint" id="tdRefStatus_${t.id}" role="status">${escapeHtml(referenceQueryHint(t.id))}</div>
-      <div class="ref-chips td-ref-results" id="tdRefResults_${t.id}">${referenceResults(t, true)}</div>`;
+      <div class="td-ref-hint" id="${prefix}RefStatus_${t.id}" role="status">${escapeHtml(referenceQueryHint(t.id))}</div>
+      <div class="ref-chips td-ref-results" id="${prefix}RefResults_${t.id}">${referenceResults(t, true,inQueue)}</div>`;
     }
 
     async function loadTaskReferences(taskId, btnEl, manual = false) {
-      const input = document.getElementById(`tdRefQuery_${taskId}`);
+      const inQueue=window.Desk?.active() && STATE.drawerMode!=='task' && !!document.getElementById('queueRefQuery_'+taskId);
+      const prefix=inQueue?'queue':'td';
+      const input = document.getElementById(`${prefix}RefQuery_${taskId}`);
       const q = manual ? (input?.value || '').trim() : '';
       if (manual && !q) { input?.focus(); showToast('请输入旧稿关键词'); return; }
       const key = taskNoteKey(taskId);
       const request = {};
       _refRequests.set(key, request);
-      const status = () => document.getElementById(`tdRefStatus_${taskId}`);
+      const status = () => document.getElementById(`${prefix}RefStatus_${taskId}`);
       if (status()) status().textContent = '正在查找旧稿…';
       if (btnEl) btnEl.setAttribute('aria-busy', 'true');
       try {
@@ -7517,8 +7535,8 @@
           if (card) card.innerHTML = referenceCardHtml(t);
         }
         // 旧稿查询是只读操作，不重画整个任务或正在输入的表单。
-        const results = document.getElementById(`tdRefResults_${taskId}`);
-        if (results) results.innerHTML = referenceResults(t, true);
+        const results = document.getElementById(`${prefix}RefResults_${taskId}`);
+        if (results) results.innerHTML = referenceResults(t, true,inQueue);
         if (status()) status().textContent = referenceQueryHint(taskId);
       } catch (err) {
         if (_refRequests.get(key) !== request) return;
@@ -7692,6 +7710,8 @@
       const t = (STATE.tasks || []).find(x => x.id === taskId);
       const snapshot = t ? t.progress_logs || [] : [];
       if (!snapshot.length) return;
+      const ok = await showCustomDialog({title:'清空办理进展',message:`确定删除本事项的全部 ${snapshot.length} 条进展？`,danger:true});
+      if (!ok?.confirmed) return;
       const res = await apiFetch('/api/tasks/' + taskId, {
         method: 'PUT',
         body: JSON.stringify({ clear_progress: true, progress_revision: t.progress_revision })
@@ -7768,7 +7788,7 @@
       _UNDO_SNAPSHOT = null;
       const el = document.getElementById('toastBox');
       if (el) el.style.display = 'none';
-      if (typeof fn === 'function') await fn();
+      try { if (typeof fn === 'function') await fn(); } catch(err) { showToast('未能撤销，' + err.message); }
     }
 
     function toggleTaskChecklistExpand(taskId) {
@@ -7810,55 +7830,36 @@
       });
     }
 
-    async function clearAllChecklist(taskId) {
+    async function removeChecklistRows(taskId, action, checkId) {
       const t = STATE.tasks.find(x => x.id === taskId);
-      const prev = t ? JSON.parse(JSON.stringify(t.checklist || [])) : [];
-      if (!prev.length) return;
-      if (prev.length > 3) {
-        const ok = await showCustomDialog({ title: '确认清空待办细项', message: `确定一键清空全部 ${prev.length} 条待办细项？（清空后 5 秒内可撤销）`, isConfirm: true });
-        if (!ok || !ok.confirmed) return;
+      const before = t?.checklist || [];
+      const remove = item => action === 'all' || (action === 'done' ? item.done : item.id === checkId);
+      const removed = before.filter(remove);
+      if (!removed.length) return;
+      if (action === 'all') {
+        const ok = await showCustomDialog({title:'清空办理清单',message:`确定删除本事项的全部 ${removed.length} 条细项？`,danger:true});
+        if (!ok?.confirmed) return;
       }
-      const res = await apiFetch(`/api/tasks/${taskId}`, {
-        method: 'PUT',
-        body: JSON.stringify({ clear_checklist: true })
-      });
-      updateSingleTaskInStateAndDOM(res.task);
-      showUndoToast(`已清空 ${prev.length} 条待办细项`, async () => {
-        const r2 = await apiFetch(`/api/tasks/${taskId}`, { method: 'PUT', body: JSON.stringify({ checklist: prev }) });
-        updateSingleTaskInStateAndDOM(r2.task);
-        showToast('已恢复清空前的待办细项');
-      });
-    }
-
-    async function clearDoneChecklist(taskId) {
-      const t = STATE.tasks.find(x => x.id === taskId);
-      const prev = t ? JSON.parse(JSON.stringify(t.checklist || [])) : [];
-      const res = await apiFetch(`/api/tasks/${taskId}`, {
-        method: 'PUT',
-        body: JSON.stringify({ clear_done_checklist: true })
-      });
-      updateSingleTaskInStateAndDOM(res.task);
-      showUndoToast('已清除已完成细项', async () => {
-        const r2 = await apiFetch(`/api/tasks/${taskId}`, { method: 'PUT', body: JSON.stringify({ checklist: prev }) });
-        updateSingleTaskInStateAndDOM(r2.task);
+      const url = '/api/tasks/' + taskId;
+      const op = action === 'all' ? {clear_checklist:true} : action === 'done' ? {clear_done_checklist:true} : {delete_check_id:checkId};
+      const res = await apiFetch(url, {method:'PUT',body:JSON.stringify({...op,expected_checklist:before})});
+      updateSingleTaskInStateAndDOM(res.task,false);
+      // 仅插回删掉的行，保留撤销前追加、改写或勾选的内容。
+      showUndoToast(`已移除 ${removed.length} 条细项`, async () => {
+        const latest = (await apiFetch(url)).task.checklist;
+        const restored = latest.slice();
+        if (removed.some(c=>latest.some(x=>x.id===c.id))) throw new Error('清单已恢复或发生冲突，请刷新核对');
+        before.forEach((item,index) => {
+          if (remove(item)) restored.splice(index,0,item);
+        });
+        const r = await apiFetch(url,{method:'PUT',body:JSON.stringify({checklist:restored,expected_checklist:latest})});
+        updateSingleTaskInStateAndDOM(r.task,false);
         showToast('已恢复细项');
       });
     }
-
-    async function deleteCheckItem(taskId, checkId) {
-      const t = STATE.tasks.find(x => x.id === taskId);
-      const prev = t ? JSON.parse(JSON.stringify(t.checklist || [])) : [];
-      const res = await apiFetch(`/api/tasks/${taskId}`, {
-        method: 'PUT',
-        body: JSON.stringify({ delete_check_id: checkId })
-      });
-      updateSingleTaskInStateAndDOM(res.task);
-      showUndoToast('已移除该条待办细项', async () => {
-        const r2 = await apiFetch(`/api/tasks/${taskId}`, { method: 'PUT', body: JSON.stringify({ checklist: prev }) });
-        updateSingleTaskInStateAndDOM(r2.task);
-        showToast('已撤销删除');
-      });
-    }
+    function clearAllChecklist(id) { return removeChecklistRows(id,'all'); }
+    function clearDoneChecklist(id) { return removeChecklistRows(id,'done'); }
+    function deleteCheckItem(id,checkId) { return removeChecklistRows(id,'one',checkId); }
 
     function appendCheckItem(taskId, el) { return submitTaskNote(taskId, el); }
 
@@ -7917,6 +7918,13 @@
     let _taskBatchBusy = false;
     let _archiveReceipt = null;
     try { _archiveReceipt = JSON.parse(sessionStorage.getItem('gw_last_archive') || 'null'); } catch (_) {}
+
+    function setTaskBatchBusy(busy) {
+      _taskBatchBusy = busy;
+      const button = document.getElementById('taskBatchUndoBtn');
+      button.disabled = busy;
+      button.textContent = busy ? '正在更新…' : '撤销本次归档';
+    }
 
     function rememberArchiveReceipt(receipt) {
       _archiveReceipt = receipt;
@@ -7979,11 +7987,11 @@
       function update(includeHidden) {
         targets = includeHidden ? chosen : here;
         list.textContent = '';
-        const blocked = (deleting || label==='办结归档') && targets.some(t=>taskDraft(t.id).check || taskDraft(t.id).progress);
+        const blocked = (deleting || label==='办结归档') && targets.some(t=>taskDraft(t.id).check || taskDraft(t.id).progress || taskDraft(t.id).inline);
         for (const t of targets) {
           const item = document.createElement('li');
           item.textContent = (visible.has(t.id) ? '' : '〔隐藏〕') + t.title + ' · #' + t.id;
-          if (blocked && (taskDraft(t.id).check || taskDraft(t.id).progress)) item.textContent+=' · 请先处理草稿';
+          if (blocked && (taskDraft(t.id).check || taskDraft(t.id).progress || taskDraft(t.id).inline)) item.textContent+=' · 请先处理草稿';
           if (label==='办结归档') {
             const n = STATE.tasks.find(x=>x.id===t.id)?.checklist?.filter(c=>!c.done).length;
             const links = (STATE.schedules||[]).filter(s=>Number(s.task_id)===t.id && !s.is_deleted && s.status==='pending');
@@ -8010,7 +8018,7 @@
       const result = await dialog;
       confirm.disabled = false;
       if (!result || !result.confirmed || !targets.length) return null;
-      if ((deleting || label==='办结归档') && targets.some(t=>taskDraft(t.id).check || taskDraft(t.id).progress)) return null;
+      if ((deleting || label==='办结归档') && targets.some(t=>taskDraft(t.id).check || taskDraft(t.id).progress || taskDraft(t.id).inline)) return null;
       return {task_ids: targets.map(t => t.id), expected_tasks: targets, delete_disk: !!result.checked};
     }
 
@@ -8022,7 +8030,7 @@
       }
       const label = { archive: '办结归档', reopen: '恢复进行中', pin: '置顶', unpin: '取消置顶',
         delete: '删除', move_category: '移至 ' + extra.category, set_priority: '设为' + extra.priority }[action];
-      _taskBatchBusy = true;
+      setTaskBatchBusy(true);
       try {
         const scope = await confirmBatchScope(label, action === 'delete');
         if (!scope || !STATE.can_edit) return;
@@ -8043,13 +8051,13 @@
       } catch (err) {
         showToast(err.message || '操作未完成，请刷新核对。', 5500);
       } finally {
-        _taskBatchBusy = false;
+        setTaskBatchBusy(false);
       }
     }
 
     async function undoTaskArchive() {
       if (!_archiveReceipt || _taskBatchBusy || !STATE.can_edit) return;
-      _taskBatchBusy = true;
+      setTaskBatchBusy(true);
       try {
         const res = await apiFetch('/api/tasks/batch', {method:'POST',
           body: JSON.stringify({action: 'undo_archive', undo_token: _archiveReceipt.token})});
@@ -8062,7 +8070,7 @@
       } catch (err) {
         showToast(err.message || '撤销未完成，请核对列表。', 5500);
       } finally {
-        _taskBatchBusy = false;
+        setTaskBatchBusy(false);
       }
     }
 
@@ -8700,6 +8708,7 @@
       const pct = totalCnt > 0 ? Math.round((doneCnt / totalCnt) * 100) : (t.status === 'archived' ? 100 : 0);
 
       document.getElementById('drawerTitle').textContent = t.title || '事项详情';
+      document.getElementById('drawerTitle').title = '单击复制事项名称';
       const metaParts = [
         t.category,
         t.source_channel,
@@ -8955,7 +8964,7 @@
                 ${a.is_pinned ? '<span class="badge badge-warning">置顶</span>' : ''}
                 ${(a.tags || []).map(tg => `<span class="badge badge-routine">#${escapeHtml(tg)}</span>`).join('')}
               </div>
-              <div class="arch-detail-title">${escapeHtml(a.title)}</div>
+              <div class="arch-detail-title">${copyLabel(a.title,'资料标题')}</div>
               <div style="font-size:11.5px;color:var(--text-muted);margin-top:4px;word-break:break-all;">
                 本地目录：<code>${escapeHtml(a.folder_rel_path)}</code> · 共 ${(a.files || []).length} 份文件
               </div>
@@ -9188,15 +9197,12 @@
           });
         }
       }
-      // 渲染分类筛选胶囊
-      const pillsBar = document.getElementById('recCatPillsBar');
-      let pillsHtml = `<button class="filter-pill ${STATE.recCategoryFilter === '' ? 'active' : ''}" style="padding:2px 9px;font-size:11.5px;" onclick="STATE.recCategoryFilter='';renderRecordsModule();">全部 (${allRecs.length})</button>`;
-      recCats.forEach(c => {
-        const cnt = allRecs.filter(r => r.category === c).length;
-        pillsHtml += `<button class="filter-pill ${STATE.recCategoryFilter === c ? 'active' : ''}" style="padding:2px 9px;font-size:11.5px;" onclick="STATE.recCategoryFilter='${escapeJsAttr(c)}';renderRecordsModule();">${escapeHtml(c)} (${cnt})</button>`;
-      });
-      if (pillsBar) pillsBar.innerHTML = pillsHtml;
-
+      const categories = new Set([...recCats,...allRecs.map(r=>r.category).filter(Boolean)]);
+      if (!categories.has(STATE.recCategoryFilter)) STATE.recCategoryFilter='';
+      const selector = intakeEl('recordCategory');
+      selector.innerHTML = '<option value="">全部分类</option>'+Array.from(categories,c=>
+        `<option value="${escapeHtml(c)}">${escapeHtml(c.replace(/^\d+_/,''))}</option>`).join('');
+      selector.value = STATE.recCategoryFilter;
       const order = intakeEl('recordOrder').value, recent = recordHistory();
       const filtered = allRecs.filter(r => {
         if (order === 'pinned' && !r.is_pinned || order === 'recent' && !recent.includes(r.id)) return false;
@@ -9210,6 +9216,8 @@
 
       if (order === 'recent') filtered.sort((a,b)=>recent.indexOf(a.id)-recent.indexOf(b.id));
       const treeEl = document.getElementById('recordsTreeList');
+      intakeEl('recordCount').textContent = '共 '+filtered.length+' 条记录';
+      intakeEl('recordReset').hidden = !(kw || order || STATE.recCategoryFilter);
       const hiddenEditor = _recordEditor && !filtered.some(r => r.id === _recordEditor.id);
       const notice = hiddenEditor
         ? '<div class="record-filter-note">正在编辑的事项不在筛选范围内，右侧修改已保留。</div>' : '';
@@ -9233,26 +9241,29 @@
 
       const visibleRecords=pageSliceFor('records',filtered,JSON.stringify([STATE.recCategoryFilter,kw,order]),STATE.activeRecordId);
       treeEl.innerHTML = notice + visibleRecords.map(r => `
-        <div class="record-tree-item ${STATE.activeRecordId === r.id ? 'active' : ''}" role="button" tabindex="0"
-             aria-pressed="${STATE.activeRecordId === r.id}" onclick="selectImportantRecord(${r.id}, true)"
-             onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click();}">
-          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:6px;">
-            <strong style="font-size:13.5px;color:var(--text);line-height:1.35;">
-              ${r.is_pinned ? ico('pin', 'ico-sm') + ' ' : ''}${escapeHtml(r.title)}
-            </strong>
-            <span class="badge badge-routine" style="font-size:10.5px;flex-shrink:0;">${(r.files || []).length}附件</span>
-          </div>
-          <div style="font-size:11.5px;color:var(--text-muted);margin-top:3px;display:flex;justify-content:space-between;">
-            <span>${escapeHtml(r.category)}</span>
-            <span>${escapeHtml((r.updated_at || '').slice(0, 10))}</span>
-          </div>
-        </div>
+        <button type="button" class="record-tree-item ${STATE.activeRecordId === r.id ? 'active' : ''}"
+             aria-pressed="${STATE.activeRecordId === r.id}" onclick="selectImportantRecord(${r.id}, true)">
+          <strong>${r.is_pinned ? ico('pin','ico-sm')+' ' : ''}${escapeHtml(r.title)}</strong>
+          <span class="record-meta">
+            <span>${escapeHtml((r.category||'未分类').replace(/^\d+_/,''))}</span>
+            <time>${escapeHtml((r.updated_at || '').slice(0,10))}</time>
+            <span>${ico('clip')} ${(r.files || []).length}附件</span>
+          </span>
+        </button>
       `).join('');
       appendMoreButton('records',treeEl,filtered.length);
     }
 
     let _recordReqSeq = 0;
     let _recordEditor = null;
+
+    function moveRecordFocus(ev) {
+      if (!ev.target.matches('.record-tree-item') || !['ArrowDown','ArrowUp','Home','End'].includes(ev.key)) return;
+      ev.preventDefault();
+      const rows = Array.from(ev.currentTarget.querySelectorAll('.record-tree-item'));
+      const next = ev.key==='Home' ? 0 : ev.key==='End' ? rows.length-1 : rows.indexOf(ev.target)+(ev.key==='ArrowDown'?1:-1);
+      rows[next]?.click();
+    }
 
     function clearRecordFilters() {
       intakeEl('recordOrder').value = '';
@@ -9270,7 +9281,12 @@
       STATE.activeRecordId = recordId;
       STATE.activeRecordDetail = null;
       STATE.activeRecordAttIndex = -1;
-      if (updateTreeHighlight) renderRecordsModule();
+      if (updateTreeHighlight) {
+        renderRecordsModule();
+        const active = document.querySelector('#recordsTreeList .active');
+        active?.focus({preventScroll:true});
+        active?.scrollIntoView({block:'nearest'});
+      }
       if (mySeq !== _recordReqSeq) return;
       const canvas = document.getElementById('recordReaderCanvas');
       canvas.innerHTML = `<div class="record-filter-note">正在加载正文…</div>`;
@@ -9545,7 +9561,7 @@
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
               <span class="badge badge-normal">${escapeHtml(r.category)}</span>
               ${r.is_pinned ? '<span class="badge badge-warning">常备置顶</span>' : ''}
-              <h2 style="font-size:20px;margin:0;color:var(--text);">${escapeHtml(r.title)}</h2>
+              <h2>${copyLabel(r.title,'记录名称')}</h2>
               ${(r.tags || []).map(t => `<span class="badge badge-routine">#${escapeHtml(t)}</span>`).join('')}
             </div>
             <div style="font-size:12px;color:var(--text-muted);margin-top:4px;">
@@ -9983,7 +9999,7 @@
               ${d.is_starred ? '<span title="常用参考范文">⭐</span>' : ''}
               ${d.is_pinned ? `<span title="局域网置顶共享">${ico('pin', 'ico-xs')}</span>` : ''}
               <button type="button" class="file-name-link lib-clip" title="预览：${escapeHtml(d.filename)}"
-                      onclick="openDocPreview(${d.id})">${escapeHtml(d.filename)}</button>
+                      onclick="openDocPreview(${d.id})">${escapeHtml(d.task_id?cleanAttachmentName(d.filename):d.filename)}</button>
             </div>
             <div class="lib-sub lib-clip" title="${escapeHtml([d.owner_title,d.updated_at,...(d.tags||[])].filter(Boolean).join(' · '))}">
               ${d.reported?'已登记报送 · ':d.reported_previous?'报送后有改动 · ':''}
@@ -10002,8 +10018,10 @@
                 <details class="lib-more">
                   <summary class="btn btn-xs" aria-label="更多操作：${escapeHtml(d.filename)}">更多 ▾</summary>
                   <div class="lib-more-panel">
+                    <button class="btn" data-copy="${escapeHtml(d.filename)}" data-label="文件名">复制文件名</button>
                     ${STATE.is_localhost ? `<button class="btn" onclick="openLocalPath('file', ${d.id})">用 WPS 打开</button>` : ''}
                     ${STATE.can_edit ? `
+                      <button class="btn" onclick="renameDocByIdPrompt(${d.id})">重命名</button>
                       <button class="btn" onclick="quickFormatDocToGw(${d.id})">导出国标 .docx</button>
                       <button class="btn" onclick="openDocEditModal(${d.id})">分类与标签</button>
                       <button class="btn" onclick="convertDocToTask(${d.id})" title="用 AI 解析该公文并生成待办">转为待办</button>
@@ -10294,7 +10312,7 @@
       const d = (STATE.libPageDocs || []).find(x => x.id === docId) || (STATE.documents || []).find(x => x.id === docId);
       if (!d) return;
       document.getElementById('editDocId').value = d.id;
-      document.getElementById('editDocFilename').value = d.filename;
+      document.getElementById('editDocFilename').value = d.task_id ? cleanAttachmentName(d.filename) : d.filename;
       document.getElementById('editDocCategory').value = d.category;
       document.getElementById('editDocRole').value = d.doc_role;
       document.getElementById('editDocTags').value = (d.tags || []).join(' ');
@@ -10356,52 +10374,43 @@
       const tbody = document.getElementById('recurringTableBody');
       const rules = STATE.recurring_rules || [];
       if (rules.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="6" style="text-align:center;padding:24px;color:var(--text-muted);">暂无周期性工作规则。</td></tr>`;
+        tbody.innerHTML = '<div class="record-filter-note">暂无报送规则。</div>';
         return;
       }
       const freqDesc = r => {
-        if (r.freq_type === 'weekly') return `每周周${['一','二','三','四','五','六','日'][(r.freq_value||4)-1] || r.freq_value}触发`;
-        if (r.freq_type === 'monthly') return `每月 ${r.freq_value} 日触发`;
-        if (r.freq_type === 'quarterly') return `每季末月 ${r.freq_value} 日触发`;
-        return `每 ${r.freq_value} 天触发`;
+        if (r.freq_type === 'weekly') return `每周${['一','二','三','四','五','六','日'][(r.freq_value||4)-1] || r.freq_value}`;
+        if (r.freq_type === 'monthly') return `每月 ${r.freq_value} 日`;
+        if (r.freq_type === 'quarterly') return `每季末月 ${r.freq_value} 日`;
+        return `每 ${r.freq_value} 天`;
       };
       tbody.innerHTML = rules.map(r => `
-        <tr>
-          <td>
-            <span class="badge ${r.enabled ? 'badge-archived' : 'badge-routine'}">${r.enabled ? '启用中' : '已暂停'}</span>
-          </td>
-          <td>
+        <article class="period-rule">
+          <div class="rule-top">
+            <span class="rule-status ${r.enabled?'enabled':''}">${r.enabled?'启用中':'已暂停'}</span>
+            <h2>${copyLabel(r.title_template,'报送标题')}</h2>
+            ${STATE.can_edit?`<div class="rule-actions">
+              <button class="btn btn-xs btn-primary" onclick="spawnRecurringNow(${r.id})">${(r.periods||[]).some(p=>p.period===r.current_period&&p.task_id)?'打开本期':'生成本期'}</button>
+              <button class="btn btn-xs" onclick="openRecurringModal(${r.id})">编辑</button>
+              <button class="btn btn-xs" onclick="toggleRecurringEnable(${r.id}, ${!r.enabled})">${r.enabled?'暂停':'启用'}</button>
+              <button class="btn btn-xs btn-danger-ghost" onclick="deleteRecurringRule(${r.id})">删除</button>
+            </div>`:''}
+          </div>
+          <div class="rule-meta">
             <strong>${escapeHtml(freqDesc(r))}</strong>
-            <div style="font-size:11.5px;color:var(--text-muted);">当前周期: ${escapeHtml(r.current_period || '-')}</div>
-            <div style="font-size:11.5px;color:var(--text-muted);">本期计划截止: ${escapeHtml(r.next_deadline || '-')}</div>
-          </td>
-          <td>
-            <div style="font-weight:700;">${escapeHtml(r.title_template)}</div>
-            <div style="font-size:12px;color:var(--text-secondary);">${escapeHtml(r.summary || '')}</div>
-          </td>
-          <td>
-            <span class="badge badge-routine">${escapeHtml(r.category)}</span>
-            <div style="font-size:11.5px;color:var(--text-muted);margin-top:2px;">${escapeHtml(r.issuing_org || '')}</div>
-          </td>
-          <td style="font-size:12px;color:var(--text-muted);">
-            ${(r.periods||[]).map(p=>`<div style="margin:6px 0"><strong>${escapeHtml(p.period)}</strong>
-              ${escapeHtml(p.trigger)} 提醒 · ${escapeHtml(p.deadline)} 截止
-              ${p.task_id ? `<button class="btn btn-xs" onclick="openTaskDetailDrawer(${p.task_id})">查看 #${p.task_id}</button>` :
-                p.created?'原事项已移除，不重复创建':!r.enabled?'已暂停':p.due?'待生成':'未到期'}</div>`).join('')}
-            <div>最近生成周期: <code>${escapeHtml(r.last_spawned_period || '无')}</code></div>
-            <div>时间: ${escapeHtml(r.last_spawned_at || '-')}</div>
-          </td>
-          <td>
-            ${STATE.can_edit ? `
-              <div style="display:flex;gap:5px;flex-wrap:wrap;">
-                <button class="btn btn-xs btn-primary" onclick="spawnRecurringNow(${r.id})">立即派生本期</button>
-                <button class="btn btn-xs" onclick="openRecurringModal(${r.id})">编辑</button>
-                <button class="btn btn-xs" onclick="toggleRecurringEnable(${r.id}, ${!r.enabled})">${r.enabled ? '暂停' : '启用'}</button>
-                <button class="btn btn-xs btn-danger-ghost" onclick="deleteRecurringRule(${r.id})">删除</button>
-              </div>
-            ` : '-'}
-          </td>
-        </tr>
+            <span>本期 ${escapeHtml(r.current_period||'—')}</span><span>计划截止 ${escapeHtml(r.next_deadline||'—')}</span>
+            <span>${escapeHtml((r.category||'').replace(/^\d+_/,''))}</span>${copyLabel(r.issuing_org,'来文单位')}
+          </div>
+          ${r.summary?`<p>${escapeHtml(r.summary)}</p>`:''}
+          <div class="rule-periods">${(r.periods||[]).map(p=>{
+            const label=p.task_id?'打开事项':p.created?'原事项已移除':!r.enabled?'已暂停':p.due?'待生成':'未到期';
+            const title=`${escapeHtml(p.trigger)} 提醒 · ${escapeHtml(p.deadline)} 截止`;
+            const tag=p.task_id?'button':'div';
+            return `<${tag} class="rule-period" ${p.task_id?`onclick="locateTaskCard(${p.task_id})"`:''}>
+              <strong>${escapeHtml(p.period)}</strong><span>${label}${p.task_id?' ›':''}</span><small>${title}</small>
+            </${tag}>`;
+          }).join('')}</div>
+          ${r.last_spawned_period?`<small>上次生成 ${escapeHtml(r.last_spawned_period)}　${escapeHtml(r.last_spawned_at)}</small>`:''}
+        </article>
       `).join('');
     }
 
@@ -10460,11 +10469,14 @@
     }
 
     async function spawnRecurringNow(ruleId) {
+      const rule=STATE.recurring_rules.find(r=>r.id===ruleId);
+      const current=rule?.periods?.find(p=>p.period===rule.current_period);
+      if(current?.task_id)return locateTaskCard(current.task_id);
       const res = await apiFetch(`/api/recurring/${ruleId}/spawn`, { method: 'POST', body: '{}' });
       await loadBootstrap();
       if (res.task?.id && window.Desk) await Desk.go(res.task.id);
       if (res.already_spawned) {
-        showToast(res.task.id ? `本期已经派生事项 #${res.task.id}，未重复创建。` : '本期已派生，原事项已移除，未重复创建。');
+        showToast(res.task?.id ? `本期已经派生事项 #${res.task.id}，未重复创建。` : '本期已派生，原事项已移除，未重复创建。');
         return;
       }
       switchMainTab('workbench');
@@ -10802,7 +10814,8 @@
               <div style="font-size:12px;color:var(--text-secondary);margin-top:2px;">${highlightKeywordsHtml(t.match_snippet || t.summary || '', kws)}</div>
             </div>
             <div style="display:flex;gap:5px;flex-shrink:0;" onclick="event.stopPropagation()">
-              <button class="btn btn-xs btn-primary" onclick="closeSearchPaletteOnly();openTaskDetailDrawer(${t.id});">详情办理</button>
+              ${copyLabel(t.title,'事项名称',true)}
+              ${window.Desk?.active()?'':`<button class="btn btn-xs btn-primary" onclick="closeSearchPaletteOnly();openTaskDetailDrawer(${t.id});">详情办理</button>`}
               <button class="btn btn-xs" onclick="visitSearchResult('task', ${t.id}, this)">定位</button>
               <a class="btn btn-xs" href="/api/tasks/${t.id}/zip">ZIP</a>
             </div>
@@ -11309,7 +11322,7 @@
         sel.innerHTML = '';
         return;
       }
-      sel.innerHTML = siblings.map(f => `<option value="${f.id}" ${f.id === currentDocId ? 'selected' : ''}>[${escapeHtml(f._lbl)}] ${escapeHtml(f.filename)}</option>`).join('');
+      sel.innerHTML = siblings.map(f => `<option value="${f.id}" ${f.id === currentDocId ? 'selected' : ''}>[${escapeHtml(f._lbl)}] ${escapeHtml(cleanAttachmentName(f.filename))}</option>`).join('');
       bar.classList.add('is-visible');
     }
 
@@ -11336,8 +11349,8 @@
       if (STATE.can_edit && d.is_editable_text) beginDrawerEditor(d, STATE.drawerTaskId);
       else resetDrawerEditor();
 
-      document.getElementById('drawerTitle').textContent = d.filename;
-      document.getElementById('drawerTitle').title = '双击或按 F2 重命名该文件';
+      document.getElementById('drawerTitle').textContent = d.task_id ? cleanAttachmentName(d.filename) : d.filename;
+      document.getElementById('drawerTitle').title = '单击复制名称，双击或按 F2 重命名该文件';
       const renBtn = document.getElementById('btnDrawerRename');
       if (renBtn) renBtn.style.display = STATE.can_edit ? 'inline-flex' : 'none';
       document.getElementById('drawerSubMeta').textContent = `目录：${d.category}${d.sub_folder ? '/' + d.sub_folder : ''} | 类型：${d.file_type || d.doc_role} | 更新：${d.updated_at}`;
@@ -11367,16 +11380,17 @@
     }
 
     // v3.2.2 双击抽屉标题直接重命名（本地磁盘一起改名，索引/事项清单同步刷新）
-    async function renameCurrentDocPrompt() {
+    async function renameCurrentDocPrompt(source = null) {
       if (!canLeaveEditor()) return;
-      const d = STATE.drawerDoc;
-      if (!d || !d.id || STATE.drawerIsArchive) return;
+      const d = source || STATE.drawerDoc;
+      if (!d || !d.id || (!source && STATE.drawerIsArchive)) return;
       if (!STATE.can_edit) {
         showToast('当前是浏览模式，切到【编辑模式】后才能重命名文件');
         return;
       }
       const dot = d.filename.lastIndexOf('.');
-      const baseName = dot > 0 ? d.filename.slice(0, dot) : d.filename;
+      const stem = dot > 0 ? d.filename.slice(0, dot) : d.filename;
+      const baseName = d.task_id ? cleanAttachmentName(stem) : stem;
       const ext = dot > 0 ? d.filename.slice(dot) : '';
 
       const dlg = await showCustomDialog({
@@ -11387,26 +11401,34 @@
       if (!dlg || !dlg.confirmed) return;
 
       let newBase = String(dlg.value || '').trim();
+      if (newBase && d.task_id) newBase = cleanAttachmentName(newBase);
       if (!newBase) { showToast('文件名不能为空'); return; }
       if (ext && newBase.toLowerCase().endsWith(ext.toLowerCase())) newBase = newBase.slice(0, -ext.length).trim();
       if (!newBase) { showToast('文件名不能为空'); return; }
-      // 用户自己带了扩展名（如 .docx / .pdf）就按他写的来，避免出现 xxx.pdf.xls
-      const typedExt = (newBase.match(/\.[A-Za-z0-9]{1,5}$/) || [])[0] || '';
-      const finalName = typedExt ? newBase : newBase + ext;
+      // 保留原扩展名，避免“汇总 12.13”中的日期被当作新扩展名。
+      const finalName = newBase + ext;
       if (finalName === d.filename) return;
 
       try {
         showToast('正在改名并同步本地文件...');
         const res = await apiFetch(`/api/docs/${d.id}`, {
           method: 'PUT',
-          body: JSON.stringify({ filename: finalName })
+          body: JSON.stringify({ filename: finalName, expected_filename: d.filename })
         });
         const nd = res.document || {};
         const newAbs = nd.abs_path || (d.abs_path
           ? d.abs_path.slice(0, Math.max(d.abs_path.lastIndexOf('/'), d.abs_path.lastIndexOf('\\')) + 1) + (nd.filename || finalName)
           : '');
 
-        if (STATE.drawerDoc !== d || (drawerEditor && drawerEditor.docId !== d.id)) {
+        if (source && STATE.drawerDoc?.id !== d.id) {
+          if (res.task) {
+            updateSingleTaskInStateAndDOM(res.task);
+            if (STATE.activeMainTab==='library') renderLibrary();
+          } else await loadBootstrap();
+          showToast('已重命名为《' + (nd.filename || finalName) + '》');
+          return;
+        }
+        if (STATE.drawerDoc?.id !== d.id || (drawerEditor && drawerEditor.docId !== d.id)) {
           await loadBootstrap();
           return;
         }
@@ -11648,7 +11670,7 @@
         }
 
         editorField('drawerTitle').textContent = savedDoc.filename;
-        editorField('drawerTitle').title = '双击或按 F2 重命名该文件';
+        editorField('drawerTitle').title = '单击复制名称，双击或按 F2 重命名该文件';
         editorField('drawerSubMeta').textContent = '目录：' + savedDoc.category + ' | 更新：' + savedDoc.updated_at;
         editorField('drawerPathText').textContent = editorField('drawerPathText').title = savedDoc.abs_path || '';
         const dlLink = editorField('drawerDownloadLink');
@@ -11998,20 +12020,20 @@
       }
     }
 
-    async function deleteCurrentTask() {
-      const id = document.getElementById('editTaskId').value;
+    async function deleteCurrentTask(taskId = null) {
+      const id = taskId || document.getElementById('editTaskId').value;
       if (!id) return;
-      if (taskDraft(id).check || taskDraft(id).progress) return showToast('请先记录或清空本事项的草稿');
+      if (taskDraft(id).check || taskDraft(id).progress || taskDraft(id).inline) return showToast('请先记录或清空本事项的草稿');
       const dlg = await showCustomDialog({
         title: '删除工作事项确认',
-        message: '确定要删除该工作事项吗？',
+        message: `确认删除《${STATE.tasks.find(t=>t.id===Number(id))?.title || '该事项'}》？默认保留本地文件。`,
         checkLabel: '同时删除本机硬盘上的对应事项物理文件夹及内部文件',
         checkDefault: false,
         danger: true
       });
       if (!dlg || !dlg.confirmed) return;
       await apiFetch(`/api/tasks/${id}?delete_disk=${dlg.checked ? '1' : '0'}`, { method: 'DELETE' });
-      closeTaskModal();
+      if (!taskId) closeTaskModal();
       await loadBootstrap();
       showToast('已删除该工作事项');
     }
@@ -12059,7 +12081,7 @@
           (report.undated ? `<p>全库有 ${report.undated} 条进展日期不完整，按日期统计时已排除。</p>` : '') +
           Object.entries(report.groups).map(([k,rows]) => `<details class="period-group">
           <summary>${escapeHtml(k)}　<strong>${rows.length}</strong></summary>
-          ${rows.map(r=>`<div><button class="task-text-button" onclick="${k==='资料存档'?'openArchiveDetail':'openTaskDetailDrawer'}(${r.id})">
+          ${rows.map(r=>`<div><button class="task-text-button" onclick="${k==='资料存档'?'openArchiveDetail':'locateTaskCard'}(${r.id})">
             ${escapeHtml(r.date)} · #${r.id}　${escapeHtml(r.title)}</button>
             ${r.note?`<p>${escapeHtml(r.note)}</p>`:''}</div>`).join('')||'本期无记录'}</details>`).join('');
         box.dataset.rawMd = res.summary_markdown;
@@ -12537,14 +12559,10 @@
     }
 
     async function renameDocByIdPrompt(docId) {
-      const d = (STATE.documents || []).find(x => x.id === docId);
+      const d = (STATE.documents || []).find(x => x.id === docId) || (STATE.libPageDocs || []).find(x => x.id === docId);
       if (!d) return;
-      const prevDrawerDoc = STATE.drawerDoc;
-      STATE.drawerDoc = d;
-      await renameCurrentDocPrompt();
-      if (!prevDrawerDoc || prevDrawerDoc.id !== docId) {
-        STATE.drawerDoc = prevDrawerDoc;
-      }
+      document.querySelectorAll('.lib-more[open]').forEach(el=>el.open=false);
+      return renameCurrentDocPrompt(d);
     }
 
     function openShortcutModal() {
@@ -13090,6 +13108,7 @@
         const res = await apiFetch('/api/schedules?overview=1');
         if (snapshot !== STATE || seq !== _schRefreshSeq || !res || !Array.isArray(res.schedules)) return;
         STATE.schedules = res.schedules;
+        window.Desk?.refreshLinks();
         updateScheduleNavBadge();
         renderWorkbenchScheduleBar();
         if (STATE.activeMainTab === 'schedule') renderScheduleModule();
@@ -13424,7 +13443,7 @@
       const spanBadge = s.end_date ? `<span class="badge badge-teal">${escapeHtml(s.start_date)} 至 ${escapeHtml(s.end_date)} · ${s.span_days || 2}天</span>` : '';
       const weakTag = s.is_auto_weak ? `<span class="sch-weak-tag" title="收文建档时自动弱识别生成，编辑后自动转正">待办自动</span>` : '';
       const privTag = s.is_private ? `<span class="sch-priv-tag">仅主理人</span>` : '';
-      const taskChip = s.task_id ? `<button type="button" class="sch-task-link" onclick="openTaskDetailDrawer(${s.task_id})" title="查看关联事项">查看关联事项${s.category==='节点'?'':s.task_title?' · '+escapeHtml(s.task_title.slice(0,18)):''}</button>` : '';
+      const taskChip = s.task_id ? `<button type="button" class="sch-task-link" onclick="locateTaskCard(${s.task_id})" title="查看关联事项">查看关联事项${s.category==='节点'?'':s.task_title?' · '+escapeHtml(s.task_title.slice(0,18)):''}</button>` : '';
       return `
         <div class="sch-card ${s.is_auto_weak && s.category==='节点'?'auto-node':''} cat-${escapeHtml(s.category || '其他')} ${s.is_auto_weak ? 'is-weak' : ''} ${(isDone || isCancelled) ? 'is-done' : ''}" id="sch_card_${s.id}">
           ${STATE.can_edit ? `
@@ -13436,14 +13455,14 @@
             <div class="sch-card-top">
               <span class="sch-time-badge">${escapeHtml(timeStr)}</span>
               <span class="badge badge-routine">${escapeHtml(s.category || '会议')}</span>
-              <span class="sch-card-title">${escapeHtml(s.title)}</span>
+              <span class="sch-card-title">${copyLabel(s.title,'日程名称')}</span>
               ${spanBadge}
               ${weakTag}
               ${privTag}
               ${isCancelled ? '<span class="badge badge-archived">已取消</span>' : ''}
             </div>
             <div class="sch-meta-row">
-              ${s.location ? `<span>📍 ${escapeHtml(s.location)}</span>` : ''}
+              ${s.location ? `<span>📍 ${copyLabel(s.location,'地点')}</span>` : ''}
               ${s.participants ? `<span>👥 ${escapeHtml(s.participants)}</span>` : ''}
               ${taskChip}
             </div>

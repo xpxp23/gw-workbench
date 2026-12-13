@@ -305,3 +305,209 @@ body #omniboxPanel.is-open~#taskCreatedNotice:not([hidden]){top:auto;bottom:10px
   #desk #taskBar #views button{font-size:13px}
   #desk #taskBar .sort svg{display:none}
 }
+
+/* 清单中的直接操作 */
+.copy-label, #desk .copy-label{
+  display:inline;border:0;padding:0;max-width:100%;font:inherit;line-height:inherit;
+  background:transparent;color:inherit;text-align:left;overflow-wrap:anywhere;cursor:copy;user-select:text
+}
+.copy-label:hover,#desk .copy-label:not(:disabled):hover{color:var(--primary);text-decoration:underline;text-underline-offset:3px;background:transparent}
+.copy-label:focus-visible,.record-tree-item:focus-visible,.rule-period:focus-visible{outline:2px solid var(--primary);outline-offset:-2px}
+.copy-label.copy-only{display:inline-grid;place-items:center;flex:none;width:26px;height:26px;vertical-align:middle;border-radius:5px;color:var(--text-muted)}
+.copy-label.copy-only:hover{background:var(--primary-soft);color:var(--primary)}
+body.task-list #lanPinnedList{display:none}
+#lanPinnedList .pinned-chip{font:inherit;font-size:13px;border-color:transparent;max-width:100%;text-align:left;padding:6px 10px;overflow-wrap:anywhere}
+#lanPinnedList .pinned-chip:hover{border-color:var(--primary)}
+#desk #read .row-tool{
+  width:29px;height:29px;flex:none;border-radius:5px;color:var(--sub);vertical-align:middle
+}
+#desk #read .row-tool svg{width:16px;height:16px}
+#desk #read .row-tool:hover,#desk .item-commands.pinned [data-a=pin]{color:var(--accent);background:var(--pale)}
+#desk .item-commands.pinned [data-a=pin] svg{fill:var(--accent)}
+#desk .item-commands{margin-left:auto;gap:4px}
+#desk #read .item-commands .row-tool{width:33px;height:33px}
+#desk #read .item-commands .row-tool svg{width:18px;height:18px}
+#desk .task-info .stamp,#desk .task-info .priority{min-height:28px;white-space:nowrap}
+#desk .task-info .priority{border-radius:5px;padding:1px 7px;background:var(--surface-alt);font-size:.88em;color:var(--sub)}
+#desk .task-info .stamp svg{width:13px;height:13px}
+#desk .change-date{gap:4px;text-align:left}
+#desk .change-date svg{width:13px}
+#desk #subject{display:flex;align-items:start;line-height:1.46;overflow-wrap:anywhere}
+#desk #subject .row-tool{margin-left:4px}
+#desk .summary{display:flex;align-items:start;gap:7px;padding:10px 10px 10px 14px;margin-top:12px}
+#desk .summary span{flex:1;min-width:0}
+#desk .section-ops,#desk .well-head,#desk .well-head .right,#desk .row-ops{display:flex;align-items:center;gap:2px}
+#desk .section-ops{flex-wrap:wrap;justify-content:end}
+#desk #read .section-ops .link{white-space:nowrap;font-size:calc(.88 * var(--ds));min-height:30px}
+#desk #read .section-ops .subtle,#desk #read .section-ops .remove{font-weight:400;color:var(--sub)}
+#desk #read .remove:hover,#desk #read .section-ops .remove:hover,#desk #deskPop .remove{color:var(--danger,#ba342d)}
+#desk #read .remove:hover{background:#d3453714}
+#desk #read .item-row{display:flex;gap:9px;align-items:flex-start;padding:2px 0;cursor:auto;min-width:0;line-height:1.55;white-space:normal}
+#desk #read .item-row .item-text{flex:1;min-width:0;white-space:pre-wrap;overflow-wrap:anywhere;padding:3px 0}
+#desk .item-row .item-text[title]{cursor:text}
+#desk #read .item-row input[type=checkbox]{margin:6px 0 0}
+#desk .item-row time{color:var(--sub);font-size:calc(.84 * var(--ds));padding:5px 0 0;flex:none}
+#desk .row-ops{flex:none}
+#desk #read .row-ops .row-tool{width:26px;height:28px}
+@media(hover:hover) and (pointer:fine){
+  #desk .row-ops,#desk #subject .row-tool,#desk .summary .row-tool{opacity:.5}
+  #desk .item-row:is(:hover,:focus-within) .row-ops,#desk :is(#subject,.summary):is(:hover,:focus-within) .row-tool{opacity:1}
+}
+#desk #allLogs ol{list-style:none;margin:0;padding:0}
+#desk #allLogs summary{padding:6px 0;color:var(--accent);font-size:calc(.9 * var(--ds))}
+#desk .desk-edit{flex:1 1 100%;min-width:0;margin:4px 0}
+#desk .desk-edit small{font-size:12px}
+#desk .desk-edit .field,#desk #newCheck{display:block;resize:vertical;font-size:var(--ds);padding:7px 10px}
+#desk .desk-edit .field:focus,#desk #newCheck:focus{outline:2px solid var(--accent)}
+#desk .desk-edit .row{margin-top:5px}
+#desk .desk-edit .row input{width:auto;min-width:118px}
+#desk .desk-edit .btn{min-height:30px}
+#desk #checkEntry{padding-top:6px}
+#desk .linked-dates{margin-top:7px;display:flex;flex-wrap:wrap;gap:5px}
+#desk .linked-dates button{font-size:calc(.86 * var(--ds));background:var(--pale);text-align:left;overflow-wrap:anywhere;padding:4px 8px}
+#desk #deskPop .link{text-align:left;overflow-wrap:anywhere;display:flex;align-items:center;text-decoration:none}
+#desk #deskPop a.link:hover{background:var(--pale)}
+#desk #read .sect{margin-bottom:5px}
+#desk #read section{margin-top:17px}
+#desk .inline-refs{padding:9px;background:var(--surface-alt);margin-bottom:10px;border-radius:7px}
+#desk .inline-refs input,#desk .inline-refs .btn{border:1px solid var(--line);border-radius:6px;background:var(--surface);padding:5px 8px;min-height:32px}
+#desk .inline-refs .btn,#desk .inline-refs .td-ref-preview{font-size:calc(.88 * var(--ds));color:var(--accent)}
+#desk .inline-refs .td-ref-preview{text-align:left;overflow-wrap:anywhere}
+#desk .inline-refs .td-ref-item{width:100%;padding:7px 10px;border-radius:6px;white-space:normal}
+#desk .inline-refs .td-ref-results{max-height:260px;overflow:auto;overscroll-behavior:contain}
+
+/* 直接拖到对应栏或材料文件夹。列宽跟随用户所选清单宽度。 */
+#desk .file-pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,205px),1fr));gap:12px}
+#desk .file-well{border:1px solid var(--line);border-radius:9px;background:var(--surface);overflow:hidden;min-width:0}
+#desk .file-well .well-head{padding:3px 8px 3px 12px;min-height:36px;gap:7px;background:var(--surface-alt);border-bottom:1px solid var(--line)}
+#desk .file-well .well-head strong{font-size:calc(.94 * var(--ds))}
+#desk .file-well .well-head .link{gap:3px;min-height:30px;padding:0 4px;font-size:calc(.86 * var(--ds))}
+#desk .attachment{display:flex;align-items:center;gap:1px;padding:3px 5px 3px 9px;min-height:46px}
+#desk .attachment+.attachment,#desk .folder-label{border-top:1px solid var(--line)}
+#desk .attachment:hover,#desk .attachment:focus-within{background:var(--surface-alt)}
+#desk .attachment .file{
+  min-height:38px;min-width:0;margin:0;display:flex;padding:5px 2px;border:none;border-radius:4px;gap:7px;
+  background:transparent;overflow:visible;justify-content:start;text-align:left;font-size:calc(.91 * var(--ds))
+}
+#desk .attachment .file-name{white-space:normal;overflow-wrap:anywhere;min-width:0}
+#desk .attachment .ext{flex:none;min-width:30px;font-size:10px;padding:3px 4px;text-align:center}
+#desk .attachment .file small{color:var(--accent);font-size:.9em}
+#desk .attachment[draggable] .ext{cursor:grab}
+#desk .file-well .drop-note{color:var(--sub);font-size:calc(.85 * var(--ds));text-align:center;padding:13px 8px}
+#desk .folder-label{display:flex;align-items:center;gap:6px;min-height:35px;color:var(--sub);padding:4px 6px 4px 11px;font-size:calc(.91 * var(--ds))}
+#desk .folder-label span{overflow-wrap:anywhere;flex:1}
+#desk .file-pair .drag-over{outline:2px dashed var(--accent);outline-offset:-3px;background:var(--pale)}
+#desk .file-pair .drag-over .well-head{background:var(--pale)}
+#desk .file-pair .drag-over .well-head::after{content:"松开添加";font-size:12px;color:var(--accent)}
+@media(max-width:1150px){
+  #desk .file-pair{gap:8px}
+  #desk .attachment .ext,#desk .file-pair .drag-over .well-head::after{display:none}
+  #desk #read .item-row time{max-width:82px}
+}
+@media(max-width:800px){
+  #desk #read .row-tool,#desk #read .row-ops .row-tool{width:34px;height:36px}
+  #desk #read .section-ops .link,#desk .file-well .well-head .link{min-height:36px}
+  #desk .item-commands{gap:2px}
+  #desk #read .progress-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 4px}
+  #desk .progress-row time{max-width:none!important}
+  #desk .progress-row .item-text,#desk .progress-row .desk-edit{grid-column:1/-1;grid-row:2}
+  #desk .progress-row .row-ops{grid-column:2;grid-row:1}
+}
+@media(max-width:480px){
+  #desk .file-pair{grid-template-columns:minmax(0,1fr)}
+  #desk #read .sect{gap:3px 6px}
+  #desk #read .item-row{gap:5px}
+  #desk #read .section-ops .link{padding:2px 4px}
+  #desk .desk-edit small{display:none}
+}
+
+/* 记录目录和正文共用分隔线，目录标题、选中条和事项清单一致。 */
+#tabRecords .records-split-layout{grid-template-columns:clamp(298px,29%,410px) minmax(0,1fr);gap:0;background:var(--surface);border:1px solid var(--border);border-radius:10px}
+#tabRecords .records-nav-panel{border:0;border-radius:10px 0 0 10px;display:flex;flex-direction:column;padding:0;max-height:calc(100vh - var(--top) - 24px);min-width:0;overflow:hidden}
+#tabRecords .record-filters{display:grid;gap:10px;padding:16px 16px 10px;border-bottom:1px solid var(--border)}
+#tabRecords .record-query{display:flex;align-items:center;justify-content:space-between;gap:8px}
+#tabRecords .record-query input,#tabRecords .record-query select{min-width:0;flex:1;min-height:35px;padding:5px 8px;border-color:var(--border);background:var(--surface);color:var(--text)}
+#tabRecords #recordOrder{max-width:120px}
+#tabRecords .record-query:last-child{font-size:13px;color:var(--text-secondary);min-height:24px}
+#tabRecords #btnNewRecCat{min-height:35px;white-space:nowrap;flex:none}
+#tabRecords #recordReset{color:var(--primary);border:none;background:transparent;min-height:24px;padding:0 4px}
+#tabRecords #recordsTreeList{min-height:0;overflow:auto;scrollbar-width:thin;overscroll-behavior:contain}
+#tabRecords .record-tree-item{
+  width:100%;display:block;background:var(--surface);border:0;border-radius:0;border-bottom:1px solid var(--border);
+  padding:15px 17px;margin:0;font:inherit;font-size:15px;line-height:1.55;color:var(--text);text-align:left;overflow-wrap:anywhere
+}
+#tabRecords .record-tree-item:hover{background:var(--surface-alt)}
+#tabRecords .record-tree-item.active{background:var(--primary-soft);box-shadow:inset 4px 0 var(--primary)}
+#tabRecords .record-tree-item strong{display:block;font-weight:600}
+#tabRecords .record-tree-item strong svg{color:var(--primary)}
+#tabRecords .record-meta{margin-top:7px;display:flex;gap:10px;align-items:center;white-space:nowrap;font-size:.84em;color:var(--text-secondary)}
+#tabRecords .record-meta span:first-child{min-width:0;flex:1;text-overflow:ellipsis;overflow:hidden}
+#tabRecords .record-meta svg{width:14px;vertical-align:middle}
+#tabRecords .record-reader-canvas{border:none;border-left:1px solid var(--border);min-width:0;border-radius:0 10px 10px 0}
+#tabRecords .record-reader-header{border-radius:inherit;background:transparent;padding:20px 23px 15px;overflow-wrap:anywhere;gap:15px}
+#tabRecords .record-reader-header h2{font-size:21px;line-height:1.5;margin:0;min-width:0}
+#tabRecords .record-reader-header>div{min-width:0}
+#tabRecords .record-reader-body{padding:19px 23px}
+#tabRecords .record-reader-header .btn{white-space:nowrap}
+#tabRecords .record-reader-body .preview-rendered-box{overflow-wrap:anywhere}
+#tabRecords .record-reader-body pre{overflow:auto}
+@media(max-width:900px){
+  #tabRecords .records-split-layout{grid-template-columns:minmax(0,1fr)}
+  #tabRecords .records-nav-panel{position:static;max-height:clamp(245px,42vh,398px);border-radius:10px 10px 0 0}
+  #tabRecords .record-reader-canvas{border-left:0;border-top:1px solid var(--border);min-height:0}
+  #tabRecords .record-filters{padding:11px;gap:6px}
+  #tabRecords .record-tree-item{padding:10px 14px}
+  #tabRecords .record-reader-header,#tabRecords .record-reader-body{padding:14px}
+}
+
+/* 每条报送规则独占一行，长标题和周期换行，状态与日期作为整体。 */
+#tabRecurring .panel{border:0;padding:0;background:transparent}
+#tabRecurring .period-rule{padding:20px 22px;margin-bottom:14px;border:1px solid var(--border);border-radius:10px;background:var(--surface);overflow-wrap:anywhere}
+.rule-top,.rule-meta,.rule-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.rule-top h2{font-size:17px;line-height:1.5;margin:0;flex:1 1 260px;min-width:0}
+.rule-status{flex:none;display:inline-flex;align-items:center;gap:6px;white-space:nowrap;font-size:13px;color:var(--text-secondary);background:var(--surface-alt);border-radius:6px;padding:4px 9px}
+.rule-status::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+.rule-status.enabled{color:var(--primary);background:var(--primary-soft)}
+.rule-actions{gap:6px}
+.rule-actions .btn{white-space:nowrap}
+.rule-meta{gap:6px 18px;font-size:14px;color:var(--text-secondary);margin-top:12px}
+.rule-meta strong{color:var(--primary)}
+.period-rule p{font-size:14px;color:var(--text-secondary);margin:8px 0 0}
+.rule-periods{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,225px),1fr));gap:10px;margin:14px 0 8px}
+.rule-period{display:grid;grid-template-columns:1fr auto;gap:5px;padding:11px 13px;text-align:left;font:inherit;font-size:14px;background:var(--surface-alt);border:1px solid transparent;border-radius:7px;color:var(--text-secondary)}
+button.rule-period{background:var(--primary-soft);cursor:pointer;color:var(--primary)}
+button.rule-period:hover{border-color:var(--primary)}
+.rule-period small{grid-column:1/-1;white-space:normal;color:var(--text-secondary);font-size:12.5px}
+.period-rule>small{color:var(--text-muted)}
+body.large-text :is(.rule-meta,.rule-period,.rule-actions .btn,.rule-status,.rule-period small,.period-rule p){font-size:16px}
+@media(max-width:600px){
+  #tabRecurring .period-rule{padding:14px}
+  .rule-top h2{flex-basis:60%;font-size:16px}
+  .rule-actions{width:100%}
+}
+
+@media(max-width:740px){
+  .min-list-head .copy-label.copy-only{grid-row:1;grid-column:3;justify-self:end;width:36px;height:40px;z-index:1}
+  .min-list-head .min-list-title{padding-right:38px}
+}
+
+/* 清单标题仍可选中事项。复制按钮单独接收鼠标、触摸和键盘事件。 */
+#desk #list .queue-line{position:relative}
+#desk #list .queue-line .attach{padding-right:30px}
+#desk #list .queue-line .copy-only{
+  position:absolute;display:grid;place-items:center;bottom:9px;right:15px;width:28px;height:30px;
+  color:var(--sub);padding:0;border:0;border-radius:5px
+}
+#desk #list .queue-line .copy-only:hover{background:var(--pale);color:var(--accent)}
+#desk #list .copy-only svg{width:15px;height:15px;stroke:currentColor;fill:none}
+#desk #list.dense .queue-line .copy-only{top:50%;transform:translateY(-50%);right:8px}
+#desk #list.dense .queue-line button[data-a=select]{padding-right:42px}
+#desk #list .queue-batch button[data-a=select]{min-width:0}
+#desk #list .queue-batch .task-sel-cb{flex:none}
+@media(max-width:1150px){#desk #list .queue-line .copy-only{right:10px;bottom:6px}}
+@media(max-width:800px){#desk #list .queue-line .copy-only{right:8px;bottom:7px;width:36px;height:38px}}
+body #toastBox{pointer-events:none}
+body #toastBox button{pointer-events:auto}
+body #toastBox .toast-note{font-weight:400;margin-top:4px}
+body.task-list #toastBox{right:auto;left:calc(var(--nav) + 14px);bottom:22px;max-width:min(340px,90vw)}
+@media(max-width:800px){body.task-list #toastBox{left:14px;bottom:93px}}

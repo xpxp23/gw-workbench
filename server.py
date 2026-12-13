@@ -613,6 +613,14 @@ def _bounded_component(stem: str, suffix: str = "", counter: Optional[int] = Non
     raise ValueError("保存路径太长，请缩短上级目录名称后重试")
 
 
+def task_attachment_name(name: str) -> str:
+    """角色由 documents.doc_role 记录。仅在新建副本或主动重命名时去除历史标记。"""
+    clean = re.sub(r"^(?:(?:\[(?:来文|材料)\]|【(?:来文|材料)】)_)+", "", name.strip())
+    if clean != name.strip() and (not clean or clean.startswith(".")):
+        clean = "未命名" + (Path(name).suffix or "")
+    return sanitize_filename(clean)
+
+
 def sanitize_filename(name: str) -> str:
     cleaned = re.sub(r'[\\/:*?"<>|\r\n\t]+', "_", (name or "").strip())
     cleaned = re.sub(r"\s+", " ", cleaned).strip(". ")
@@ -3032,11 +3040,13 @@ def _workbench_details(conn: sqlite3.Connection, ids: List[int], root: Path) -> 
             rel = row["folder_rel_path"] or ""
             folders = _list_task_subfolders_cached(root, rel) if rel and row["status"] != "archived" else []
             tracking = reports.followup(dict(row))
+            progress = workbench_progress.normalize(json.loads(row["progress_json"] or "[]"), row["id"])
             data.append({
                 "tracking": tracking, "tracking_revision": reports.signature(tracking),
                 "id": row["id"], "source_channel": row["source_channel"], "summary": row["summary"],
                 "checklist": json.loads(row["checklist_json"] or "[]"),
-                "progress_logs": workbench_progress.serialized(json.loads(row["progress_json"] or "[]"), row["id"]),
+                "progress_logs": workbench_progress.serialized(progress, row["id"]),
+                "progress_revision": workbench_progress.revision(progress),
                 "folder_abs_path": _fast_abs_path(root, rel),
                 "material_folders": [{"name": name} for name in folders],
             })
@@ -3372,7 +3382,7 @@ class _IntakeBatch(contextlib.ExitStack):
                     raise OSError(f"附件被其他程序替换：{path}")
                 self.track_file(path)
 
-    def save(self, directory, name, data):
+    def save(self, directory, name, data, *, task_file=None):
         # 同名同内容重试：复用原件，不截断重写，也不把它加入可回退清单。
         number, digest = 1, None
         while True:
@@ -3383,6 +3393,14 @@ class _IntakeBatch(contextlib.ExitStack):
             if not path.is_symlink() and path.is_file() and path.stat().st_size == len(data):
                 digest = digest or _bytes_content_sig(data)
                 if _file_content_sig(path) == digest:
+                    if task_file:
+                        # 同名同内容可在两栏各留一份。同一栏重复投放复用文件。
+                        conn, root, owner, role = task_file
+                        prior = conn.execute("SELECT task_id,doc_role FROM documents WHERE rel_path=?",
+                                             (path.relative_to(root).as_posix(),)).fetchone()
+                        if prior and (prior["task_id"] != owner or prior["doc_role"] != role):
+                            number += 1
+                            continue
                     return path
             number += 1
 
@@ -3599,6 +3617,7 @@ def _read_incoming(payload, raw_text, uploaded_files, auto_ai, cfg, categories):
     pre_extracted_cache: Dict[int, Tuple[str, str]] = {}
     for idx_f, fitem in enumerate(uploaded_files):
         fname, raw_bytes, role = _decode_file_item_bytes(fitem, allow_local_path=allow_local)
+        fname = task_attachment_name(fname)
         sf_raw = str(fitem.get("sub_folder") or "").strip()
         sf_clean = sanitize_filename(sf_raw) if sf_raw else ""
         if not first_filename and role == "incoming":
@@ -3807,7 +3826,7 @@ def create_task_record(
                     gk = target_dir / ".gitkeep"
                     if not gk.exists():
                         batch.create(gk, b"")
-                dest_path = batch.save(target_dir, fname, raw_bytes)
+                dest_path = batch.save(target_dir, fname, raw_bytes, task_file=(conn, ws_root, task_id, role))
                 st = dest_path.stat()
                 if idx_f in pre_extracted_cache:
                     ext_text, ftype = pre_extracted_cache[idx_f]
@@ -3820,11 +3839,12 @@ def create_task_record(
                     INSERT INTO documents (
                         task_id, archive_id, record_id, filename, rel_path, category, doc_role, sub_folder,
                         file_type, file_size, mtime, extracted_text,
-                        tags_json, is_starred, is_pinned, created_at, updated_at, content_hash
-                    ) VALUES (?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', 0, 0, ?, ?, ?)
+                        tags_json, is_starred, is_pinned, created_at, updated_at, content_hash, role_locked
+                    ) VALUES (?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', 0, 0, ?, ?, ?, 1)
                     ON CONFLICT(rel_path) DO UPDATE SET
                         task_id=excluded.task_id,
                         doc_role=excluded.doc_role,
+                        role_locked=1,
                         sub_folder=excluded.sub_folder,
                         file_size=excluded.file_size,
                         mtime=excluded.mtime,
@@ -6736,7 +6756,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                                     gk.write_text("", encoding="utf-8")
                                 except Exception:
                                     pass
-                        dest_path = resolve_unique_dest_path(target_dir, filename)
+                        dest_path = resolve_unique_dest_path(target_dir, task_attachment_name(filename))
                         text_editor.create(dest_path, source.raw)
                         st = dest_path.stat()
                         rel_file = str(dest_path.relative_to(ws_root)).replace("\\", "/")
@@ -7071,7 +7091,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                     # 同名同内容的来文不能被改成旧稿；再次引用已存在的副本也不另建一份。
                     counter = 1
                     while True:
-                        dest_path = _safe_destination(target_dir, src_row["filename"], counter if counter > 1 else None)
+                        dest_path = _safe_destination(target_dir, task_attachment_name(src_row["filename"]), counter if counter > 1 else None)
                         if not dest_path.exists():
                             break
                         counter += 1
@@ -7155,6 +7175,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
             prepared = []
             for fitem in files_list:
                 fname, raw_bytes, f_role = _decode_file_item_bytes(fitem, allow_local_path=allow_loc)
+                fname = task_attachment_name(fname)
                 item_sf_raw = str(fitem.get("sub_folder") or "").strip()
                 item_sf = sanitize_filename(item_sf_raw) if item_sf_raw else sub_folder_clean
                 role = fitem.get("doc_role") or doc_role_req or ("draft" if item_sf else "draft")
@@ -7180,7 +7201,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                             gk = target_dir / ".gitkeep"
                             if not gk.exists():
                                 batch.create(gk, b"")
-                        dest = batch.save(target_dir, fname, raw_bytes)
+                        dest = batch.save(target_dir, fname, raw_bytes, task_file=(conn, ws_root, task_id, role))
                         st = dest.stat()
                         if not ftype:
                             ext_txt, ftype = extract_document_text(dest)
@@ -8225,6 +8246,12 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                             return
 
                     t = dict(_before_readme_edit(conn, "tasks", row, body))
+                    expected = body.get("expected_fields", {})
+                    if not isinstance(expected, dict) or any(
+                            k not in ("summary", "title", "deadline", "deadline_time", "status", "priority")
+                            or (t.get(k) or "") != v for k, v in expected.items()):
+                        self._send_json({"error": "事项已变更，请刷新后核对。"}, status=409)
+                        return
                     try:
                         deadline_time = reports.clock(body.get("deadline_time", t["deadline_time"])
                                                       if body.get("deadline", t["deadline"]) else "",
@@ -8266,6 +8293,9 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                         return
 
                     checklist = json.loads(t["checklist_json"] or "[]")
+                    if "expected_checklist" in body and body["expected_checklist"] != checklist:
+                        self._send_json({"error": "办理清单已变更，请刷新后核对。"}, status=409)
+                        return
                     if "set_check" in body:
                         change = body["set_check"]
                         if not isinstance(change, dict) or not isinstance(change.get("done"), bool):
@@ -8294,11 +8324,12 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                         dcid = body["delete_check_id"]
                         checklist = [item for item in checklist if item.get("id") != dcid]
                     elif body.get("append_check_text"):
-                        checklist.append({
-                            "id": f"chk_{int(time.time()*1000)}",
-                            "text": str(body["append_check_text"]).strip(),
-                            "done": False,
-                        })
+                        text = str(body["append_check_text"]).strip()
+                        lines = text.splitlines() if body.get("split_lines") else [text]
+                        stamp = time.time_ns()
+                        for i, line in enumerate(lines):
+                            if line.strip():
+                                checklist.append({"id": f"chk_{stamp}_{i}", "text": line.strip(), "done": False})
                     elif body.get("clear_checklist"):
                         checklist = []
                     elif body.get("clear_done_checklist"):
@@ -8404,7 +8435,13 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
 
                     d = dict(row)
                     old_abs = ws_root / d["rel_path"]
-                    new_filename = sanitize_filename(body.get("filename") or d["filename"])
+                    new_filename = d["filename"]
+                    if body.get("filename"):
+                        if body.get("expected_filename", d["filename"]) != d["filename"] or not old_abs.is_file():
+                            self._send_json({"error": "文件已改名或移走，请刷新后核对。"}, status=409)
+                            return
+                        clean = task_attachment_name if d["task_id"] is not None else sanitize_filename
+                        new_filename = clean(body["filename"])
                     new_cat = sanitize_filename(body.get("category") or d["category"])
                     new_role = body.get("doc_role") or d["doc_role"]
                     new_tags = body.get("tags") if body.get("tags") is not None else json.loads(d["tags_json"] or "[]")
@@ -8472,7 +8509,8 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                                 new_filename = new_abs.name
                                 new_rel_path = str(new_abs.relative_to(ws_root)).replace("\\", "/")
 
-                    role_changed_explicitly = ("doc_role" in body) and (new_role != d["doc_role"])
+                    lock_role = ("doc_role" in body or
+                                 (d["task_id"] is not None and new_filename != d["filename"]))
                     conn.execute(
                         """
                         UPDATE documents SET
@@ -8494,7 +8532,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                             new_cat,
                             new_role,
                             new_sub_folder,
-                            1 if role_changed_explicitly else 0,
+                            1 if lock_role else 0,
                             json.dumps(new_tags, ensure_ascii=False),
                             new_starred,
                             new_pinned,
