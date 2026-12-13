@@ -182,7 +182,7 @@ def browser_regress(port, doc_id, path):
         p = context.new_page()
         p.on("pageerror", lambda error: errors.append(str(error)))
         p.set_default_timeout(6500)
-        p.goto(base + "/?layout=classic")
+        p.goto(base + "/?view=files")
         p.wait_for_function("typeof STATE !== 'undefined' && STATE.can_edit && STATE.workspace_root")
         p.click("#tabBtnLibrary")
         return p

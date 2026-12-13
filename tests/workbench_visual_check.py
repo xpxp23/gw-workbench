@@ -75,9 +75,7 @@ CONTRAST = r"""selectors => {
 
 def check_contrast(page, width):
     loc = page.locator
-    if width <= 900:
-        loc("#topToolsToggle").click()
-    samples = ["#btnToggleOmnibox", "#modeBadge", "#scopeFullBtn", ".min-list-head .btn-primary",
+    samples = ["#btnToggleOmnibox", "#settingsBtn", "#views [aria-pressed=true]", ".min-list-head .btn-primary",
                ".min-list-head .badge-normal", ".min-list-head .badge-danger", ".min-list-head .badge-warning",
                "#wbFocusBar [data-focus=overdue]", "#wbFocusBar [data-focus=soon]"]
     minimum = {}
@@ -89,31 +87,33 @@ def check_contrast(page, width):
         minimum[theme] = round(min(ratios.values()), 2)
         if theme == "dark":
             capture(page, "dark")
-        loc("#themeBtn").click()
-    if width <= 900:
-        loc("#topToolsToggle").click()
+        if loc("#themeBtn").is_visible():
+            loc("#themeBtn").click()
+        else:
+            loc("#settingsBtn").click()
+            loc("#deskPop [data-a=theme]").click()
     return minimum
 
 
 def check_nav(page):
     loc = page.locator
     before = loc("#tasksContainer").bounding_box()
-    loc("#sidebarToggle").press("Enter")
-    expect(loc("#sidebarToggle")).to_have_attribute("aria-expanded", "true")
-    expect(loc("#mainNavigation .sb-text:visible")).to_have_count(8)
+    loc("#menu").press("Enter")
+    expect(loc("#menu")).to_have_attribute("aria-expanded", "true")
+    expect(loc("#nav > button:visible")).to_have_count(9)
     expect(loc("#tabBtnWorkbench")).to_be_focused()
     assert loc("#tasksContainer").bounding_box()["width"] == before["width"]
     capture(page, "nav")
     page.keyboard.press("Escape")
-    expect(loc("#sidebarToggle")).to_be_focused()
-    loc("#navCaption").press("Space")
+    expect(loc("#menu")).to_be_focused()
+    loc("#menu").press("Space")
     page.keyboard.press("Tab")
     page.keyboard.press("Enter")
-    expect(loc("#navCaption")).to_have_text("日程安排")
-    expect(loc("#navCaption")).to_have_attribute("aria-expanded", "false")
+    expect(loc("#scheduleHeading")).to_be_visible()
+    expect(loc("#menu")).to_have_attribute("aria-expanded", "false")
     expect(loc("#tabBtnSchedule")).to_have_attribute("aria-current", "page")
     page.keyboard.press("Alt+1")
-    expect(loc("#navCaption")).to_have_text("工作台待办")
+    expect(loc("#tabBtnWorkbench")).to_have_attribute("aria-current","page")
 
 
 def check_focus(page, width):
@@ -192,7 +192,7 @@ def check_details(page, width):
     expect(loc("#previewDrawer")).to_be_visible()
     if width <= 740:
         for sel in ["#taskDetailBody .td-meta-strip .btn-primary", "#taskDetailBody .file-acts .btn",
-                    "#taskDetailBody .file-name-link", "#taskDetailBody .inline-input", "#sidebarToggle"]:
+                    "#taskDetailBody .file-name-link", "#taskDetailBody .inline-input", "#menu"]:
             assert loc(sel).first.bounding_box()["height"] >= 44, sel
     page.keyboard.press("Escape")
     expect(enter).to_be_focused()
@@ -202,7 +202,7 @@ def run(page, base, width):
     page.set_default_timeout(5000)
     page.route("**/*", lambda r: r.continue_() if r.request.url.startswith(base + "/")
                and "/api/ai/" not in r.request.url else r.abort())
-    page.goto(base + "/?layout=classic")
+    page.goto(base + "/?view=files")
     rows = page.locator(".min-list-item")
     expect(rows).to_have_count(18)
     top = rows.first.bounding_box()["y"]
@@ -223,7 +223,7 @@ def run(page, base, width):
     check_details(page, width)
     if width <= 740:
         page.locator("#wbToolsToggle").click()
-    page.locator("#browseModeFullBtn").click()
+    page.locator("#views [data-v=card]").click()
     cards = page.locator(".tasks-grid .task-card")
     expect(cards).to_have_count(18)
     assert page.evaluate("document.documentElement.scrollWidth") == width

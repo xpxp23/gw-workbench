@@ -1,5 +1,5 @@
 /* 三栏办理页。尺寸独立于抽屉和系统对话框。 */
-#desk{--ink:#182e39;--sub:#546a76;--dim:#647683;--line:#dfe6e8;--accent:#00665e;--pale:#e3f3ef;--red:#b4372b;--rust:#935211;--nav:188px;--top:66px;font:15px/1.55 "Noto Sans CJK SC","Source Han Sans SC","Microsoft YaHei","WenQuanYi Micro Hei","PingFang SC",sans-serif;color:var(--ink);font-variant-numeric:tabular-nums}
+#desk{--ink:#182e39;--sub:#546a76;--dim:#647683;--line:#dfe6e8;--accent:#00665e;--pale:#e3f3ef;--red:#b4372b;--rust:#935211;font:15px/1.55 "Noto Sans CJK SC","Source Han Sans SC","Microsoft YaHei","WenQuanYi Micro Hei","PingFang SC",sans-serif;color:var(--ink);font-variant-numeric:tabular-nums}
 #desk *{box-sizing:border-box}
 #desk, #desk h1, #desk h2, #desk h3, #desk p{margin:0}
 #desk{height:100vh;height:100dvh;overflow:hidden;background:white}
@@ -96,14 +96,14 @@
 #desk .field{width:100%;padding:9px 11px;border:1px solid #c6d4d7;border-radius:6px;background:white}
 #desk #menu, #desk #back{display:none}
 
-@media(min-width:1580px){#desk{--nav:214px;font-size:16px}
+@media(min-width:1580px){#desk{font-size:16px}
 #desk main{grid-template-columns:37% 1fr}
 #desk #list button{padding:20px 27px}
 #desk #read{padding-top:30px}
 #desk section{margin-top:27px}
 }
 
-@media(max-width:1260px){#desk{--nav:164px;--top:59px}
+@media(max-width:1260px){
 #desk #tabs{gap:16px}
 #desk #qhead{padding:16px 14px 0}
 #desk #list button{padding:13px 15px}
@@ -118,7 +118,7 @@
 #desk section{margin-top:15px}
 }
 
-@media(max-width:1150px){#desk{--nav:0px}
+@media(max-width:1150px){
 #desk #menu{display:inline-flex;flex-shrink:0}
 #desk header{padding:0 18px;gap:14px}
 #desk .brand{width:auto;padding-left:0}
@@ -223,17 +223,16 @@
 
 
 body:not(.dark-mode){--primary:#00665e;--primary-hover:#004f48;--primary-light:#e3f3ef;--border:#dfe6e8;--text:#182e39;--text-secondary:#546a76;--bg:#f4f7f8}
-body:not(.modern) #desk,body.modern .app-sidebar,body.modern #tabWorkbench>:not(#desk):not(#omniboxPanel):not(#taskBatchUndo):not(#taskBatchBar):not(#taskCreatedNotice):not(#intakePendingNotice){display:none!important}
-body.modern{overflow:hidden}
-body.modern .app-main .topbar{position:fixed;top:0;right:0;left:0;z-index:1}
-body.modern .app-main .topbar:focus-within,body.modern.search-open .app-main .topbar,body.modern.tools-visible .app-main .topbar{z-index:259;background:var(--surface)}
-body.modern .topbar #searchTools{display:flex}
-body.modern .topbar #globalTools,body.modern .narrow-caption{display:none!important}
-body.modern #searchReturnBar{position:fixed;right:8px;top:6px!important;z-index:98;max-width:96vw;background:var(--surface)}
-body.modern #omniboxPanel{display:none}
-body.modern #omniboxPanel.is-open{display:block;position:fixed;z-index:135;left:50%;transform:translateX(-50%);top:9vh;width:min(92vw,860px);max-height:82vh;overflow:auto;padding:22px;background:var(--surface);box-shadow:0 0 0 110vmax rgba(18,37,45,.41),0 14px 34px #183b4433}
-body.modern #omniText{min-height:125px}
-body.modern #taskCreatedNotice:not([hidden]),body.modern #intakePendingNotice:not([hidden]){position:fixed;top:70px;right:12px;z-index:137;background:var(--surface);max-width:92vw;box-shadow:0 6px 20px #183b4422}
+body.task-list #tabWorkbench>:not(#omniboxPanel):not(#taskBatchUndo):not(#taskBatchBar):not(#taskCreatedNotice):not(#intakePendingNotice){display:none!important}
+body.task-list{overflow:hidden}
+body .app-main .topbar{position:fixed;top:0;right:0;left:0;z-index:1;opacity:0;pointer-events:none}
+body .app-main .topbar:focus-within,body.search-open .app-main .topbar{z-index:259;background:var(--surface);opacity:1;pointer-events:auto}
+body .topbar #searchTools{display:flex;max-width:840px;margin:auto}
+body #searchReturnBar{position:fixed;right:8px;top:6px!important;z-index:98;max-width:96vw;background:var(--surface)}
+body #omniboxPanel{display:none}
+body #omniboxPanel.is-open{display:block;position:fixed;z-index:135;left:50%;transform:translateX(-50%);top:9vh;width:min(92vw,860px);max-height:82vh;overflow:auto;padding:22px;background:var(--surface);box-shadow:0 0 0 110vmax rgba(18,37,45,.41),0 14px 34px #183b4433}
+body #omniText{min-height:125px}
+body #taskCreatedNotice:not([hidden]),body #intakePendingNotice:not([hidden]){position:fixed;top:70px;right:12px;z-index:137;background:var(--surface);max-width:92vw;box-shadow:0 6px 20px #183b4422}
 #desk{--ds:15px;position:fixed;inset:0;z-index:40;text-align:left;font-size:var(--ds);letter-spacing:normal}
 #desk.large{--ds:17px}
 #desk button{box-shadow:none;transform:none;transition:none}
@@ -290,17 +289,17 @@ body:not(.dark-mode){--primary-fill:#00665e;--primary-soft:#e6f4f0;--primary-hov
 #desk #track .wrap input[type=date]{flex:0 1 165px}
 #desk .tracking label{font-size:.93em}
 .desk-omni{display:none}
-body.modern .desk-omni{display:flex;justify-content:space-between;align-items:center;font-size:19px;margin-bottom:16px}
-body.modern #omniboxPanel{border:0;border-radius:14px}
-body.modern .omnibox-top{display:flex;flex-direction:column;align-items:stretch;gap:16px}
-body.modern #omniText{width:100%;padding:14px;line-height:1.7;font-size:15px}
-body.modern .omnibox-controls{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
-body.modern .omnibox-controls button{min-height:38px;font-size:14px;padding:6px 12px}
-body.modern #omniQuickBtn{order:4}
-body.modern #omniReviewBtn{margin-left:auto}
-body.modern #toastBox{bottom:106px;max-width:min(90vw,480px)}
-body.modern .task-batch-bar.show{bottom:96px}
-body.modern #taskBatchUndo.show{top:7px;right:168px;left:auto;bottom:auto;transform:none}
+body .desk-omni{display:flex;justify-content:space-between;align-items:center;font-size:19px;margin-bottom:16px}
+body #omniboxPanel{border:0;border-radius:14px}
+body .omnibox-top{display:flex;flex-direction:column;align-items:stretch;gap:16px}
+body #omniText{width:100%;padding:14px;line-height:1.7;font-size:15px}
+body .omnibox-controls{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+body .omnibox-controls button{min-height:38px;font-size:14px;padding:6px 12px}
+body #omniQuickBtn{order:4}
+body #omniReviewBtn{margin-left:auto}
+body #toastBox{bottom:106px;max-width:min(90vw,480px)}
+body .task-batch-bar.show{bottom:96px}
+body #taskBatchUndo.show{top:7px;right:168px;left:auto;bottom:auto;transform:none}
 .period-help{margin:16px 0;color:var(--text-secondary)}
 .period-controls,#summaryActions:not([hidden]){display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:18px 0}
 .period-controls .form-control{width:auto;min-height:38px}
@@ -310,19 +309,8 @@ body.modern #taskBatchUndo.show{top:7px;right:168px;left:auto;bottom:auto;transf
 .period-group>div{padding:8px 14px;overflow-wrap:anywhere}
 .period-group p{white-space:pre-wrap;color:var(--text-secondary);margin:6px 0}
 @media(max-height:750px){#desk #nav button{min-height:34px;margin-bottom:1px}#desk .demo{display:none}}
-@media(max-width:800px){body.modern #taskBatchUndo.show{width:auto;max-width:94vw;top:auto;bottom:94px;right:12px}}
+@media(max-width:800px){body #taskBatchUndo.show{width:auto;max-width:94vw;top:auto;bottom:94px;right:12px}}
 /* 同一套色彩用于抽屉、台账、日程和资料页。 */
-body:not(.dark-mode) .app-sidebar{background:#f4f7f8;color:#18363b;border-color:#dce4e6}
-body:not(.dark-mode) .sb-brand{border-color:#dce4e6}
-body:not(.dark-mode) .sb-brand-left{color:#153b40;font-size:16px}
-body:not(.dark-mode) .sb-brand-left>.ico{color:#00665e!important}
-body:not(.dark-mode) .sb-ver,body:not(.dark-mode) .sb-collapse-btn{color:#526d79}
-body:not(.dark-mode) .sb-nav-btn,body:not(.dark-mode) .sb-util-btn{color:#3f5663;border-color:#d8e1e4}
-body:not(.dark-mode) .sb-nav-btn:hover,body:not(.dark-mode) .sb-util-btn:hover{background:#e4efed;color:#154944}
-body:not(.dark-mode) .sb-nav-btn.active{color:#005e55;background:#dceeea;box-shadow:inset 3px 0 #00665e}
-body:not(.dark-mode) .sb-nav-btn .sb-badge{background:#e3eaed;color:#4a5c64}
-body:not(.dark-mode) .sb-nav-btn.active .sb-badge{background:#cde6df;color:#00554c}
-body:not(.dark-mode) .sb-footer{border-color:#dbe3e5}
 body:not(.dark-mode) .btn-purple,body:not(.dark-mode) .btn-teal{color:#00665e;border-color:#b3d7d1;background:#f3faf8}
 body:not(.dark-mode) .scope-btn.active,body:not(.dark-mode) .filter-pill.active,body:not(.dark-mode) .btn-teal:hover,body:not(.dark-mode) .btn-purple:hover{background:#00665e;color:white;border-color:#00665e}
 body:not(.dark-mode) .app-main .topbar .search-input{border-color:#dce5e7;background:#f4f7f8}
@@ -336,7 +324,6 @@ body.dark-mode #desk .stamp{background:transparent;color:#73dbbf}
 body.dark-mode #desk button:not(:disabled):hover{color:white;background:#245c55}
 #desk .previous{margin-top:10px;font-size:.94em}
 #desk .previous button{white-space:normal;text-align:left;overflow-wrap:anywhere;max-width:100%}
-body.library-reader #tabBtnMemories,body.library-reader #btnDiskSync,body.library-reader #globalTools [onclick="openSettingsModal()"],body.library-reader #localDirBadge{display:none!important}
 #customDialogMessage,#recordDiff{white-space:pre-wrap;max-height:52vh;overflow:auto;overflow-wrap:anywhere}
 #recCatPillsBar{max-height:116px;overflow:auto;margin-top:8px}
 #recCatPillsBar .filter-pill{max-width:100%;overflow:hidden;text-overflow:ellipsis}
@@ -351,7 +338,7 @@ body.library-reader #tabBtnMemories,body.library-reader #btnDiskSync,body.librar
 @media(max-width:400px){#desk .file{gap:5px;padding-inline:5px}#desk .file+.link{padding-inline:2px;font-size:13px}}
 #desk #list button .subject,#desk .meta{overflow-wrap:anywhere}
 #desk #nav .cat-scroll button{min-height:39px}
-body.modern #omniboxPanel.is-open{z-index:148}
-body.modern #intakePendingNotice:not([hidden]){z-index:149}
-body.modern #taskCreatedNotice:not([hidden]){max-width:min(620px,90vw);overflow-wrap:anywhere}
-body.modern #taskBatchUndo.show{max-height:15vh}
+body #omniboxPanel.is-open{z-index:148}
+body #intakePendingNotice:not([hidden]){z-index:149}
+body #taskCreatedNotice:not([hidden]){max-width:min(620px,90vw);overflow-wrap:anywhere}
+body #taskBatchUndo.show{max-height:15vh}

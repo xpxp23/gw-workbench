@@ -24,7 +24,7 @@ def main():
         page.on("request", lambda r: sent.append(r.post_data_json) if
                 r.url == base + "/api/tasks" and r.method == "POST" else None)
         page.route("**/*", lambda r: r.continue_() if r.request.url.startswith(base + "/") else r.abort())
-        page.goto(base + "/?layout=classic")
+        page.goto(base + "/?view=files")
         page.wait_for_function("typeof STATE !== 'undefined' && STATE.can_edit")
         loc = page.locator
         omni = loc("#omniText")
@@ -102,12 +102,14 @@ def main():
         for width, height in [(1366, 768), (1093, 614), (390, 844)]:
             page.set_viewport_size({"width": width, "height": height})
             page.wait_for_timeout(250)
+            if omni.is_visible(): page.keyboard.press("Escape")
             loc("#omniOpenCreated").click()
             loc("#taskDetailBody").get_by_text("编辑表单", exact=True).click()
             expect(save).to_have_text("保存修改")
             loc("#taskFormBody").evaluate("el => el.scrollTop = el.scrollHeight")
             page.keyboard.press("Escape")
             page.keyboard.press("Escape")
+            if not omni.is_visible(): loc("#btnToggleOmnibox").click()
             omni.fill("关于组织参观活动的通知。" * 5)
             assert omni.bounding_box()["width"] >= 260
             loc("#omniReviewBtn").click()
@@ -145,6 +147,7 @@ def main():
 
         # A delayed parse must not mix yesterday's files with a new notice.
         page.route("**/api/ai/parse", delay)
+        if not omni.is_visible(): loc("#btnToggleOmnibox").click()
         omni.fill("待核对通知")
         loc("#omniFileInput").set_input_files([fixture("旧通知来文")])
         loc("#omniReviewBtn").click()

@@ -35,7 +35,7 @@ def main():
         page.on("dialog", lambda dialog: dialog.dismiss())
         errors = []
         page.on("pageerror", lambda err: errors.append(str(err)))
-        page.goto(base + "/?layout=classic")
+        page.goto(base + "/?view=files")
         page.wait_for_function("typeof STATE !== 'undefined' && STATE.can_edit === true")
         acts = []
         snaps = os.getenv("GW_R3_WORKFLOW_SHOTS")
@@ -64,7 +64,7 @@ def main():
 
         step("选两份原件", add_files)
         with page.expect_response(lambda r: r.request.method == "POST" and r.url == base + "/api/tasks") as created:
-            step("一键入库", button("一键入库").click)
+            step("一键入库", button("登记收文").click)
         assert created.value.ok, created.value.text()
         task = created.value.json()["task"]
         tid = task["id"]

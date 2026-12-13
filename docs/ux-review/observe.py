@@ -1,4 +1,4 @@
-"""Diagnostic for the classic workbench. Uses only the repository's synthetic UI fixture.
+"""Diagnostic for the workbench views. Uses only the repository's synthetic UI fixture.
 Run from the checkout with Playwright + Chromium. GW_TEST_CHROMIUM can select a browser.
 Print observations, not pass/fail expectations. No external model or live workspace.
 """
@@ -18,7 +18,7 @@ def observe(page, base):
     page.route("**/*", lambda r: r.continue_() if r.request.url.startswith(base + "/") else r.abort())
     loc = page.locator
     read = page.evaluate
-    page.goto(base + "/?layout=classic")
+    page.goto(base + "/?view=files")
     rows = loc(".min-list-item")
     expect(rows).to_have_count(18)
     out["first_screen"] = rows.evaluate_all("""els => {
@@ -46,9 +46,9 @@ def observe(page, base):
     loc("#btnFoldAllMin").click()
     quick.fill("物资登记表")
     expect(rows).to_have_count(1)
-    loc("#browseModeFullBtn").click()
+    loc("#views [data-v=card]").click()
     out["cards_after_view_change"] = loc(".tasks-grid .task-card").count()
-    loc("#browseModeMinBtn").click()
+    loc("#views [data-v=files]").click()
     quick.fill("")
     expect(rows).to_have_count(18)
     loc("#wbSortSelect").select_option("deadline_asc")
@@ -61,7 +61,7 @@ def observe(page, base):
           .slice(0,8).map(e=>+e.id.split('_').pop())})""")
     page.set_viewport_size({"width":1366,"height":768})
     loc("#minLayoutListBtn").click()
-    loc("#browseModeFullBtn").click()
+    loc("#views [data-v=card]").click()
     progress = loc("#progInput_1")
     progress.fill("尚未提交的进展")
     loc("#chkInput_1").fill("尚未提交的细项")
@@ -92,14 +92,14 @@ def observe(page, base):
                             "db_completed":sum(bool(i["done"]) for i in page.request.get(
                                 base+"/api/tasks/1").json()["task"]["checklist"]),
                             "screen_completed":loc("#task_card_1 .chk-item input:checked").count()}
-    loc("#viewModeTableBtn").click()
+    loc("#views [data-v=table]").click()
     inline = loc('input[placeholder*="回车追加进展"]').first
     inline.fill("保存失败时应当保留")
     with page.expect_response(lambda r: r.status==503):
         inline.press("Enter")
     out["ledger_after_failure"] = inline.input_value()
     page.unroute("**/api/tasks/1", unavailable)
-    loc("#browseModeMinBtn").click()
+    loc("#views [data-v=files]").click()
     # A synthetic prior-month receipt in the client only. No filesystem renames.
     out["cross_month"] = read("""async () => {
         const t=STATE.tasks.find(x=>x.id===1), old=t.folder_rel_path, received=t.received_date

@@ -82,7 +82,6 @@ def main():
         expect(rows).to_have_count(4)
         el("#taskBatchUndoBtn").click()
         expect(rows).to_have_count(5)
-        el("[data-a=tools]").click()
         el('[data-v=summary]').click()
         el("#previewPeriod").click()
         expect(el("#summarySources")).to_contain_text("签收单 123")
@@ -117,10 +116,11 @@ def main():
                 assert el(target).evaluate("n=>n.scrollWidth<=n.clientWidth+2"), (width, target)
         el("#zoom").click()
         expect(el("#desk")).to_have_class("large")
-        el("[data-a=classic]").click()
-        expect(el("#desk")).to_be_hidden()
-        el("#btnDesk").click()
-        expect(el("#desk")).to_be_visible()
+        for view in ('card','table','files','queue'):
+            el(f'#views [data-v={view}]').click()
+            expect(el('#desk')).to_be_visible()
+            expect(el(f'#views [data-v={view}]')).to_have_attribute('aria-pressed','true')
+        expect(el('#note')).to_be_visible()
         assert not errors, errors
         browser.close()
         print("OK: default desk, notes, tracking, undo, period CSV, intake, responsive navigation")

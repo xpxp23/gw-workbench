@@ -1613,68 +1613,6 @@
     body { background: var(--bg); color: var(--text); }
 
     .app-shell { display: flex; min-height: 100vh; width: 100%; }
-    .app-sidebar {
-      width: 216px; flex-shrink: 0;
-      background: #0f1f3d; color: #e2e8f0;
-      display: flex; flex-direction: column;
-      position: sticky; top: 0; height: 100vh;
-      border-right: 1px solid rgba(255,255,255,0.08);
-      transition: width 0.2s ease; z-index: 120;
-    }
-    body.sidebar-collapsed .app-sidebar { width: 64px; }
-    body.sidebar-collapsed .app-sidebar .sb-text,
-    body.sidebar-collapsed .app-sidebar .sb-badge,
-    body.sidebar-collapsed .app-sidebar .sb-ver,
-    body.sidebar-collapsed .app-sidebar .sb-foot-label { display: none; }
-    body.sidebar-collapsed .app-sidebar .sb-nav-btn { justify-content: center; padding: 10px 0; }
-    body.sidebar-collapsed .sb-brand {
-      flex-direction: column; justify-content: center; gap: 2px; padding: 6px 0;
-    }
-    body.sidebar-collapsed .sb-brand-left { gap: 0; }
-
-    .sb-brand {
-      min-height: 54px; padding: 6px 14px;
-      display: flex; align-items: center; justify-content: space-between;
-      border-bottom: 1px solid rgba(255,255,255,0.08); gap: 8px;
-    }
-    .sb-brand-left {
-      display: flex; align-items: center; gap: 9px;
-      font-size: 14.5px; font-weight: 700; color: #fff;
-      white-space: nowrap; overflow: hidden; min-width: 0;
-    }
-    .sb-brand-titles { display: flex; flex-direction: column; gap: 1px; line-height: 1.2; min-width: 0; }
-    .sb-ver { font-size: 10px; font-weight: 600; line-height: 1.1; letter-spacing: 0.2px; color: #93b4e6; }
-    .sb-collapse-btn {
-      background: transparent; border: none; color: #94a3b8;
-      cursor: pointer; padding: 5px; border-radius: 6px;
-      display: inline-flex; align-items: center; justify-content: center;
-    }
-    .sb-collapse-btn:hover { background: rgba(255,255,255,0.1); color: #fff; }
-
-    .sb-nav { flex: 1; padding: 12px 10px; display: flex; flex-direction: column; gap: 4px; overflow-y: auto; }
-    .sb-nav-btn {
-      width: 100%; border: none; background: transparent; color: #cbd5e1;
-      padding: 9px 11px; border-radius: 8px; font-size: 13.5px; font-weight: 500;
-      cursor: pointer; display: flex; align-items: center; justify-content: space-between;
-      gap: 8px; transition: background 0.15s, color 0.15s; text-align: left;
-    }
-    .sb-nav-btn-main { display: flex; align-items: center; gap: 9px; min-width: 0; }
-    .sb-nav-btn:hover { background: rgba(255,255,255,0.08); color: #fff; }
-    .sb-nav-btn.active { background: #1d4ed8; color: #fff; font-weight: 600; box-shadow: 0 2px 8px rgba(29,78,216,0.35); }
-    .sb-badge { font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 999px; background: rgba(255,255,255,0.12); color: #e2e8f0; }
-    .sb-nav-btn.active .sb-badge { background: rgba(0,0,0,0.15); color: #fff; }
-
-    .sb-footer { padding: 10px; border-top: 1px solid rgba(255,255,255,0.08); display: flex; flex-direction: column; gap: 6px; }
-    .sb-util-btn {
-      width: 100%; border: 1px solid rgba(255,255,255,0.12);
-      background: rgba(255,255,255,0.04); color: #cbd5e1;
-      padding: 7px 10px; border-radius: 7px; font-size: 12px; cursor: pointer;
-      display: flex; align-items: center; gap: 7px;
-      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-      transition: background 0.15s, color 0.15s;
-    }
-    .sb-util-btn:hover { background: rgba(255,255,255,0.12); color: #fff; }
-
     .app-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 
     .app-main .topbar {
@@ -1982,7 +1920,6 @@
     /* ==================== 专项二：v3.3.0 极简浏览模式全面重塑 ==================== */
     /* 允许编辑用户在极简模式下点顶栏【极速建档】展开建档台 */
     body.browse-minimal #omniboxPanel:not(.is-open),
-    body.browse-minimal #btnDiskSync,
     body.browse-minimal .wb-full-only { display: none; }
     body:not(.browse-minimal) .wb-min-only { display: none; }
     body.browse-minimal .app-main .container { max-width: 1560px; }
@@ -2217,12 +2154,6 @@
       .rec-inline-editor { grid-template-columns: 1fr; }
     }
     @media (max-width: 900px) {
-      .app-sidebar { width: 60px; }
-      .app-sidebar .sb-text,
-      .app-sidebar .sb-badge,
-      .app-sidebar .sb-ver,
-      .app-sidebar .sb-foot-label { display: none; }
-      .app-sidebar .sb-nav-btn { justify-content: center; padding: 10px 0; }
       .form-grid { grid-template-columns: 1fr; }
       .drawer-split-container { flex-direction: column; }
       .min-list-sub { display: none; }
@@ -2896,13 +2827,6 @@
       .records-split-layout { grid-template-columns: 280px minmax(0, 1fr); gap: 10px; }
     }
     @media (min-width: 901px) and (max-width: 1200px) {
-      .app-sidebar { width: 184px; }
-      .sb-brand { padding: 6px 10px; gap: 4px; }
-      .sb-brand-left { gap: 5px; font-size: 14px; }
-      .sb-nav { padding: 12px 8px; }
-      .sb-nav-btn { padding: 9px 8px; gap: 5px; }
-      .sb-nav-btn-main { gap: 7px; font-size: 13px; white-space: nowrap; }
-      .wb-tools .min-quick-search { min-width: 150px; }
       .app-main .container { padding: 12px; }
       #wbStatusPills .filter-pill { padding: 4px 6px; }
       #wbStatusPills .ico { display: none; }
@@ -2914,7 +2838,6 @@
       .app-main .container { padding: 10px; }
       .records-split-layout { grid-template-columns: minmax(0, 1fr); }
       .records-nav-panel { position: static; max-height: 42vh; }
-      .sb-brand { padding: 8px; flex-direction: column; }
       .app-main .topbar { height: auto; flex-wrap: wrap; padding: 8px 10px; }
       .topbar-search-zone { min-width: min(100%, 362px); max-width: none; flex-wrap: wrap; }
       .top-actions { flex-wrap: wrap; }
@@ -3117,28 +3040,6 @@
     .task-body-grid [role="button"], #taskDetailBody [role="button"] { display: inline-flex; align-items: center; }
     @media (max-width: 900px) {
       /* 图标栏只负责快捷访问。展开在页面上层，不改主区可用宽度。 */
-      .app-sidebar, body.sidebar-collapsed .app-sidebar { width: 48px; transition: none; }
-      .sb-brand, body.sidebar-collapsed .sb-brand { padding: 4px 0; }
-      .app-sidebar .sb-brand-left { display: none; }
-      .sb-collapse-btn, .sb-nav-btn, .sb-util-btn { min-height: 44px; }
-      .sb-collapse-btn { width: 44px; }
-      .sb-nav { padding: 6px 3px; }
-      .sb-footer { padding: 8px 3px; }
-      .sb-nav-btn-main, .sb-util-btn { justify-content: center; gap: 0; }
-      body.nav-open #narrowNavBackdrop { display: block; position: fixed; inset: 0; z-index: 119; background: rgba(10,23,46,.44); }
-      body.nav-open .app-shell::before { content: ""; flex: 0 0 48px; }
-      body.nav-open .app-sidebar, body.nav-open.sidebar-collapsed .app-sidebar {
-        position: fixed; top: 0; left: 0; width: min(268px, 90vw); box-shadow: var(--shadow-hover);
-      }
-      body.nav-open .app-sidebar .sb-brand { padding: 6px 12px; flex-direction: row; justify-content: space-between; }
-      body.nav-open .app-sidebar .sb-brand-left { display: flex; gap: 8px; }
-      body.nav-open .app-sidebar .sb-text, body.nav-open .app-sidebar .sb-ver,
-      body.nav-open .app-sidebar .sb-badge, body.nav-open .app-sidebar .sb-foot-label { display: inline; }
-      body.nav-open .app-sidebar .sb-nav { padding: 8px; }
-      body.nav-open .app-sidebar .sb-nav-btn { justify-content: space-between; padding: 8px 12px; }
-      body.nav-open .app-sidebar .sb-nav-btn-main, body.nav-open .app-sidebar .sb-util-btn {
-        justify-content: flex-start; gap: 8px;
-      }
       .app-main .topbar { gap: 4px 8px; padding: 4px 10px 8px; }
       .narrow-caption { display: flex; align-items: center; justify-content: space-between; width: 100%; }
       .nav-caption { color: var(--text); background: none; border: 0; font: inherit; font-weight: 700; cursor: pointer; }
@@ -3215,6 +3116,7 @@
 
   </style>
   <link rel="stylesheet" href="/desk.css">
+  <link rel="stylesheet" href="/workspace.css">
 </head>
 <body>
   <svg id="gwIconSprite" xmlns="http://www.w3.org/2000/svg" style="display:none;">
@@ -3291,75 +3193,8 @@
   </div>
 
   <div class="app-shell">
-    <div id="narrowNavBackdrop" onclick="closeNarrowNav()" aria-hidden="true"></div>
-    <aside class="app-sidebar" id="mainSidebar" aria-label="栏目导航">
-      <div class="sb-brand">
-        <div class="sb-brand-left">
-          <svg class="ico ico-lg" style="color:#60a5fa;"><use href="#ico-gov"/></svg>
-          <div class="sb-brand-titles">
-            <span class="sb-text">公文工作台</span>
-            <span class="sb-ver" id="verBadge"></span>
-          </div>
-        </div>
-        <button class="sb-collapse-btn" id="sidebarToggle" onclick="toggleSidebar()" aria-controls="mainNavigation" aria-expanded="true" title="收起/展开侧边栏" aria-label="收起或展开栏目导航">
-          <svg class="ico"><use href="#ico-sidebar"/></svg>
-        </button>
-      </div>
-
-      <nav class="sb-nav" id="mainNavigation" title="支持快捷键 Alt+1 ~ Alt+8 极速切换栏目">
-        <button class="sb-nav-btn active" id="tabBtnWorkbench" aria-current="page" title="工作台待办 (Alt+1)" aria-label="工作台待办" onclick="switchMainTab('workbench')">
-          <span class="sb-nav-btn-main"><svg class="ico"><use href="#ico-clipboard"/></svg><span class="sb-text">工作台待办</span></span>
-          <span class="sb-badge" id="navCntActive">0</span>
-        </button>
-        <button class="sb-nav-btn" id="tabBtnSchedule" title="日程安排 (Alt+2)" aria-label="日程安排" onclick="switchMainTab('schedule')">
-          <span class="sb-nav-btn-main"><svg class="ico"><use href="#ico-calendar"/></svg><span class="sb-text">日程安排</span></span>
-          <span class="sb-badge" id="navCntScheduleToday" style="display:none;">0</span>
-        </button>
-        <button class="sb-nav-btn" id="tabBtnArchives" title="资料存档 (Alt+3)" aria-label="资料存档" onclick="switchMainTab('archives')">
-          <span class="sb-nav-btn-main"><svg class="ico"><use href="#ico-box"/></svg><span class="sb-text">资料存档</span></span>
-          <span class="sb-badge" id="archCountBadge">0</span>
-        </button>
-        <button class="sb-nav-btn" id="tabBtnRecords" title="重要事项记录 (Alt+4)" aria-label="重要事项记录" onclick="switchMainTab('records')">
-          <span class="sb-nav-btn-main"><svg class="ico"><use href="#ico-pin"/></svg><span class="sb-text">重要事项记录</span></span>
-          <span class="sb-badge" id="recKbCountBadge">0</span>
-        </button>
-        <button class="sb-nav-btn" id="tabBtnLibrary" title="公文与材料库 (Alt+5)" aria-label="公文与材料库" onclick="switchMainTab('library')">
-          <span class="sb-nav-btn-main"><svg class="ico"><use href="#ico-library"/></svg><span class="sb-text">公文与材料库</span></span>
-          <span class="sb-badge" id="libCountBadge">0</span>
-        </button>
-        <button class="sb-nav-btn" id="tabBtnRecurring" title="定期报送 (Alt+6)" aria-label="定期报送" onclick="switchMainTab('recurring')">
-          <span class="sb-nav-btn-main"><svg class="ico"><use href="#ico-repeat"/></svg><span class="sb-text">定期报送</span></span>
-          <span class="sb-badge" id="recCountBadge">0</span>
-        </button>
-        <button class="sb-nav-btn" id="tabBtnSummary" title="台账导出与总结 (Alt+7)" aria-label="台账导出与总结" onclick="switchMainTab('summary')">
-          <span class="sb-nav-btn-main"><svg class="ico"><use href="#ico-chart"/></svg><span class="sb-text">台账导出与总结</span></span>
-        </button>
-        <button class="sb-nav-btn" id="tabBtnMemories" title="记忆与规则 (Alt+8)" aria-label="记忆与规则" onclick="switchMainTab('memories')">
-          <span class="sb-nav-btn-main"><svg class="ico"><use href="#ico-spark"/></svg><span class="sb-text">记忆与规则</span></span>
-          <span class="sb-badge" id="memCountBadge" style="display:none;">0</span>
-        </button>
-      </nav>
-
-      <div class="sb-footer">
-        <button class="sb-util-btn" id="lanUrlBadge" onclick="copyLanUrl()" title="点击复制局域网访问链接发给同事">
-          <svg class="ico ico-sm"><use href="#ico-globe"/></svg>
-          <span class="sb-foot-label">局域网共享加载中...</span>
-        </button>
-        <button class="sb-util-btn" id="localDirBadge" onclick="openOrCopyWorkspaceRoot()" title="本机点击直接打开物理文件夹，局域网点击复制路径">
-          <svg class="ico ico-sm"><use href="#ico-folder"/></svg>
-          <span class="sb-foot-label">打开本地资料库</span>
-        </button>
-      </div>
-    </aside>
-
     <div class="app-main">
       <header class="topbar">
-        <div class="narrow-caption">
-          <button type="button" class="nav-caption" id="navCaption" aria-controls="mainNavigation"
-                  aria-expanded="false" onclick="toggleSidebar()">工作台待办</button>
-          <button type="button" id="topToolsToggle" class="btn btn-sm" aria-expanded="false"
-                  aria-controls="searchTools globalTools" onclick="toggleTopTools()">更多工具</button>
-        </div>
         <div class="topbar-search-zone" id="searchTools">
           <div class="topbar-search-box">
             <svg class="ico ico-search-pos"><use href="#ico-search"/></svg>
@@ -3383,27 +3218,6 @@
           </button>
         </div>
 
-        <div class="top-actions" id="globalTools">
-          <button id="btnDesk" class="btn btn-sm" hidden onclick="Desk.layout(true)">新版工作台</button>
-          <button class="btn btn-primary btn-sm" id="btnToggleOmnibox" onclick="toggleOmniboxPanel()" title="新建待办或拖入来文建档">
-            <svg class="ico ico-sm"><use href="#ico-plus"/></svg> 极速建档
-          </button>
-          <button class="btn btn-sm" id="btnDiskSync" onclick="triggerDiskSync()" title="双向同步本地文件夹">
-            <svg class="ico ico-sm"><use href="#ico-sync"/></svg> 同步
-          </button>
-          <button class="btn btn-sm" onclick="toggleTheme()" id="themeBtn" title="切换政务浅色 / 护眼深色模式">
-            <svg class="ico ico-sm"><use href="#ico-moon"/></svg> 护眼
-          </button>
-          <button type="button" class="mode-pill mode-view" id="modeBadge" onclick="toggleEditMode()">
-            <svg class="ico ico-sm"><use href="#ico-lock"/></svg> 浏览模式
-          </button>
-          <button class="btn btn-sm" onclick="openShortcutModal()" title="快捷键速查 (?)">
-            <svg class="ico ico-sm"><use href="#ico-keyboard"/></svg>
-          </button>
-          <button class="btn btn-sm" onclick="openSettingsModal()" title="系统设置">
-            <svg class="ico ico-sm"><use href="#ico-settings"/></svg> 设置
-          </button>
-        </div>
       </header>
 
       <div id="searchReturnBar" hidden>
@@ -3452,8 +3266,8 @@
               <option value="电话通知">电话通知</option>
               <option value="自建">日常自建</option>
             </select>
-            <button class="btn btn-primary btn-sm" id="omniQuickBtn" onclick="quickCreateFromOmnibox(false)">一键入库</button>
-            <button class="btn btn-sm" id="omniReviewBtn" onclick="quickCreateFromOmnibox(true)">微调入库</button>
+            <button class="btn btn-primary btn-sm" id="omniQuickBtn" onclick="quickCreateFromOmnibox(false)">登记收文</button>
+            <button class="btn btn-sm" id="omniReviewBtn" onclick="quickCreateFromOmnibox(true)">先核对信息</button>
           </div>
         </div>
         <div class="pending-files-bar" id="omniPendingFiles" aria-live="polite"></div>
@@ -3503,11 +3317,7 @@
         </div>
 
         <div class="pill-group">
-          <div class="browse-mode-switch" title="极简版只列来文原件与我写的材料，适合领导同事快速找文件">
-            <button id="browseModeMinBtn" onclick="setBrowseMode('minimal')">极简浏览</button>
-            <button id="browseModeFullBtn" onclick="setBrowseMode('full')">完整视图</button>
-          </div>
-          <div class="browse-mode-switch wb-min-only" title="极简浏览布局：速查清单或双栏">
+          <div class="browse-mode-switch wb-min-only" title="附件速查布局">
             <button id="minLayoutListBtn" onclick="setMinLayout('list')"><svg class="ico ico-sm"><use href="#ico-list"/></svg> 清单</button>
             <button id="minLayoutGridBtn" onclick="setMinLayout('grid')"><svg class="ico ico-sm"><use href="#ico-grid"/></svg> 双栏</button>
           </div>
@@ -3515,8 +3325,6 @@
             <svg class="ico ico-sm"><use href="#ico-chev-ud"/></svg> <span id="btnFoldAllMinLabel">全部收起</span>
           </button>
           <button class="btn btn-sm wb-full-only" id="btnCollapseAll" onclick="toggleCollapseAllTasks()" title="折叠或展开当前页事项卡片（编辑模式下保存）"><svg class="ico ico-sm"><use href="#ico-chev-ud"/></svg> 本页折叠/展开</button>
-          <button class="btn btn-sm wb-full-only" id="viewModeCardBtn" onclick="setTaskViewMode('card')"><svg class="ico ico-sm"><use href="#ico-cards"/></svg> 卡片</button>
-          <button class="btn btn-sm wb-full-only" id="viewModeTableBtn" onclick="setTaskViewMode('table')"><svg class="ico ico-sm"><use href="#ico-table"/></svg> 台账表</button>
         </div>
       </div>
 
@@ -3524,7 +3332,7 @@
         <select id="wbCatFilter" aria-label="待办分类" class="form-control" style="padding:4px 10px;font-size:12.5px;" onchange="renderTasks()">
           <option value="">所有业务分类</option>
         </select>
-        <select id="wbSortSelect" aria-label="待办排序" class="form-control" style="padding:4px 8px;font-size:12.5px;" title="排序方式：极简浏览与完整视图共用，选择会被记住" onchange="setTaskSort(this.value)">
+        <select id="wbSortSelect" aria-label="待办排序" class="form-control" style="padding:4px 8px;font-size:12.5px;" title="各事项视图共用排序，自动记住选择" onchange="setTaskSort(this.value)">
           <option value="received_desc">排序 · 收文 新→旧</option>
           <option value="received_asc">排序 · 收文 旧→新</option>
           <option value="deadline_asc">排序 · 临期优先</option>
@@ -3559,6 +3367,10 @@
 
     <!-- ==================== TAB 1.5 (v3.4.0 新增): 日程安排 ==================== -->
     <section id="tabSchedule" style="display:none;">
+      <div class="section-title"><h1 id="scheduleHeading">日程安排</h1><div class="sch-toolbar-right">
+        <button class="btn btn-sm" onclick="copyScheduleDigestText()" title="复制本页显示的日程">复制本页速览</button>
+        <button class="btn btn-primary" id="btnNewSchedule" onclick="newScheduleFromHere()" style="display:none;">＋ 新建日程</button>
+      </div></div>
       <div class="sch-toolbar">
         <div class="sch-toolbar-left">
           <div class="sch-seg" role="tablist" aria-label="日程视图切换">
@@ -3587,31 +3399,29 @@
             <span>显示待办自动日程</span>
           </label>
         </div>
-        <div class="sch-toolbar-right">
-          <button class="btn btn-sm" onclick="copyScheduleDigestText()" title="仅复制当前筛选和页码展示的日程">复制本页速览</button>
-          <button class="btn btn-primary btn-sm" id="btnNewSchedule" onclick="openScheduleModal(null)" style="display:none;">+ 新建日程</button>
-        </div>
       </div>
+      <div id="agendaLayout"><div>
       <div id="schSummaryLine" style="font-size:12.5px;color:var(--text-muted);margin:0 2px 10px;"></div>
       <div id="schAgendaContainer" class="sch-agenda"></div>
+      </div><aside id="agendaSide" aria-label="按日期查看日程"></aside></div>
       <div id="schCalendarContainer" class="sch-cal-wrap" style="display:none;"></div>
     </section>
 
     <!-- ==================== TAB 2 (新增): 资料存档 (按标题/次存入会议记录、培训课件、下沉照片等) ==================== -->
     <section id="tabArchives" style="display:none;">
+      <div class="section-title"><h1>资料存档</h1><button class="btn btn-primary" id="archiveQuickNew" onclick="QuickStore.open()">＋ 随手存</button></div>
       <div class="library-layout">
         <aside class="cat-sidebar">
           <div style="display:flex;align-items:center;justify-content:space-between;">
             <strong style="font-size:13.5px;">资料存档分类</strong>
             <button class="btn btn-xs btn-teal" onclick="createScopeCategoryPrompt('archive')" id="btnNewArchCat">+ 新建分类</button>
           </div>
-          <p style="font-size:11.5px;color:var(--text-muted);margin-top:4px;">
-            支持自定义分类（会议记录 / 培训课件 / 下沉照片等），每次按标题打包存入录音、图片、PPT与文档。
-          </p>
           <ul class="cat-list" id="archiveCategoryList"></ul>
         </aside>
 
         <div class="arch-main-col">
+          <div id="quickWelcome" hidden tabindex="0" onclick="QuickStore.open()" onkeydown="if(event.key==='Enter')QuickStore.open()"
+               ondragover="event.preventDefault()" ondrop="event.preventDefault();QuickStore.open(event.dataTransfer.files)">拖入文件或点这里随手存 · 按日期收纳，随时可整理为正式存档</div>
           <!-- 按次极速存入归档包面板（默认折叠为单行快投条，拖文件或点击自动展开） -->
           <div class="archive-intake-box is-collapsed" id="archiveIntakeBox"
                ondragover="event.preventDefault(); this.classList.remove('is-collapsed'); this.style.background='var(--teal-soft)';"
@@ -3679,14 +3489,15 @@
 
     <!-- ==================== TAB 3 (新增): 重要事项记录 (左树 + 右侧零跳转直读画布) ==================== -->
     <section id="tabRecords" style="display:none;">
+      <div class="section-title"><h1>重要事项记录</h1><button class="btn btn-primary" onclick="openRecordModal(null)" id="btnNewRecord">＋ 新建记录</button></div>
       <div class="records-split-layout">
         <!-- 左侧：分类管理 + 重要事项快速切换树 -->
         <aside class="records-nav-panel">
           <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
-            <strong style="font-size:14px;" title="重要事项与底数预案库">重要事项记录</strong>
+            <strong style="font-size:14px;" title="重要事项与底数预案库">记录目录</strong>
             <div style="display:flex;gap:4px;">
               <button class="btn btn-xs" onclick="createScopeCategoryPrompt('record')" id="btnNewRecCat" title="新建自定义分类">+分类</button>
-              <button class="btn btn-xs btn-primary" onclick="openRecordModal(null)" id="btnNewRecord">+ 新建事项</button>
+
             </div>
           </div>
 
@@ -3712,6 +3523,16 @@
 
     <!-- ==================== TAB 4: 公文与材料库（分类归纳中心） ==================== -->
     <section id="tabLibrary" style="display:none;">
+      <div class="section-title"><h1>公文与材料库</h1>
+        <div class="pill-group">
+          <input type="text" id="libQuickFilterInput" class="form-control" style="width:200px" placeholder="文件名、归属或文号" aria-label="筛选材料库" oninput="if(!event.isComposing)debouncedRenderLibrary()" oncompositionend="debouncedRenderLibrary()" />
+          <div id="libEditActions" style="display:inline-flex;gap:6px;flex-wrap:wrap;">
+            <button class="btn btn-sm" onclick="openScanLocalDirModal()">扫描本机历史目录</button>
+            <button class="btn btn-sm" onclick="openOnlineEditorNewStandalone()">在线新建材料</button>
+            <button class="btn btn-primary" onclick="openUploadLibraryModal()">上传文件</button>
+          </div>
+        </div>
+      </div>
       <div class="library-layout">
         <aside class="cat-sidebar" id="libCatPanel">
           <div style="display:flex;align-items:center;justify-content:space-between;">
@@ -3722,10 +3543,6 @@
             </button>
             <button class="btn btn-xs btn-primary" onclick="createScopeCategoryPrompt('task')" id="btnNewCat">+ 新建</button>
           </div>
-          <p style="font-size:11.5px;color:var(--text-muted);margin-top:4px;">
-            <button class="btn btn-xs" onclick="switchMainTab('archives')">资料存档</button>
-            <button class="btn btn-xs" onclick="switchMainTab('records')">重要记录</button>
-          </p>
           <ul class="cat-list" id="libCategoryList"></ul>
         </aside>
 
@@ -3740,15 +3557,6 @@
               <button class="filter-pill" onclick="setLibRoleFilter('archive', this)">资料存档文件</button>
               <button class="filter-pill" onclick="setLibRoleFilter('record', this)">重要事项原件</button>
               <button class="filter-pill" onclick="setLibRoleFilter('historical', this)">历史公文归档</button>
-            </div>
-            <div class="pill-group">
-              <input type="text" id="libQuickFilterInput" class="form-control" style="padding:4px 10px;width:170px;font-size:12.5px;"
-                     placeholder="文件名、归属或文号" aria-label="筛选材料库" oninput="if(!event.isComposing)debouncedRenderLibrary()" oncompositionend="debouncedRenderLibrary()" />
-              <div id="libEditActions" style="display:inline-flex;gap:6px;flex-wrap:wrap;">
-                <button class="btn btn-xs btn-success" onclick="openOnlineEditorNewStandalone()">在线新建材料</button>
-                <button class="btn btn-primary btn-xs" onclick="openUploadLibraryModal()">上传文件</button>
-                <button class="btn btn-xs" onclick="openScanLocalDirModal()">扫描本机历史目录</button>
-              </div>
             </div>
           </div>
 
@@ -3809,17 +3617,11 @@
 
     <!-- ==================== TAB 5: 周期性/常态化工作自动派生 ==================== -->
     <section id="tabRecurring" style="display:none;">
-      <div style="background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:18px;box-shadow:var(--shadow);">
-        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
-          <div>
-            <h3>周期性 / 常态化工作自动派生引擎（周调度表 / 月度总结 / 风险会商 / 值班报送）</h3>
-            <p style="font-size:13px;color:var(--text-secondary);margin-top:3px;">
-              配置好周期规则后，系统会在每个周期自动为您创建对应的事项专属文件夹，并自动关联上一期写好的定稿材料作为本期参考底稿；您也可随时点【生成或查看本期事项】或【编辑】修改规则。
-            </p>
-          </div>
-          <button class="btn btn-primary" onclick="openRecurringModal()" id="btnAddRecurring">+ 新增周期性工作规则</button>
-        </div>
-
+      <div class="section-title"><h1>定期报送</h1>
+        <button class="btn btn-primary" onclick="openRecurringModal()" id="btnAddRecurring">＋ 新增报送规则</button>
+      </div>
+      <div class="panel">
+        <p class="period-help">按周期创建事项和专属文件夹。打开本期事项，即可参考上期定稿。</p>
         <div class="ledger-table-wrap">
           <table class="ledger-table">
             <thead>
@@ -3840,9 +3642,10 @@
 
     <!-- ==================== TAB 6: 台账导出与阶段总结 ==================== -->
     <section id="tabSummary" style="display:none;">
+      <div class="section-title"><h1>统计与总结</h1></div>
       <div style="background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:18px;box-shadow:var(--shadow);">
-        <h2>工作汇总</h2>
-        <p class="period-help">收文、办结、进展分别按事项计数。报送只计有效回执。跨期仍在办反映当前状态。</p>
+        <h3>工作汇总</h3>
+        <p class="period-help">收文、办结、进展分别按事项计数。报送只计有效回执。跨期仍在办反映当前状态。随手存转为正式存档后计入。</p>
         <div class="period-controls">
           <select id="summaryPreset" class="form-control" aria-label="统计周期" onchange="choosePeriod(this.value)">
             <option value="week">本周</option><option value="month" selected>本月</option>
@@ -3869,6 +3672,7 @@
 
     <!-- v3.3.5: 第七栏目【🧠 记忆与规则】透明常驻业务记忆与红头规则库 -->
     <section id="tabMemories" class="tab-panel" style="display:none;">
+      <div class="section-title"><h1>记忆与规则</h1></div>
       <div class="panel" style="padding:18px 20px;">
         <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
           <div>
@@ -4035,6 +3839,38 @@
   </aside>
 
   <!-- 全屏高清图片灯箱 (Lightbox，用于资料存档下沉照片浏览) -->
+  <div class="modal-backdrop" id="quickBackdrop">
+    <form id="quickForm" class="modal">
+      <div class="modal-header"><span>随手存</span><button type="button" id="quickCancel" class="btn" aria-label="收起并保留输入">×</button></div>
+      <label class="quick-drop">
+        拖入文件、粘贴截图或点击选择
+        <input type="file" multiple id="quickInput" />
+      </label>
+      <div id="quickFiles"></div>
+      <textarea id="quickText" class="form-control" rows="4" placeholder="粘贴文字，或随手写几句…" aria-label="文字或备注" autofocus></textarea>
+      <input id="quickTitle" class="form-control" placeholder="标题可留空，默认使用文件名或首行文字" aria-label="随手存标题">
+      <input id="quickTags" class="form-control" placeholder="标签可留空，多个用空格分隔" aria-label="随手存标签">
+      <small>保存至资料存档，沿用资料库共享范围。无提醒，不计入工作汇总。</small>
+      <div id="quickError" role="alert"></div>
+      <div class="pref-footer"><button id="quickClear" type="button" class="btn">清空输入</button><small>Ctrl + Enter</small><button id="quickSubmit" class="btn btn-primary">保存</button></div>
+    </form>
+  </div>
+  <div class="modal-backdrop" id="prefsBackdrop">
+    <div class="modal">
+      <div class="modal-header"><span>我的工作台</span><button class="btn" id="prefCancel" aria-label="关闭自定义设置">×</button></div>
+      <div class="pref-tabs">
+        <button data-pref-tab="navigation" autofocus>左侧导航</button><button data-pref-tab="display">操作与显示</button>
+      </div>
+      <div id="prefBody">
+        <div data-pref-page="navigation">
+          <p>拖动或用箭头排序，输入常用名称。取消勾选后仍可从设置进入。</p>
+          <div id="prefNav"></div>
+        </div>
+        <div data-pref-page="display" id="prefOptions" hidden></div>
+      </div>
+      <div class="pref-footer"><button class="btn" id="prefReset">恢复默认</button><button class="btn" id="prefImport">导入</button><input type="file" accept=".json" id="prefFile" hidden><button class="btn" id="prefExport">导出</button><small id="prefStatus" role="status">仅保存在此浏览器</small><button class="btn btn-primary" id="prefSave">保存偏好</button></div>
+    </div>
+  </div>
   <div class="modal-backdrop" id="imageLightboxBackdrop" style="z-index:450;background:rgba(3,7,18,0.88);" onclick="closeImageLightbox()">
     <div style="max-width:92vw;max-height:90vh;display:flex;flex-direction:column;align-items:center;gap:10px;" onclick="event.stopPropagation()">
       <img id="lightboxImgEl" src="" alt="预览大图" style="max-width:90vw;max-height:78vh;object-fit:contain;border-radius:6px;background:#fff;" />
@@ -4058,7 +3894,7 @@
       <input type="hidden" id="editArchiveId" />
       <div class="form-grid">
         <div class="form-group full">
-          <label>存档标题 *（如：11.17会议记录 / 11.18危化品企业下沉照片）</label>
+          <label for="editArchiveTitle">存档标题</label>
           <input type="text" id="editArchiveTitle" class="form-control" />
         </div>
         <div class="form-group">
@@ -4074,8 +3910,14 @@
           <input type="text" id="editArchiveTags" class="form-control" placeholder="如：防汛会商 培训课件 下沉照片" />
         </div>
         <div class="form-group full">
-          <label>会议纪要 / 培训摘要 / 现场下沉备注（支持 Markdown）</label>
-          <textarea id="editArchiveNotes" class="form-control" rows="6"></textarea>
+          <label for="editArchiveNotes">说明或纪要</label>
+          <textarea id="editArchiveNotes" class="form-control" rows="4"></textarea>
+        </div>
+        <div class="form-group">
+          <label for="linkTask">关联办理事项</label><select class="form-control" id="linkTask"></select>
+        </div>
+        <div class="form-group">
+          <label for="linkRecord">关联重要记录</label><select class="form-control" id="linkRecord"></select>
         </div>
         <div class="form-group full">
           <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
@@ -4085,7 +3927,7 @@
       </div>
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px;">
         <button class="btn" onclick="tryCloseModalByBackdrop('archiveModalBackdrop')">取消</button>
-        <button class="btn btn-primary" onclick="saveArchiveModal()">保存修改</button>
+        <button class="btn btn-primary" id="archiveEditSubmit" onclick="saveArchiveModal()">保存修改</button>
       </div>
     </div>
   </div>
@@ -4806,8 +4648,9 @@
       <div class="shortcut-grid">
         <div class="shortcut-row"><span>全库搜索</span><span><span class="kbd-key">/</span> 或 <span class="kbd-key">Ctrl+K</span></span></div>
         <div class="shortcut-row"><span>搜索结果上下选择</span><span><span class="kbd-key">↑</span> <span class="kbd-key">↓</span> + <span class="kbd-key">Enter</span></span></div>
-        <div class="shortcut-row"><span>打开极速建档台</span><span class="kbd-key">N</span></div>
-        <div class="shortcut-row"><span>切换极简 / 完整视图</span><span class="kbd-key">M</span></div>
+        <div class="shortcut-row"><span>随手存</span><span class="kbd-key">Q</span></div>
+        <div class="shortcut-row"><span>收文登记</span><span class="kbd-key">N</span></div>
+        <div class="shortcut-row"><span>切换清单和附件速查</span><span class="kbd-key">M</span></div>
         <div class="shortcut-row"><span>重命名抽屉当前文件</span><span class="kbd-key">F2</span></div>
         <div class="shortcut-row"><span>保存正在编辑的草稿</span><span class="kbd-key">Ctrl+S</span></div>
         <div class="shortcut-row"><span>切换 8 大栏目</span><span class="kbd-key">Alt+1 ~ 8</span></div>
@@ -4849,8 +4692,7 @@
       activeMainTab: 'workbench',
       taskStatusFilter: 'active',
       taskViewMode: 'card',
-      // v3.2 浏览模式：minimal=极简版（只列来文原件/我写的材料，默认），full=完整视图
-      browseMode: (function () { try { return localStorage.getItem('gw_browse_mode') === 'full' ? 'full' : 'minimal'; } catch (e) { return 'minimal'; } })(),
+      browseMode: 'full',
       // v3.2.1 排序：received_desc / received_asc / deadline_asc / updated_desc / title_asc
       taskSort: (function () {
         try {
@@ -4886,6 +4728,7 @@
       omniFiles: [],
       archCategoryFilter: '',
       // v3.0.1 资料存档列表：group=按月分组，flat=平铺；card=卡片，dense=紧凑
+      quickOnly: false,
       archView: (function () { try { return localStorage.getItem('gw_arch_view') || 'group'; } catch (e) { return 'group'; } })(),
       archMode: (function () { try { return localStorage.getItem('gw_arch_mode') || 'card'; } catch (e) { return 'card'; } })(),
       archCollapsedGroups: {},
@@ -5002,6 +4845,7 @@
 
     function tryCloseModalByBackdrop(id) {
       if (!id || id === 'loginModalBackdrop') return;          // 登录框不允许点外部关闭
+      if (id === 'quickBackdrop') return QuickStore.close();
       if (id === 'imageLightboxBackdrop') { closeImageLightbox(); return; }
       if (id === 'customDialogBackdrop') { closeCustomDialog(null); return; }
 
@@ -5609,6 +5453,7 @@
         else (STATE.archives = STATE.archives || []).unshift(res.archive);
         renderHeaderAndAuth();
         if (STATE.activeMainTab === 'archives') renderArchives();
+        else DIRTY_TABS.archives=true;
         if (STATE.archDetailId === archiveId && STATE.drawerIsArchive) {
           openArchiveDetail(archiveId);
         }
@@ -5706,10 +5551,10 @@
     function renderActiveTabOnly() {
       const tab = STATE.activeMainTab || 'workbench';
       if (tab === 'workbench' && DIRTY_TABS.workbench) { const view = renderTasks(); renderWorkbenchScheduleBar(); DIRTY_TABS.workbench = false; return view; }
-      else if (tab === 'schedule' && DIRTY_TABS.schedule) { renderScheduleModule(); DIRTY_TABS.schedule = false; }
+      else if (tab === 'schedule' && DIRTY_TABS.schedule) { DIRTY_TABS.schedule = false; return renderScheduleModule(_schWindowOffset); }
       else if (tab === 'archives' && DIRTY_TABS.archives) { renderArchives(); DIRTY_TABS.archives = false; }
       else if (tab === 'records' && DIRTY_TABS.records) { renderRecordsModule(); DIRTY_TABS.records = false; }
-      else if (tab === 'library' && DIRTY_TABS.library) { renderLibrary(); DIRTY_TABS.library = false; }
+      else if (tab === 'library' && DIRTY_TABS.library) { DIRTY_TABS.library = false; return renderLibrary(); }
       else if (tab === 'recurring' && DIRTY_TABS.recurring) { renderRecurring(); DIRTY_TABS.recurring = false; }
       else if (tab === 'memories' && DIRTY_TABS.memories) { loadAndRenderMemories(); DIRTY_TABS.memories = false; }
     }
@@ -5738,13 +5583,10 @@
           if (seq !== _bootstrapSeq) return;
         }
         STATE = { ...STATE, ...data };
+        if (!STATE.can_edit && STATE.activeMainTab==='memories') switchMainTab('library');
         recordBodyQuery = '';
         bodySearchSeq++;
         recordBodyMatches.clear();
-        if (!window._initialViewSet) {
-          window._initialViewSet = true;
-          if (!STATE.can_edit && !STATE.is_localhost && window.Desk?.active()) switchMainTab('library');
-        }
         _LAST_BOOTSTRAP_AT = Date.now();
         window._LAST_STATE_HASH = data.state_hash || '';
         document.getElementById('loginModalBackdrop').style.display = 'none';
@@ -5755,6 +5597,11 @@
         updateMemoriesNavBadge();
         updateScheduleNavBadge();
         Object.keys(DIRTY_TABS).forEach(k => { DIRTY_TABS[k] = true; });
+        if (!window._initialViewSet) {
+          window._initialViewSet = true;
+          return await Desk.start();
+        }
+        Desk.sync();
         await renderActiveTabOnly();
       } catch (err) {
         console.warn(err);
@@ -5854,36 +5701,20 @@
     function renderHeaderAndAuth() {
       document.body.classList.toggle('library-reader', !STATE.can_edit && !STATE.is_localhost);
       const version = STATE.version ? 'v' + STATE.version : '';
-      document.getElementById('verBadge').textContent = version;
-      document.title = '公文与材料智能工作台 (GW-Workbench' + (version ? ' ' + version : '') + ')';
-      const lanEl = document.getElementById('lanUrlBadge');
-      if (lanEl) lanEl.innerHTML = `${ico('globe')}<span class="sb-foot-label">${escapeHtml(STATE.lan_url || '')}</span>`;
-      const dirEl = document.getElementById('localDirBadge');
-      if (dirEl) dirEl.innerHTML = `${ico('folder')}<span class="sb-foot-label">${STATE.is_localhost ? '打开本地资料库' : '复制资料库路径'}</span>`;
-      document.getElementById('archCountBadge').textContent = (STATE.archives || []).length;
-      document.getElementById('recKbCountBadge').textContent = (STATE.important_records || []).length;
-      document.getElementById('libCountBadge').textContent = (typeof STATE.documents_total === 'number' ? STATE.documents_total : (STATE.documents || []).length);
-      document.getElementById('recCountBadge').textContent = (STATE.recurring_rules || []).length;
-
-      const modeBadge = document.getElementById('modeBadge');
-      const omniboxBtn = document.getElementById('btnToggleOmnibox');
+      document.title = '公文工作台' + (version ? ' · ' + version : '');
       const omnibox = document.getElementById('omniboxPanel');
       const archIntake = document.getElementById('archiveIntakeBox');
       if (STATE.can_edit) {
-        modeBadge.className = 'mode-pill mode-edit';
-        modeBadge.innerHTML = `${ico('edit')} 编辑模式`;
-        if (omniboxBtn) omniboxBtn.style.display = 'inline-flex';
         document.getElementById('intakePendingNotice').hidden = !omniPending;
         if (archIntake) archIntake.style.display = 'block';
       } else {
-        modeBadge.className = 'mode-pill mode-view';
-        modeBadge.innerHTML = `${ico('lock')} 浏览模式`;
-        if (omniboxBtn) omniboxBtn.style.display = 'none';
         if (omnibox) omnibox.classList.remove('is-open');
         document.getElementById('taskCreatedNotice').hidden = true;
         document.getElementById('intakePendingNotice').hidden = true;
         if (archIntake) archIntake.style.display = 'none';
       }
+      for(const id of ['btnNewRecCat','btnNewRecord','archiveQuickNew','btnNewArchCat'])document.getElementById(id).hidden=!STATE.can_edit;
+      window.Desk?.sync();
     }
 
     function renderLanBanner() {
@@ -5930,11 +5761,11 @@
           (STATE.categories || []).map(c => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('');
         if (prev) taskBatchCatSel.value = prev;
       }
-      const archCatOptions = (STATE.archive_categories || []).map(c => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('');
-      ['archCatSelect', 'editArchiveCat'].forEach(id => {
-        const el = document.getElementById(id);
-        if (el) el.innerHTML = archCatOptions;
-      });
+      const archCatOptions = (STATE.archive_categories || []).filter(c=>c!=='随手存').map(c => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('');
+      const archSel = document.getElementById('archCatSelect');
+      const prevCat=archSel.value;
+      archSel.innerHTML=archCatOptions;
+      if([...archSel.options].some(o=>o.value===prevCat))archSel.value=prevCat;
 
       const recCatOptions = (STATE.record_categories || []).map(c => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('');
       const recSel = document.getElementById('editRecordCat');
@@ -5942,11 +5773,13 @@
     }
 
     function switchMainTab(tab) {
-      if (STATE.activeMainTab !== tab && typeof clearTaskSelection === 'function') {
+      if (tab==='memories' && !STATE.can_edit) return;
+      const prev = STATE.activeMainTab;
+      if (prev !== tab) {
+        Desk.leave(prev);
         clearTaskSelection();
       }
       STATE.activeMainTab = tab;
-      window.Desk?.sync();
       updateTaskBatchBar();
       const tabMap = {
         workbench: 'Workbench',
@@ -5960,17 +5793,12 @@
       };
       Object.entries(tabMap).forEach(([k, suffix]) => {
         const sec = document.getElementById('tab' + suffix);
-        const btn = document.getElementById('tabBtn' + suffix);
         if (sec) sec.style.display = (k === tab) ? 'block' : 'none';
-        if (!btn) return;
-        btn.classList.toggle('active', k === tab);
-        if (k === tab) {
-          btn.setAttribute('aria-current', 'page');
-          document.getElementById('navCaption').textContent = btn.getAttribute('aria-label');
-        } else btn.removeAttribute('aria-current');
       });
-      closeNarrowNav();
-      renderActiveTabOnly();
+      Desk.sync();
+      const ready = renderActiveTabOnly();
+      if(prev!==tab) Desk.enter(tab, ready);
+      return ready;
     }
 
     async function toggleEditMode() {
@@ -5978,6 +5806,7 @@
         if (_recordEditor && !await leaveRecordEditor()) return;
         await apiFetch('/api/auth/lock-edit', { method: 'POST', body: '{}' });
         STATE.can_edit = false;
+        if (STATE.activeMainTab==='memories') switchMainTab('library');
         renderHeaderAndAuth();
         updateScheduleNavBadge();
         renderWorkbenchScheduleBar();
@@ -6218,6 +6047,7 @@
       intakeEl('omniOpenRefs').onclick = () => openTaskReferencesFromReceipt(task.id);
       intakeEl('taskCreatedNotice').hidden = !STATE.can_edit;
       if (window.Desk?.active()) Desk.created(task);
+      else if(!intakeSnapshot().files.length&&!intakeEl('omniText').value.trim()) toggleOmniboxPanel(false);
       intakeEl('omniError').textContent = '';
     }
 
@@ -6279,11 +6109,6 @@
       return renderTasks({anchorId});
     }
 
-    function setTaskViewMode(mode) {
-      STATE.taskViewMode = mode;
-      renderTasks();
-    }
-
     // ==================== v3.3.0 极简浏览模式（清单 / 整齐双栏 + 快筛 + 分组 + 0闪烁） ====================
     function _findTopVisibleTaskId() {
       const cards = Array.from(document.querySelectorAll('#tasksContainer [id^="task_card_"]'));
@@ -6301,37 +6126,9 @@
       return bestId;
     }
 
-    async function setBrowseMode(mode) {
-      const anchorTaskId = _findTopVisibleTaskId();
-      STATE.browseMode = (mode === 'full') ? 'full' : 'minimal';
-      try { localStorage.setItem('gw_browse_mode', STATE.browseMode); } catch (e) {}
-      if (typeof clearTaskSelection === 'function') clearTaskSelection();
-      applyBrowseModeChrome();
-      DIRTY_TABS.workbench = true;
-      if (!await renderTasks({anchorId: anchorTaskId})) return;
-      if (anchorTaskId) {
-        setTimeout(() => {
-          const el = document.getElementById(`task_card_${anchorTaskId}`);
-          if (el) {
-            el.scrollIntoView({ behavior: 'auto', block: 'center' });
-            el.classList.remove('pulse-locate');
-            void el.offsetWidth;
-            el.classList.add('pulse-locate');
-          }
-        }, 40);
-      }
-      showToast(STATE.browseMode === 'minimal'
-        ? '已切到【极简浏览】：点击【详情】可单条侧滑办理'
-        : '已切到【完整视图】：已为您自动锚定当前事项');
-    }
-
     function applyBrowseModeChrome() {
       const minimal = STATE.browseMode === 'minimal';
       document.body.classList.toggle('browse-minimal', minimal);
-      const minBtn = document.getElementById('browseModeMinBtn');
-      const fullBtn = document.getElementById('browseModeFullBtn');
-      if (minBtn) minBtn.classList.toggle('active', minimal);
-      if (fullBtn) fullBtn.classList.toggle('active', !minimal);
     }
 
     // ==================== v3.2.1 排序（极简浏览 / 卡片 / 台账表 共用） ====================
@@ -6383,6 +6180,7 @@
 
     function setTaskSort(mode) {
       STATE.taskSort = mode;
+      WorkspacePrefs.save({sort:mode});
       try { localStorage.setItem('gw_task_sort', mode); } catch (e) {}
       renderTasks();
     }
@@ -6440,11 +6238,6 @@
         if (row) btn.setAttribute('aria-expanded', String(!row.classList.contains('is-folded')));
       });
       const isTable = STATE.taskViewMode === 'table';
-      const cardBtn = document.getElementById('viewModeCardBtn');
-      const tableBtn = document.getElementById('viewModeTableBtn');
-      if (cardBtn) cardBtn.classList.toggle('btn-primary', !isTable);
-      if (tableBtn) tableBtn.classList.toggle('btn-primary', isTable);
-
       const collapseBtn = document.getElementById('btnCollapseAll');
       if (collapseBtn) {
         collapseBtn.disabled = isTable;
@@ -7140,7 +6933,9 @@
       }
       if (seq !== _taskRenderSeq) return false;
       container.removeAttribute('aria-busy');
+      if (STATE.activeMainTab !== 'workbench') { DIRTY_TABS.workbench=true; return false; }
       _visibleTaskIds = page.map(t => t.id);
+      Desk.drawNav();
       applyTaskToolbarState();
       if (window.Desk?.active()) {
         container.replaceChildren();
@@ -8571,6 +8366,7 @@
     }
 
     function selectArchiveCategory(cat) {
+      STATE.quickOnly=false;
       STATE.archCategoryFilter = cat;
       const sel = document.getElementById('archCatSelect');
       if (cat && sel) sel.value = cat;
@@ -8601,16 +8397,27 @@
     function renderArchives() {
       const catListEl = document.getElementById('archiveCategoryList');
       const allArchives = STATE.archives || [];
-      const archCats = STATE.archive_categories || [];
+      const quick = STATE.quickOnly;
+      const regular = allArchives.filter(a=>!a.is_quick);
+      const archCats = (STATE.archive_categories || []).filter(c=>c!=='随手存'||regular.some(a=>a.category===c));
+      document.getElementById('archiveQuickNew').hidden=!STATE.can_edit;
+      document.getElementById('btnNewArchCat').hidden=!STATE.can_edit;
+      document.getElementById('quickWelcome').hidden=!STATE.can_edit||!quick;
+      document.getElementById('archiveIntakeBox').hidden=quick;
+      document.getElementById('archViewGroupBtn').textContent=quick?'按日分组':'按月分组';
+      Desk.drawNav();
 
       let catHtml = `
-        <li class="cat-item ${STATE.archCategoryFilter === '' ? 'active' : ''}" onclick="selectArchiveCategory('')">
+        <li class="cat-item ${!quick && STATE.archCategoryFilter === '' ? 'active' : ''}" onclick="selectArchiveCategory('')">
           <span>全部资料存档</span>
           <span class="badge badge-routine">${allArchives.length}</span>
         </li>
+        <li><button type="button" id="quickOnly" class="cat-item ${quick?'active':''}" aria-pressed="${quick}" onclick="Desk.navigate('quick')">
+          <span>随手存</span><span class="badge badge-routine">${allArchives.length-regular.length}</span></button>
+        </li>
       `;
       archCats.forEach(cat => {
-        const count = allArchives.filter(a => a.category === cat).length;
+        const count = regular.filter(a => a.category === cat).length;
         catHtml += `
           <li class="cat-item ${STATE.archCategoryFilter === cat ? 'active' : ''}"
               onclick="selectArchiveCategory('${escapeJsAttr(cat)}')"
@@ -8645,7 +8452,8 @@
 
       const kw = (document.getElementById('archSearchInput')?.value || '').trim().toLowerCase();
       const filtered = allArchives.filter(a => {
-        if (STATE.archCategoryFilter && a.category !== STATE.archCategoryFilter) return false;
+        if (quick && !a.is_quick) return false;
+        if (STATE.archCategoryFilter && (a.is_quick || a.category !== STATE.archCategoryFilter)) return false;
         if (kw) {
           const hay = `${a.title} ${a.archive_date} ${a.category} ${a.notes_md} ${(a.tags || []).join(' ')} ${(a.files || []).map(f => f.filename).join(' ')}`.toLowerCase();
           if (!hay.includes(kw)) return false;
@@ -8656,20 +8464,20 @@
       if (!localStorage.getItem('gw_arch_mode')) {
         STATE.archMode=filtered.some(a=>a.images?.length) ? 'card' : 'dense';
       }
-      document.getElementById('archCurrentCatTitle').textContent = STATE.archCategoryFilter ? `${STATE.archCategoryFilter}` : '全部资料存档包（按时间轴倒序）';
+      document.getElementById('archCurrentCatTitle').textContent = quick ? '随手存' : STATE.archCategoryFilter || '全部资料存档';
       document.getElementById('archFilteredCountBadge').textContent = `${filtered.length} 包`;
 
       const container = document.getElementById('archivesTimelineContainer');
       syncArchiveToolbar();
       if (filtered.length === 0) {
-        container.innerHTML = `<div style="background:var(--surface);padding:34px;text-align:center;border-radius:10px;border:1px solid var(--border);color:var(--text-muted);">当前分类或搜索条件下暂无资料存档包。可在上方输入如“11.17会议记录”一键创建。</div>`;
+        container.innerHTML = `<div style="background:var(--surface);padding:34px;text-align:center;border-radius:10px;border:1px solid var(--border);color:var(--text-muted);">${kw?'没有匹配的资料，请尝试其他关键词。':quick?'还没有随手保存的资料。':'此处还没有资料。'}</div>`;
         return;
       }
 
       // 置顶、追加附件等会重建卡片。保留当前控件，也更新抽屉关闭时的返回目标。
       const focused = document.activeElement;
       const opener = _layerReturnFocus.get(_drawerLayer);
-      const visibleArchives=pageSliceFor('archives',filtered,JSON.stringify([STATE.archCategoryFilter,kw]),STATE.archDetailId);
+      const visibleArchives=pageSliceFor('archives',filtered,JSON.stringify([quick,STATE.archCategoryFilter,kw]),STATE.archDetailId);
       container.innerHTML = STATE.archView === 'group'
         ? renderArchiveGroupsHtml(visibleArchives, kw)
         : `<div class="arch-grid ${STATE.archMode === 'dense' ? 'dense' : ''}">${visibleArchives.map(a => archTileHtml(a, kw)).join('')}</div>`;
@@ -8720,7 +8528,7 @@
       const groups = new Map();
       list.forEach(a => {
         const d = String(a.archive_date || '');
-        const key = d.slice(0, 7) || '未标日期';
+        const key = d.slice(0, STATE.quickOnly?10:7) || '未标日期';
         if (!groups.has(key)) groups.set(key, []);
         groups.get(key).push(a);
       });
@@ -8942,6 +8750,7 @@
         ? document.activeElement.dataset.note : null;
       stashTaskNotes();
       body.innerHTML = `
+        ${QuickStore.links('linked_task_id',t.id)}
         <div class="td-meta-strip">
           <span class="badge ${badgeClass} ${STATE.can_edit ? 'badge-clickable task-key-action' : ''}" ${STATE.can_edit ? `role="button" tabindex="0" onclick="openInlineDeadlinePicker(this, ${t.id}, '${escapeJsAttr(t.deadline || '')}')" title="点击快速修改截止日期"` : ''}>${escapeHtml(dl.label)}</span>
           ${STATE.can_edit ? `
@@ -9154,10 +8963,11 @@
           </div>
 
           <div class="arch-detail-acts">
+            ${QuickStore.targets(a)}
             ${STATE.can_edit ? `
               <button class="btn btn-xs btn-teal" type="button" onclick="document.getElementById('archAppendFileInput').click()" title="向本归档包继续追加录音、照片、PPT或文档">+ 追加文件</button>
               <input type="file" id="archAppendFileInput" multiple hidden onchange="uploadAppendArchiveFiles(${a.id}, this.files); this.value='';" />
-              <button class="btn btn-xs" onclick="openEditArchiveModal(${a.id})">编辑纪要/标题</button>
+              <button class="btn btn-xs" onclick="openEditArchiveModal(${a.id})">${a.is_quick?'整理 / 转正式存档':'编辑与关联'}</button>
               <button class="btn btn-xs" onclick="toggleArchivePin(${a.id}, ${!a.is_pinned})">${a.is_pinned ? '取消置顶' : '置顶'}</button>
             ` : ''}
             ${STATE.is_localhost ? `<button class="btn btn-xs" onclick="openLocalPath('folder', null, '${escapeJsAttr(a.folder_rel_path)}')">打开目录</button>` : ''}
@@ -9207,7 +9017,7 @@
       if (!a) return;
       document.getElementById('editArchiveId').value = a.id;
       document.getElementById('editArchiveTitle').value = a.title || '';
-      document.getElementById('editArchiveCat').value = a.category || '';
+      QuickStore.edit(a);
       document.getElementById('editArchiveDate').value = a.archive_date || '';
       document.getElementById('editArchiveTags').value = (a.tags || []).join(' ');
       document.getElementById('editArchiveNotes').value = a.notes_md || '';
@@ -9217,6 +9027,15 @@
     }
 
     async function saveArchiveModal() {
+      const btn=document.getElementById('archiveEditSubmit');
+      if(btn.disabled)return;
+      btn.disabled=true;
+      try { await updateArchiveDetails(); }
+      catch(err){showToast(err.message||'保存未确认，请核对资料存档');}
+      finally{btn.disabled=false;}
+    }
+
+    async function updateArchiveDetails() {
       const aid = document.getElementById('editArchiveId').value;
       const rawTags = document.getElementById('editArchiveTags').value.trim();
       const tags = rawTags ? rawTags.split(/[\s,，、]+/).filter(Boolean) : [];
@@ -9225,6 +9044,8 @@
         body: JSON.stringify({
           title: document.getElementById('editArchiveTitle').value.trim(),
           category: document.getElementById('editArchiveCat').value,
+          linked_task_id: Number(document.getElementById('linkTask').value)||null,
+          linked_record_id: Number(document.getElementById('linkRecord').value)||null,
           archive_date: document.getElementById('editArchiveDate').value,
           tags,
           notes_md: document.getElementById('editArchiveNotes').value,
@@ -9232,8 +9053,17 @@
         })
       });
       document.getElementById('archiveModalBackdrop').style.display = 'none';
-      await refreshSingleArchive(parseInt(aid));
-      showToast('资料存档包已更新并同步至本地文件夹！');
+      const a=await refreshSingleArchive(parseInt(aid));
+      if(STATE.quickOnly&&!a.is_quick){
+        STATE.quickOnly=false;
+        STATE.archCategoryFilter=a.category;
+        document.getElementById('archSearchInput').value='';
+        renderArchives();
+      }
+      DIRTY_TABS.workbench=DIRTY_TABS.records=DIRTY_TABS.archives=true;
+      if(STATE.activeMainTab==='workbench')renderTasks();
+      if(STATE.activeMainTab==='records')renderRecordsModule();
+      showToast('资料已更新');
     }
 
     async function toggleArchivePin(archiveId, isPinned) {
@@ -9740,6 +9570,7 @@
         </div>
 
         <div class="record-reader-body">
+          ${QuickStore.links('linked_record_id',r.id)}
           ${files.length > 0 ? `<div class="record-att-tabs">${tabsHtml}</div>` : ''}
           ${bodyContentHtml}
         </div>
@@ -9823,6 +9654,7 @@
       const _rfi = document.getElementById('editRecordFilesInput'); if (_rfi) _rfi.value = '';
       document.getElementById('recordModalBackdrop').style.display = 'none';
       if (res.record && res.record.id) {
+        document.getElementById('recordOrder').value='';
         ++_recordReqSeq;
         STATE.recCategoryFilter = '';
         document.getElementById('recTreeFilterInput').value = '';
@@ -9832,7 +9664,8 @@
         renderActiveRecordCanvas();
       }
       await loadBootstrap();
-      showToast('重要事项记录已保存并生成直读视图！');
+      if(!rid&&STATE.activeMainTab!=='records') switchMainTab('records');
+      showToast('重要事项记录已保存');
     }
 
     async function uploadAppendRecordFiles(recordId, fileList) {
@@ -10674,7 +10507,7 @@
         tab: STATE.activeMainTab, page: _taskPage, filterKey: _taskFilterKey,
         desk:window.Desk?.position(), scroll: window.scrollY, top: document.getElementById('searchResultsBox').scrollTop,
         row: Array.from(document.querySelectorAll('#searchMatchedContent .search-res-item')).indexOf(hit),
-        arch: {category:STATE.archCategoryFilter, query:document.getElementById('archSearchInput').value,
+        arch: {quick:STATE.quickOnly, category:STATE.archCategoryFilter, query:document.getElementById('archSearchInput').value,
           collapsed:{...STATE.archCollapsedGroups}, detail:STATE.archDetailId},
         sch: {category:document.getElementById('schCatFilter').value, view:STATE.schViewMode,
           range:STATE.schRange, located:_schLocatedId, offset:_schWindowOffset}
@@ -10718,6 +10551,7 @@
         }
         DIRTY_TABS.workbench = true;
       } else if (visit.kind === 'archive') {
+        STATE.quickOnly=visit.arch.quick;
         STATE.archCategoryFilter = visit.arch.category;
         STATE.archCollapsedGroups = visit.arch.collapsed;
         STATE.archDetailId = visit.arch.detail;
@@ -11006,7 +10840,7 @@
         html += _renderSearchGroupSlice(archives, 'archives', a => `
           <div class="search-res-item" onclick="visitSearchResult('archive', ${a.id}, this);" style="background:var(--teal-soft);border:1px solid rgba(13,148,136,0.3);padding:8px 12px;border-radius:8px;display:flex;justify-content:space-between;align-items:center;gap:10px;">
             <div style="min-width:0;">
-              <strong>[资料存档包] ${highlightKeywordsHtml(a.title, kws)}</strong>
+              <strong>[${a.is_quick?'随手存':'资料存档包'}] ${highlightKeywordsHtml(a.title, kws)}</strong>
               <span class="badge badge-teal" style="margin-left:6px;">${escapeHtml(a.archive_date)}</span>
               <span class="badge badge-routine">${escapeHtml(a.category)} (${typeof a.file_count === 'number' ? a.file_count : (a.files || []).length}份附件)</span>
               <div style="font-size:12px;color:var(--text-secondary);margin-top:2px;">${highlightKeywordsHtml(a.match_snippet || (a.notes_md || '').slice(0, 140), kws)}</div>
@@ -11104,8 +10938,9 @@
       const sInp = document.getElementById('archSearchInput');
       if (sInp) sInp.value = '';
       const target = (STATE.archives || []).find(x => x.id === archiveId);
+      STATE.quickOnly=!!target?.is_quick;
       if (target && STATE.archView === 'group') {
-        const key = String(target.archive_date || '').slice(0, 7) || '未标日期';
+        const key = String(target.archive_date || '').slice(0, STATE.quickOnly?10:7) || '未标日期';
         if (STATE.archCollapsedGroups && STATE.archCollapsedGroups[key]) {
           STATE.archCollapsedGroups[key] = false;
         }
@@ -12481,51 +12316,6 @@
         </tr>`).join('');
     }
 
-    const narrowNav = window.matchMedia('(max-width: 900px)');
-    let navOrigin = null;
-
-    function syncNavState() {
-      const open = narrowNav.matches
-        ? document.body.classList.contains('nav-open')
-        : !document.body.classList.contains('sidebar-collapsed');
-      for (const id of ['sidebarToggle', 'navCaption']) {
-        document.getElementById(id).setAttribute('aria-expanded', String(open));
-      }
-    }
-
-    function closeNarrowNav() {
-      if (!document.body.classList.contains('nav-open')) return;
-      document.body.classList.remove('nav-open');
-      syncNavState();
-      const target = navOrigin;
-      navOrigin = null;
-      if (target && target.getClientRects().length) target.focus({preventScroll:true});
-    }
-
-    function toggleSidebar() {
-      if (narrowNav.matches) {
-        if (document.body.classList.contains('nav-open')) return closeNarrowNav();
-        if (document.body.classList.contains('search-open')) closeSearchPaletteOnly();
-        navOrigin = document.activeElement;
-        document.body.classList.add('nav-open');
-        syncNavState();
-        document.querySelector('#mainNavigation .active').focus();
-        return;
-      }
-      const collapsed = document.body.classList.toggle('sidebar-collapsed');
-      syncNavState();
-      try { localStorage.setItem('wb_sidebar_collapsed', collapsed ? '1' : '0'); } catch (_) {}
-    }
-
-    function toggleTopTools(force) {
-      const btn = document.getElementById('topToolsToggle');
-      const open = typeof force === 'boolean' ? force : btn.getAttribute('aria-expanded') !== 'true';
-      document.querySelector('.topbar').classList.toggle('tools-open', open);
-      btn.setAttribute('aria-expanded', String(open));
-      btn.textContent = open ? '收起工具' : '更多工具';
-      if (document.body.classList.contains('search-open')) openSearchPalette();
-    }
-
     function toggleWorkbenchTools(force) {
       const btn = document.getElementById('wbToolsToggle');
       const open = typeof force === 'boolean' ? force : btn.getAttribute('aria-expanded') !== 'true';
@@ -12533,14 +12323,6 @@
       btn.setAttribute('aria-expanded', String(open));
       btn.textContent = open ? '收起筛选' : '筛选与视图';
     }
-
-    function syncViewportNav() {
-      closeNarrowNav();
-      syncNavState();
-      toggleTopTools(false);
-    }
-    if (narrowNav.addEventListener) narrowNav.addEventListener('change', syncViewportNav);
-    else narrowNav.addListener(syncViewportNav);
 
     function closeTaskMenu(menu, focus) {
       menu.open = false;
@@ -12576,23 +12358,11 @@
         ev.target.click();
         return;
       }
-      if (document.body.classList.contains('nav-open') && !activeLayer()) {
-        if (ev.key === 'Escape') { ev.preventDefault(); closeNarrowNav(); return; }
-        if (ev.key === 'Tab') { trapLayerTab(ev, document.getElementById('mainSidebar')); return; }
-        if (ev.altKey && /^[1-8]$/.test(ev.key)) return;
-        if (ev.key === 'Enter' || ev.key === ' ') return;
-        ev.stopPropagation();
-        return;
-      }
       if (ev.key !== 'Escape') return;
       const menu = ev.target.closest('.task-more[open]');
       if (menu) { ev.preventDefault(); closeTaskMenu(menu, true); return; }
       if (activeLayer() || document.body.classList.contains('search-open')) return;
-      if (ev.target.closest('.topbar.tools-open')) {
-        ev.preventDefault();
-        toggleTopTools(false);
-        document.getElementById('topToolsToggle').focus();
-      } else if (ev.target.closest('#tabWorkbench.filters-open')) {
+      if (ev.target.closest('#tabWorkbench.filters-open')) {
         ev.preventDefault();
         toggleWorkbenchTools(false);
         document.getElementById('wbToolsToggle').focus();
@@ -12604,7 +12374,7 @@
       if (!box) return;
       const shouldOpen = typeof forceOpen === 'boolean' ? forceOpen : !box.classList.contains('is-open');
       box.classList.toggle('is-open', shouldOpen);
-      if (window.Desk?.active()) {
+      if (window.Desk) {
         document.getElementById('desk').toggleAttribute('inert',shouldOpen);
         if (!shouldOpen) document.querySelector('#desk [data-a=new]')?.focus({preventScroll:true});
       }
@@ -12617,8 +12387,9 @@
     }
 
     async function triggerDiskSync() {
-      const btn = document.getElementById('btnDiskSync');
-      if (btn) btn.disabled = true;
+      const btn = document.querySelector('#desk header [data-a=sync]');
+      if (btn.disabled) return;
+      btn.disabled = true;
       try {
         const res = await apiFetch('/api/sync', { method: 'POST', body: '{}' });
         await loadBootstrap();
@@ -12634,8 +12405,7 @@
     }
 
     function updateThemeBtnUI(isDark) {
-      const btn = document.getElementById('themeBtn');
-      if (btn) btn.innerHTML = isDark ? `${ico('sun')} 浅色` : `${ico('moon')} 护眼`;
+      window.Desk?.theme(isDark);
     }
 
     function toggleTheme() {
@@ -12810,7 +12580,7 @@
           more.open = false; more.querySelector('summary').focus(); return;
         }
         if (searchOpen || window._searchTimer || active?.id === 'globalSearchInput') {
-          ev.preventDefault(); clearSearch(); if (window.Desk?.active()) document.getElementById('openSearch').focus(); return;
+          ev.preventDefault(); clearSearch(); document.getElementById('openSearch').focus(); return;
         }
       }
       if (_hasModalOpen) {
@@ -12853,6 +12623,10 @@
         return;
       }
       if (searchOpen) return;
+      if (document.getElementById('omniboxPanel').classList.contains('is-open')) {
+        if (ev.key==='Tab') trapLayerTab(ev, document.getElementById('omniboxPanel'));
+        return;
+      }
       if (mod && ev.key.toLowerCase() === 's' && _recordEditor && STATE.activeMainTab === 'records') {
         ev.preventDefault();
         saveRecordInlineEdit();
@@ -12876,14 +12650,19 @@
           toggleOmniboxPanel(true);
           return;
         }
+        if (ev.key.toLowerCase() === 'q' && STATE.can_edit) {
+          ev.preventDefault();
+          QuickStore.open();
+          return;
+        }
         if (ev.key.toLowerCase() === 'c' && STATE.can_edit) {
           ev.preventDefault();
-          openScheduleModal(null);
+          newScheduleFromHere();
           return;
         }
         if (ev.key.toLowerCase() === 'm' && STATE.activeMainTab === 'workbench') {
           ev.preventDefault();
-          setBrowseMode(STATE.browseMode === 'minimal' ? 'full' : 'minimal');
+          Desk.toggleFiles();
           return;
         }
       }
@@ -12905,7 +12684,7 @@
       if (!STATE.can_edit) return true;
       const omni = document.getElementById('omniboxPanel');
       const omniOpen = omni && omni.classList.contains('is-open');
-      if (STATE.browseMode === 'minimal' && !omniOpen) return true;
+      if (target?.closest('#desk,.modal-backdrop') || (STATE.browseMode === 'minimal' && !omniOpen)) return true;
       if (target && target.closest && (
         target.closest('.arch-tile') ||
         target.closest('#archiveIntakeBox') ||
@@ -12949,7 +12728,7 @@
       _dragDepth = 0;
       const ov = document.getElementById('globalDropOverlay');
       if (ov) ov.classList.remove('active');
-      if (!STATE.can_edit) return;
+      if (!STATE.can_edit || ev.defaultPrevented || ev.target.closest('#desk,.modal-backdrop')) return;
       const omni = document.getElementById('omniboxPanel');
       const omniOpen = omni && omni.classList.contains('is-open');
       if (STATE.browseMode === 'minimal' && !omniOpen) return;
@@ -13294,10 +13073,6 @@
     }
 
     window.addEventListener('DOMContentLoaded', () => {
-      if (localStorage.getItem('wb_sidebar_collapsed') === '1') {
-        document.body.classList.add('sidebar-collapsed');
-      }
-      syncNavState();
       const isDark = localStorage.getItem('wb_theme') === 'dark';
       if (isDark) document.body.classList.add('dark-mode');
       updateThemeBtnUI(isDark);
@@ -13487,6 +13262,11 @@
       setScheduleRange('upcoming');
     }
 
+    function newScheduleFromHere() {
+      const selected = STATE.activeMainTab==='schedule' && STATE.schViewMode==='agenda' && STATE.schRange==='date';
+      return openScheduleModal(null, selected ? _schSelectedDay : '');
+    }
+
     function showScheduleDay(day) {
       _schSelectedDay = day;
       setScheduleRange('date');
@@ -13527,6 +13307,7 @@
       const sumEl = document.getElementById('schSummaryLine');
       const agendaEl = document.getElementById('schAgendaContainer');
       const calEl = document.getElementById('schCalendarContainer');
+      Desk.calendar();
       if (sumEl) sumEl.textContent = '正在加载日程…';
       _schWindowRows = [];
       agendaEl.textContent = '';
@@ -13572,6 +13353,7 @@
       }
       if (seq !== _schWindowSeq || snapshot !== STATE) return;
       _schWindowRows = list;
+      Desk.dayInfo();
       if (sumEl) {
         const label = month ? '月历可见范围' : located ? '已定位日程' :
           (params.has('start') ? params.get('start') + (params.get('start') === params.get('end') ? '' : ' 至 ' + params.get('end')) +
@@ -13642,7 +13424,7 @@
       const spanBadge = s.end_date ? `<span class="badge badge-teal">${escapeHtml(s.start_date)} 至 ${escapeHtml(s.end_date)} · ${s.span_days || 2}天</span>` : '';
       const weakTag = s.is_auto_weak ? `<span class="sch-weak-tag" title="收文建档时自动弱识别生成，编辑后自动转正">待办自动</span>` : '';
       const privTag = s.is_private ? `<span class="sch-priv-tag">仅主理人</span>` : '';
-      const taskChip = s.task_id ? `<button type="button" class="sch-task-link" onclick="openTaskDetailDrawer(${s.task_id})" title="查看关联事项">关联待办 #${s.task_id}${s.task_title ? ' · ' + escapeHtml(s.task_title.slice(0, 18)) : ''}</button>` : '';
+      const taskChip = s.task_id ? `<button type="button" class="sch-task-link" onclick="openTaskDetailDrawer(${s.task_id})" title="查看关联事项">查看关联事项${s.category==='节点'?'':s.task_title?' · '+escapeHtml(s.task_title.slice(0,18)):''}</button>` : '';
       return `
         <div class="sch-card ${s.is_auto_weak && s.category==='节点'?'auto-node':''} cat-${escapeHtml(s.category || '其他')} ${s.is_auto_weak ? 'is-weak' : ''} ${(isDone || isCancelled) ? 'is-done' : ''}" id="sch_card_${s.id}">
           ${STATE.can_edit ? `
@@ -13669,10 +13451,13 @@
           </div>
           ${STATE.can_edit ? `
             <div class="sch-card-ops">
-              ${s.is_auto_weak ? `<button class="btn btn-xs" onclick="promoteWeakSchedule(${s.id})" title="固定为正式日程，不受隐藏开关影响">转正式</button>` : ''}
-              <button class="btn btn-xs" onclick="duplicateScheduleNextWeek(${s.id})" title="复制并顺延 7 天到下周">复制到下周</button>
-              <button class="btn btn-xs" onclick="openScheduleModal(${s.id})">改期或编辑</button>
-              <button class="btn btn-xs" style="color:var(--danger);" onclick="deleteScheduleById(${s.id})">删除</button>
+              <button class="btn btn-xs" onclick="openScheduleModal(${s.id})">编辑</button>
+              <details class="task-more"><summary class="btn btn-xs" aria-label="更多日程操作">•••</summary>
+              <div class="task-more-panel">
+                ${s.is_auto_weak ? `<button class="btn btn-xs" onclick="promoteWeakSchedule(${s.id})">转正式日程</button>` : ''}
+                <button class="btn btn-xs" onclick="duplicateScheduleNextWeek(${s.id})">复制到下周</button>
+                <button class="btn btn-xs" style="color:var(--danger)" onclick="deleteScheduleById(${s.id})">删除</button>
+              </div></details>
             </div>
           ` : ''}
         </div>
@@ -13965,6 +13750,8 @@
     }
 
   </script>
+  <script src="/preferences.js"></script>
+  <script src="/quick-store.js"></script>
   <script src="/desk.js"></script>
 </body>
 </html>

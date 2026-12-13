@@ -115,7 +115,7 @@ def main():
                    "/api/ai/" not in r.request.url else r.abort())
         errors = []
         page.on("pageerror", lambda err: errors.append(str(err)))
-        page.goto(base + "/?layout=classic")
+        page.goto(base + "/?view=files")
         task_notes(page, base, target["id"], other["id"])
         assert not errors, errors
         browser.close()

@@ -45,7 +45,6 @@ def main():
         page.keyboard.press("Escape")
         expect(el("#subject")).to_have_text(first)
         expect(el("#note")).to_have_value("草稿")
-        el("[data-a=tools]").click()
         el("[data-v=records]").click()
         records = el("#recordsTreeList .record-tree-item")
         expect(records).to_have_count(80)

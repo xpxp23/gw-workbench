@@ -16,9 +16,10 @@ a=p.parse_args()
 src=Path(a.source).resolve()
 temp = tempfile.TemporaryDirectory()
 code=Path(temp.name)
-for name in [p.name for p in src.glob('*.py')] + ['VERSION','static/index.html','static/desk.js','static/desk.css']:
+for name in [p.name for p in src.glob('*.py')] + ['VERSION']:
     (code/name).parent.mkdir(exist_ok=True)
     shutil.copy(src/name,code/name)
+shutil.copytree(src/'static',code/'static')
 sys.path.insert(0,str(code))
 import server as s
 assert s.BASE_DIR==code
@@ -80,7 +81,7 @@ with sync_playwright() as pw:
     page.on('pageerror',lambda e:page_errors.append(str(e)))
     page.on('console',lambda m:print('console',m.type,m.text[:200],flush=True) if m.type in ('error','warning') else None)
     page.on('response',lambda r:bust.append((r.status,r.url[len(origin):])) if '/api/' in r.url else None)
-    page.goto(origin + "/?layout=classic")
+    page.goto(origin + "/?view=files")
     try:page.wait_for_function('()=>document.querySelectorAll("#tasksContainer [id^=task_card_]").length===40',timeout=8000)
     except Exception:
         print('api errors',bust,flush=True)
@@ -136,7 +137,7 @@ with sync_playwright() as pw:
     assert page.locator('#previewDrawer').is_visible()
     record('off_page_detail',page.evaluate('()=>STATE.taskDetailId'))
     page.evaluate('()=>closePreviewDrawerForce()')
-    page.evaluate('()=>setBrowseMode("full")')
+    page.evaluate('()=>Desk.changeView("card")')
     page.evaluate('()=>goToTaskPage(8)')
     selected=page.evaluate('()=>_visibleTaskIds')
     page.evaluate('()=>toggleCollapseAllTasks()')
@@ -144,7 +145,7 @@ with sync_playwright() as pw:
         changed=sorted(r[0] for r in c.execute('SELECT id FROM tasks WHERE is_collapsed=1'))
     assert changed==sorted(selected), (changed[:5],selected[:5])
     record('persisted_folded',len(changed))
-    page.evaluate('()=>setTaskViewMode("table")')
+    page.evaluate('()=>Desk.changeView("table")')
     page.wait_for_function('()=>document.querySelectorAll("#tasksContainer tbody tr").length===40')
     record('ledger_view',snap())
     page.evaluate('()=>locateTaskCard(999)')

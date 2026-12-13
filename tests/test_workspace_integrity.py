@@ -79,6 +79,67 @@ class WorkspaceTest(unittest.TestCase):
         self.request("DELETE", "/api/categories?" + urlencode({"scope": scope, "name": name}), status=status)
 
 
+    def test_quick_archive_lifecycle_and_report(self):
+        data = {"is_quick": True, "notes_md": "领取的宣传册", "tags": "领取 签收",
+                "files": [{"filename": "12.1资料.txt", "raw_bytes": b"synthetic"}]}
+        a = app.create_archive_record(data)
+        b = app.create_archive_record(data)
+        self.assertTrue(a["is_quick"])
+        self.assertNotEqual(a["folder_rel_path"], b["folder_rel_path"])
+        self.assertEqual(a["files"][0]["filename"], "12.1资料.txt")
+        self.assertEqual(a["tags"], ["领取", "签收"])
+        self.assertFalse(self.query("SELECT * FROM tasks"))
+        self.assertFalse(self.query("SELECT * FROM schedules"))
+        self.sync()
+        app.init_db()
+        self.assertEqual(len(self.query("SELECT id FROM archives WHERE is_quick=1")), 2)
+        def report():
+            return self.request("POST", "/api/ai/summary", {})["report"]["groups"]["资料存档"]
+        self.assertFalse(report())
+        t = self.new_task()
+        r = app.upsert_important_record({"title": "重要记录", "content_md": "正文"})
+        path = "/api/archives/%s" % a["id"]
+        linked = self.request("PUT", path, {"linked_record_id": r["id"], "linked_task_id": t["id"]})["archive"]
+        self.assertTrue(linked["is_quick"])
+        self.assertEqual(linked["linked_task_id"], t["id"])
+        self.assertEqual(linked["linked_record_id"], r["id"])
+        self.assertFalse(report())
+        updated = self.request("PUT", path, {"category": app.DEFAULT_ARCHIVE_CATEGORIES[0]})["archive"]
+        self.assertFalse(updated["is_quick"])
+        self.assertEqual(updated["files"][0]["id"], a["files"][0]["id"])
+        self.assertEqual((self.ws / updated["files"][0]["rel_path"]).read_bytes(), b"synthetic")
+        self.sync()
+        self.assertEqual([x["id"] for x in report()], [a["id"]])
+        with app.db_conn() as db:
+            db.execute("DELETE FROM tasks WHERE id=?", (t["id"],))
+            db.execute("DELETE FROM important_records WHERE id=?", (r["id"],))
+            db.commit()
+        detached = self.request("GET", path)["archive"]
+        self.assertIsNone(detached["linked_record_id"])
+        self.assertIsNone(detached["linked_task_id"])
+
+    def test_quick_archive_promotion_failure_keeps_original(self):
+        a = app.create_archive_record({"is_quick": True, "title": "临时参考",
+                                       "files": [{"filename":"样表.txt", "raw_bytes":b"unchanged"}]})
+        url = "/api/archives/%s" % a["id"]
+        self.request("PUT", url, {"linked_record_id": 12345}, status=409)
+        with mock.patch.object(app, "write_archive_readme_file", side_effect=OSError("fixture")):
+            self.request("PUT", url, {"category": "01_会议记录"}, status=409)
+        kept = self.request("GET", url)["archive"]
+        self.assertEqual(kept["folder_rel_path"], a["folder_rel_path"])
+        self.assertTrue(kept["is_quick"])
+        self.assertEqual((self.ws / kept["files"][0]["rel_path"]).read_bytes(), b"unchanged")
+
+    def test_quick_archive_text_only_and_existing_category(self):
+        old = app.create_archive_record({"title": "原存档", "category": "随手存"})
+        new = self.request("POST", "/api/archives", {"is_quick": True, "notes_md": "零星文字\n第二段"})["archive"]
+        self.assertEqual(new["title"], "零星文字")
+        self.assertFalse(old["is_quick"])
+        with self.assertRaises(ValueError):
+            app.create_archive_record({"is_quick": True})
+        rows = self.request("POST", "/api/ai/summary", {})["report"]["groups"]["资料存档"]
+        self.assertEqual([x["id"] for x in rows], [old["id"]])
+
     def test_operation_replay_and_stale_check_are_non_destructive(self):
         task = app.create_task_record({"title":"复核", "auto_ai":False, "checklist":["复核原件"]})
         url = "/api/tasks/%d" % task["id"]

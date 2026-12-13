@@ -69,10 +69,10 @@ class BrowserTest(TemporaryWorkbench):
         page.on("pageerror", lambda err: errors.append(str(err)))
         page.on("response", lambda res: errors.append(f"{res.status} {res.url}")
                 if res.status >= 400 and "/api/" in res.url else None)
-        page.goto(f"http://127.0.0.1:{port}" + "/?layout=classic")
+        page.goto(f"http://127.0.0.1:{port}" + "/?view=files")
         q = page.locator
         expect(q("#navCntScheduleToday")).to_have_text("1")
-        q("#browseModeFullBtn").click()
+        q("#views [data-v=card]").click()
         expect(q("#wbTodayScheduleBar")).to_contain_text("2 项")
         expect(q("#wbTodayScheduleBar")).not_to_contain_text("偏移3")
         q("#tabBtnSchedule").click()
@@ -103,7 +103,7 @@ class BrowserTest(TemporaryWorkbench):
         q("#btnToggleOmnibox").click()
         year = today.year + 1
         q("#omniText").fill(f"第一批请于{year}年12月15日前报送；第二批请于{year}年12月20日前报送。")
-        q("#omniboxPanel button", has_text="一键入库").click()
+        q("#omniboxPanel button", has_text="登记收文").click()
         expect(q("#deadlineReview button")).to_have_count(2)
         q("#taskModalBackdrop .btn-primary").click()
         expect(q("#taskModalBackdrop")).to_be_visible()

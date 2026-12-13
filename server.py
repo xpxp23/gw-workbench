@@ -134,6 +134,7 @@ DEFAULT_LIBRARY_CATEGORY = "90_历史资料"
 # 只在【公文与材料库】展示、不在【待办】筛选里出现的分类前缀
 LIBRARY_ONLY_PREFIX = "90_"
 
+QUICK_ARCHIVE_CATEGORY = "随手存"
 DEFAULT_ARCHIVE_CATEGORIES = [
     "01_会议记录",
     "02_培训课件",
@@ -873,6 +874,9 @@ _LEGACY_COLUMNS = {
         "is_pinned": "INTEGER DEFAULT 0", "tags_json": "TEXT DEFAULT '[]'",
     },
     "archives": {
+        "is_quick": "INTEGER NOT NULL DEFAULT 0",
+        "linked_task_id": "INTEGER REFERENCES tasks(id) ON DELETE SET NULL",
+        "linked_record_id": "INTEGER REFERENCES important_records(id) ON DELETE SET NULL",
         "is_pinned": "INTEGER DEFAULT 0", "readme_mtime": "REAL DEFAULT 0",
         "tags_json": "TEXT DEFAULT '[]'",
     },
@@ -1022,6 +1026,8 @@ def init_db() -> None:
             # executescript 会隐式提交已有事务。先补列，再逐条建索引；
             # 任一失败由 db_conn 回滚整个基础表迁移，避免留下半升级状态。
             _upgrade_base_schema(cur)
+            cur.execute("CREATE TABLE IF NOT EXISTS archive_create_receipts("
+                        "operation_id TEXT PRIMARY KEY,archive_id INTEGER NOT NULL,payload_hash TEXT NOT NULL)")
             cur.execute("CREATE TABLE IF NOT EXISTS task_write_receipts("
                         "operation_id TEXT PRIMARY KEY,task_id INTEGER NOT NULL,payload_hash TEXT NOT NULL)")
             cur.execute("UPDATE tasks SET received_date=substr(created_at,1,10) "
@@ -1356,6 +1362,7 @@ def write_archive_readme_file(conn: sqlite3.Connection, archive_id: int, batch=N
         f"- **存档编号**：`#A{row['id']}`",
         f"- **存档日期**：{row['archive_date'] or ''}",
         f"- **存档分类**：{row['category'] or ''}",
+        *(["- **收纳方式**：随手存"] if row["is_quick"] else []),
         f"- **标签归纳**：{'、'.join(tags) if tags else '无'}",
         f"- **更新时间**：{row['updated_at']}",
         "",
@@ -2882,6 +2889,7 @@ def serialize_archive(
     a.pop("readme_mtime", None)
     a["tags"] = json.loads(a.pop("tags_json", "[]") or "[]")
     a["is_pinned"] = bool(a.get("is_pinned", 0))
+    a["is_quick"] = bool(a.get("is_quick"))
     root = ws_root or get_workspace_root()
     if docs_by_archive is not None:
         files = docs_by_archive.get(a["id"], [])
@@ -3169,6 +3177,7 @@ def execute_search(
                             if k in row.keys()}
                     if table == "archives":
                         item["file_count"] = file_counts.get(row["id"], 0)
+                        item["is_quick"] = bool(row["is_quick"])
                 elif is_task:
                     item = serialize_task(conn, row, include_refs=False, ws_root=root, docs_by_task=groups)
                 elif table == "archives":
@@ -3536,10 +3545,8 @@ def _task_receipt_result(conn: sqlite3.Connection, receipt: Tuple[str, str],
     return serialize_task(conn, task, include_refs=False, ws_root=ws_root)
 
 
-def _create_task_from_request(payload: Dict[str, Any]) -> Dict[str, Any]:
-    """老客户端可不传操作号。只存请求摘要和事项 ID，不复制正文或附件。"""
-    if "operation_id" not in payload:
-        return create_task_record(payload)
+def _intake_receipt(payload: Dict[str, Any]) -> Tuple[str, str]:
+    """按内容验证同一次操作的重试，数据库只存摘要。"""
     operation_id = payload["operation_id"]
     if not isinstance(operation_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", operation_id):
         raise IntakeError("建档操作号无效，请刷新后重试。")
@@ -3551,7 +3558,14 @@ def _create_task_from_request(payload: Dict[str, Any]) -> Dict[str, Any]:
     )
     for part in encoder.iterencode(payload):
         digest.update(part.encode("utf-8"))
-    receipt = (operation_id, digest.hexdigest())
+    return operation_id, digest.hexdigest()
+
+
+def _create_task_from_request(payload: Dict[str, Any]) -> Dict[str, Any]:
+    if "operation_id" not in payload:
+        return create_task_record(payload)
+    receipt = _intake_receipt(payload)
+    operation_id = receipt[0]
     with _TASK_CREATE_LOCKS[hash(operation_id) % len(_TASK_CREATE_LOCKS)]:
         with DB_LOCK, db_conn() as conn:
             result = _task_receipt_result(conn, receipt, get_workspace_root())
@@ -3859,7 +3873,28 @@ def create_task_record(
 
 
 # ==================== 新增栏目一：📦 资料存档 (archives) 核心 CRUD ====================
-def create_archive_record(payload: Dict[str, Any]) -> Dict[str, Any]:
+def _create_archive_from_request(payload: Dict[str, Any]) -> Dict[str, Any]:
+    if "operation_id" not in payload:
+        return create_archive_record(payload)
+    receipt = _intake_receipt(payload)
+    operation_id, digest = receipt
+    with _TASK_CREATE_LOCKS[hash(operation_id) % len(_TASK_CREATE_LOCKS)]:
+        with DB_LOCK, db_conn() as conn:
+            previous = conn.execute(
+                "SELECT * FROM archive_create_receipts WHERE operation_id=?", (operation_id,)
+            ).fetchone()
+            if previous:
+                if previous["payload_hash"] != digest:
+                    raise IntakeError("此次保存的内容有变化，请先核对资料存档。", 409)
+                row = conn.execute("SELECT * FROM archives WHERE id=?", (previous["archive_id"],)).fetchone()
+                if not row:
+                    raise IntakeError("这份资料已保存后移除，未重复存入。", 409)
+                return serialize_archive(conn, row)
+        return create_archive_record(payload, _receipt=receipt)
+
+
+def create_archive_record(payload: Dict[str, Any], *,
+                          _receipt: Optional[Tuple[str, str]] = None) -> Dict[str, Any]:
     """
     创建按次/按主题聚合的【资料存档包】（如 11.17会议记录、11.18xx事项下沉照片）
     """
@@ -3870,6 +3905,13 @@ def create_archive_record(payload: Dict[str, Any]) -> Dict[str, Any]:
 
     raw_title = (payload.get("title") or "").strip()
     uploaded_files: List[Dict[str, Any]] = payload.get("files") or []
+    quick = payload.get("is_quick") in (True, 1, "1", "true")
+    if quick:
+        notes = (payload.get("notes_md") or "").strip()
+        if not (notes or uploaded_files or raw_title):
+            raise ValueError("请先添加文件或输入内容")
+        if not raw_title:
+            raw_title = (uploaded_files[0].get("filename") if uploaded_files else notes.splitlines()[0][:64]) or "随手存"
     if not raw_title:
         if uploaded_files:
             raw_title = f"{datetime.now().strftime('%m.%d')}_{Path(uploaded_files[0].get('filename') or '资料存档').stem}"
@@ -3878,6 +3920,8 @@ def create_archive_record(payload: Dict[str, Any]) -> Dict[str, Any]:
     title = sanitize_filename(raw_title)
 
     archive_date = (payload.get("archive_date") or "").strip()
+    if quick and not archive_date:
+        archive_date = datetime.now().strftime("%Y-%m-%d")
     if not archive_date:
         m_full = re.search(r"(\d{4})[\-\./年](\d{1,2})[\-\./月](\d{1,2})", title)
         m_short = re.match(r"^(\d{1,2})[\.\-](\d{1,2})", title)
@@ -3889,6 +3933,8 @@ def create_archive_record(payload: Dict[str, Any]) -> Dict[str, Any]:
             archive_date = datetime.now().strftime("%Y-%m-%d")
 
     category = sanitize_filename(payload.get("category") or "")
+    if quick:
+        category = QUICK_ARCHIVE_CATEGORY
     if not category:
         if any(k in title for k in ("会议", "纪要", "会商", "例会", "座谈")):
             category = "01_会议记录"
@@ -3918,7 +3964,7 @@ def create_archive_record(payload: Dict[str, Any]) -> Dict[str, Any]:
 
     with DB_LOCK, _IntakeBatch() as batch:
         cat_dir = ensure_category_dir(ws_root, category, scope="archive")
-        folder_base = sanitize_filename(f"{archive_date}_{title}" if not re.match(r"^\d{4}-\d{2}-\d{2}", title) else title)
+        folder_base = sanitize_filename(f"{archive_date}_{title}" if quick or not re.match(r"^\d{4}-\d{2}-\d{2}", title) else title)
         bundle_dir = cat_dir / _bounded_component(folder_base, dest_dir=cat_dir)
         counter = 2
         while bundle_dir.exists():
@@ -3933,8 +3979,8 @@ def create_archive_record(payload: Dict[str, Any]) -> Dict[str, Any]:
                 """
                 INSERT INTO archives (
                     title, archive_date, category, notes_md, tags_json,
-                    is_pinned, folder_rel_path, readme_mtime, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+                    is_pinned, folder_rel_path, readme_mtime, created_at, updated_at, is_quick
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
                 """,
                 (
                     title,
@@ -3946,6 +3992,7 @@ def create_archive_record(payload: Dict[str, Any]) -> Dict[str, Any]:
                     folder_rel_path,
                     now_str,
                     now_str,
+                    int(quick),
                 ),
             )
             archive_id = int(cur.lastrowid)
@@ -3989,6 +4036,11 @@ def create_archive_record(payload: Dict[str, Any]) -> Dict[str, Any]:
                 _sync_fts_doc(conn, int(d_cur.lastrowid))
 
             write_archive_readme_file(conn, archive_id, batch)
+            if _receipt:
+                conn.execute(
+                    "INSERT INTO archive_create_receipts(operation_id,archive_id,payload_hash) VALUES(?,?,?)",
+                    (_receipt[0], archive_id, _receipt[1]),
+                )
             batch.commit(conn)
             row = conn.execute("SELECT * FROM archives WHERE id = ?", (archive_id,)).fetchone()
             res = serialize_archive(conn, row, ws_root=ws_root)
@@ -5659,6 +5711,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
             self._send_json({
                 "version": VERSION,
                 "state_hash": revision,
+                "quick_archive_supported": True,
                 "task_file_index": file_index,
                 "task_page_size": _TASK_PAGE_SIZE,
                 "search_mode": search_mode,
@@ -6904,7 +6957,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/archives":
             body["_allow_local_path"] = self._is_localhost()
-            created_arch = create_archive_record(body)
+            created_arch = _create_archive_from_request(body)
             self._send_json({"ok": True, "archive": created_arch, "archive_categories": list_physical_categories(scope="archive")})
             return
 
@@ -7980,7 +8033,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
         if m_arch:
             aid = int(m_arch.group(1))
             with DB_LOCK:
-                with db_conn() as conn:
+                with _IntakeBatch() as batch, db_conn() as conn:
                     row = conn.execute("SELECT * FROM archives WHERE id = ?", (aid,)).fetchone()
                     if not row:
                         self._send_json({"error": "资料存档包不存在"}, status=404)
@@ -7989,6 +8042,18 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                     new_title = sanitize_filename(body.get("title") if body.get("title") is not None else a["title"])
                     new_date = str(body.get("archive_date") if body.get("archive_date") is not None else a["archive_date"]).strip()
                     new_cat = sanitize_filename(body.get("category") if body.get("category") is not None else a["category"])
+                    # 原有同名分类不自动变成随手存，只有明确新建的条目才排除在汇总外。
+                    quick = bool(a["is_quick"]) and new_cat == a["category"]
+                    links = []
+                    for field, table in (("linked_task_id", "tasks"), ("linked_record_id", "important_records")):
+                        value = body.get(field, a.get(field))
+                        try:
+                            ident = int(value) if value else None
+                        except (ValueError, TypeError):
+                            raise IntakeError("请选择有效的关联对象。")
+                        if ident is not None and not conn.execute(f"SELECT 1 FROM {table} WHERE id=?", (ident,)).fetchone():
+                            raise IntakeError("关联对象已移除，请刷新后重新选择", 409)
+                        links.append(ident)
                     new_notes = str(body.get("notes_md") if body.get("notes_md") is not None else a["notes_md"])
                     new_pinned = 1 if body.get("is_pinned", bool(a["is_pinned"])) else 0
                     if "tags" in body:
@@ -8001,14 +8066,17 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                     new_rel = old_rel
                     old_abs = ws_root / old_rel
                     target_cat_dir = ensure_category_dir(ws_root, new_cat, scope="archive")
-                    folder_leaf = sanitize_filename(f"{new_date}_{new_title}" if not re.match(r"^\d{4}-\d{2}-\d{2}", new_title) else new_title)
+                    folder_leaf = sanitize_filename(f"{new_date}_{new_title}" if quick or not re.match(r"^\d{4}-\d{2}-\d{2}", new_title) else new_title)
                     new_abs = target_cat_dir / _bounded_component(folder_leaf, dest_dir=target_cat_dir)
-                    if old_abs.exists() and old_abs.resolve() != new_abs.resolve():
+                    changed = (new_title, new_date, new_cat) != (a["title"], a["archive_date"], a["category"])
+                    if changed and not old_abs.is_dir():
+                        raise IntakeError("资料目录不存在，请先同步本地资料", 409)
+                    if changed and old_abs.resolve() != new_abs.resolve():
                         counter = 2
                         while new_abs.exists() and new_abs.resolve() != old_abs.resolve():
                             new_abs = target_cat_dir / _bounded_component(folder_leaf, counter=counter, dest_dir=target_cat_dir)
                             counter += 1
-                        shutil.move(str(old_abs), str(new_abs))
+                        batch.move(old_abs, new_abs)
                         new_rel = str(new_abs.relative_to(ws_root)).replace("\\", "/")
                         for dr in conn.execute("SELECT id, rel_path FROM documents WHERE archive_id = ?", (aid,)).fetchall():
                             if dr["rel_path"].startswith(old_rel + "/"):
@@ -8023,7 +8091,8 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                         """
                         UPDATE archives SET
                             title = ?, archive_date = ?, category = ?, notes_md = ?,
-                            tags_json = ?, is_pinned = ?, folder_rel_path = ?, updated_at = ?
+                            tags_json = ?, is_pinned = ?, folder_rel_path = ?, updated_at = ?,
+                            is_quick = ?, linked_task_id = ?, linked_record_id = ?
                         WHERE id = ?
                         """,
                         (
@@ -8035,11 +8104,14 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                             new_pinned,
                             new_rel,
                             now_str,
+                            int(quick),
+                            *links,
                             aid,
                         ),
                     )
-                    write_archive_readme_file(conn, aid)
-                    conn.commit()
+                    if write_archive_readme_file(conn, aid, batch) is False:
+                        raise ReadmeConflict("本地纪要已变化，未覆盖。请同步后重试。")
+                    batch.commit(conn)
                     u_row = conn.execute("SELECT * FROM archives WHERE id = ?", (aid,)).fetchone()
                     res_arch = serialize_archive(conn, u_row, ws_root=ws_root)
             self._send_json({"ok": True, "archive": res_arch})
