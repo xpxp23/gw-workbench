@@ -188,3 +188,56 @@ body.shelf-page #lanPinnedList{display:none}
 #shelfCopyTasks option{padding:9px;border-radius:5px;text-overflow:ellipsis;overflow:hidden}
 #shelfCopyTasks option:checked{background:var(--primary-soft);color:var(--primary)}
 #shelfCopyBackdrop small{line-height:1.6}
+
+/* v4.1.0 资料库快筛、紧凑列表、卡片总览与统一分类管理 */
+.shelf-head-row{flex-wrap:wrap;row-gap:6px}
+.shelf-view-ops{margin-left:auto;display:flex;align-items:center;gap:4px;flex-shrink:0}
+.shelf-view-ops #shelfNew{margin-left:4px}
+#shelfKindBar{display:flex;align-items:center;gap:4px;padding:7px 0 9px;border-top:1px solid var(--border);overflow-x:auto;scrollbar-width:none}
+#shelfKindBar::-webkit-scrollbar{display:none}
+#shelfKindBar button{border:1px solid transparent;background:transparent;color:var(--text-secondary);font:inherit;font-size:.84em;padding:3px 9px;border-radius:99px;white-space:nowrap;line-height:1.45}
+#shelfKindBar button:hover{color:var(--primary);background:var(--surface-alt)}
+#shelfKindBar button[aria-pressed=true]{background:var(--primary-soft);color:var(--primary);border-color:color-mix(in srgb,var(--primary) 28%,transparent);font-weight:600}
+.shelf-item.has-thumb{display:flex;align-items:flex-start;gap:11px}
+.shelf-row-main{flex:1;min-width:0;display:block}
+.shelf-row-thumb{flex:none;width:54px;height:54px;border-radius:6px;overflow:hidden;background:var(--surface-alt);margin-top:2px}
+.shelf-row-thumb img{width:100%;height:100%;object-fit:cover;display:block}
+.shelf-item-pills{display:flex;flex-wrap:wrap;align-items:center;gap:5px;margin-top:5px}
+.shelf-badge,.shelf-tag-mini{display:inline-flex;align-items:center;font-size:.78em;line-height:1.35;padding:1px 7px;border-radius:4px;max-width:12em;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.shelf-badge{background:var(--primary-soft);color:var(--primary);font-weight:500}
+.shelf-tag-mini{background:var(--surface-alt);color:var(--text-secondary)}
+#tabArchives .shelf-cat-edit{background:transparent;border:1px dashed var(--border-strong);color:var(--text-secondary);font-size:.82em;padding:2px 8px}
+#tabArchives .shelf-cat-edit:hover{border-color:var(--primary);color:var(--primary);background:var(--primary-soft)}
+
+/* 紧凑列表模式：单屏可扫 20+ 条 */
+#shelfList.is-dense .shelf-item{padding:8px 16px}
+.shelf-dense-row{display:flex;align-items:center;gap:8px;min-width:0}
+.shelf-dense-row .shelf-item-title{flex:1;min-width:0;-webkit-line-clamp:1;max-height:1.5em;font-weight:500;font-size:.94em}
+.shelf-dense-row .shelf-badge{flex:none;max-width:7.5em;font-size:.75em}
+.shelf-dense-row time,.shelf-dense-row small{flex:none;font-size:.82em;color:var(--text-muted);font-variant-numeric:tabular-nums;display:inline-flex;align-items:center;gap:3px}
+.shelf-dense-row small svg{width:13px;height:13px}
+
+/* 全宽卡片总览模式：铺满桌面快速找照片/会议/汇报 */
+#shelfLayout.is-grid{grid-template-columns:minmax(0,1fr)}
+#shelfLayout.is-grid:not(.is-reading) #shelfReader{display:none}
+#shelfLayout.is-grid.is-reading .shelf-browser{display:none}
+#shelfLayout.is-grid.is-reading #tabArchives .shelf-back,#shelfLayout.is-grid.is-reading .shelf-back{display:inline-flex}
+#shelfLayout.is-grid .shelf-browser{border-right:0}
+#shelfLayout.is-grid .shelf-tools{padding:14px clamp(16px,2.4vw,32px) 0}
+#shelfLayout.is-grid .shelf-search{max-width:560px}
+#shelfLayout.is-grid #shelfScopes{justify-content:flex-start;gap:22px}
+#shelfLayout.is-grid #shelfList{display:grid;grid-template-columns:repeat(auto-fill,minmax(248px,1fr));align-content:start;gap:12px;padding:16px clamp(16px,2.4vw,32px) 48px;background:var(--bg)}
+#shelfLayout.is-grid #shelfList .shelf-none,#shelfLayout.is-grid #shelfList .shelf-more{grid-column:1/-1}
+#shelfLayout.is-grid .shelf-card{display:flex;flex-direction:column;padding:0;border:1px solid var(--border);border-radius:10px;background:var(--surface);overflow:hidden;box-shadow:0 1px 3px rgba(15,23,42,.05);transition:border-color .15s,box-shadow .15s}
+#shelfLayout.is-grid .shelf-card:hover{border-color:var(--primary);box-shadow:0 4px 14px rgba(15,23,42,.09);background:var(--surface)}
+#shelfLayout.is-grid .shelf-card[aria-current=true]{border-color:var(--primary);box-shadow:0 0 0 2px var(--primary-soft);background:var(--surface)}
+.shelf-card-thumb{display:block;width:100%;aspect-ratio:16/10;background:var(--surface-alt);overflow:hidden;border-bottom:1px solid var(--border)}
+.shelf-card-thumb img{width:100%;height:100%;object-fit:cover;display:block}
+.shelf-card-body{display:flex;flex-direction:column;gap:6px;padding:12px 14px;flex:1;min-width:0}
+.shelf-card-excerpt{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:.86em;color:var(--text-secondary);line-height:1.5}
+#shelfLayout.is-grid .shelf-item-meta{margin-top:auto;padding-top:4px}
+
+/* 统一分类管理弹窗 */
+#shelfFoldersBackdrop .modal{width:min(540px,94vw)}
+#catManagerTabs{margin:10px 0 8px}
+#catManagerDesc{font-size:13px;color:var(--text-secondary);margin:4px 0 8px}

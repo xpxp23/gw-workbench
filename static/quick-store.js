@@ -11,12 +11,14 @@ function hint(){
 }
 $('quickRegular').onchange=hint;
 function init(options){
-  initial={quick:options.quick!==false,day:localDateStr(),task:options.task||null};
+  const cat=options.category&&options.category!=='__uncategorized__'?options.category:'';
+  initial={quick:options.quick!==false,day:localDateStr(),task:options.task||null,category:cat};
   $('quickDate').value=initial.day;
   $('quickRegular').checked=!initial.quick;
   Shelf.taskOptions($('quickTask'),initial.task);
-  $('quickExtras').open=!!initial.task;
   Shelf.folders();
+  $('quickCat').value=cat;
+  $('quickExtras').open=!!(initial.task||cat);
   hint();
 }
 function pending(){
@@ -48,7 +50,8 @@ function open(items,options={}){
   box.style.display='flex';
 }
 function hasDraft(){
-  return !!(files.length||$('quickTitle').value||$('quickText').value||$('quickTags').value||$('quickCat').value||
+  const cat=$('quickCat').value;
+  return !!(files.length||$('quickTitle').value||$('quickText').value||$('quickTags').value||(cat&&cat!==(initial?.category||''))||
     $('quickPin').checked||initial&&(initial.day!==$('quickDate').value||initial.task!==(Number($('quickTask').value)||null)));
 }
 function reset(){

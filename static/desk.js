@@ -90,9 +90,10 @@ const colors = ['#408479','#c2874f','#6485ac','#9077aa','#5b8192'];
 const button = (a,label,v='',cls='link') =>
   `<button type="button" class="${cls}" data-a="${a}" data-v="${esc(String(v))}">${label}</button>`;
 const taskViews=['active','archived','all'];
+const catSections=['active','archives','library','archived'];
 const positions = new Map();
 const pop=$('deskPop');
-let trigger, lastFilter='active', lastCat='', navSignature='';
+let trigger, lastFilter='active', lastCat='', navSignature='', expandedGroup='active', lastActiveGroup='';
 function leave(tab){
   positions.set(tab,window.scrollY);
   hideRail();
@@ -136,18 +137,49 @@ function sync(){
   $('omniReviewBtn').textContent='先核对信息';
   drawNav();
 }
+function navCategoriesFor(k){
+  if(k==='active'||k==='archived'){
+    const isArch=k==='archived';
+    return Array.from($('wbCatFilter').options).slice(1).map(o=>{
+      const cnt=STATE.tasks.filter(t=>(isArch?t.status==='archived':t.status!=='archived')&&t.category===o.value).length;
+      return {value:o.value,label:category(o.value),title:o.value,count:cnt};
+    });
+  }
+  if(k==='archives'){
+    const items=window.Shelf?Shelf.items():[];
+    const list=(window.Shelf?Shelf.folders():[]).map(name=>({
+      value:name,label:category(name),title:name,count:items.filter(a=>a.folder===name).length
+    }));
+    const uncat=items.filter(a=>!a.folder&&!a.is_quick).length;
+    if(uncat)list.push({value:'__uncategorized__',label:'未分类',title:'未分类',count:uncat});
+    return list;
+  }
+  if(k==='library'){
+    const counts=STATE.documents_category_counts||{};
+    return (STATE.categories||[]).map(name=>({
+      value:name,label:category(name),title:name,count:counts[name]||0
+    }));
+  }
+  return [];
+}
 function drawNav(){
   const cat=$('wbCatFilter').value, status=STATE.taskStatusFilter;
   const key=isTask()?(['archived','all'].includes(status)?status:'active'):
     STATE.activeMainTab==='archives'&&STATE.quickOnly?'quick':STATE.activeMainTab;
-  const group=isTask()&&cat&&!(prefs.collapsed&&innerWidth>1150)&&!(innerWidth>=1000&&innerWidth<=1150)&&prefs.cats&&!prefs.hidden.includes('categories');
+  if(key!==lastActiveGroup){
+    lastActiveGroup=key;
+    expandedGroup=catSections.includes(key)?key:'';
+  }
+  const railVisible=!(prefs.collapsed&&innerWidth>1150)&&!(innerWidth>=1000&&innerWidth<=1150);
+  const shelfItems=window.Shelf?Shelf.items():[];
   const counts={
     active:STATE.tasks.filter(t=>t.status!=='archived').length,
+    archives:shelfItems.length,
     archived:STATE.tasks.filter(t=>t.status==='archived').length,
     quick:STATE.archives.filter(a=>a.is_quick).length
   };
-  const cats=Array.from($('wbCatFilter').options).slice(1);
-  const signature=JSON.stringify([prefs.order,prefs.hidden,prefs.names,prefs.cats,prefs.counts,cats.map(o=>o.value),STATE.can_edit]);
+  const groupData=Object.fromEntries(catSections.map(k=>[k,navCategoriesFor(k)]));
+  const signature=JSON.stringify([prefs.order,prefs.hidden,prefs.names,prefs.cats,prefs.counts,expandedGroup,groupData,STATE.can_edit]);
   if(signature!==navSignature){
     const scroll=$('nav').scrollTop;
     navSignature=signature;
@@ -165,33 +197,54 @@ function drawNav(){
       const name=esc(label(k));
       const countId={active:'navCntActive',schedule:'navCntScheduleToday',memories:'memCountBadge'}[k];
       const counter=countId||k in counts?`<span class="navnum" id="${countId||'count-'+k}"></span>`:'';
-      parts.push(`<button id="tabBtn${id}" data-a="view" data-v="${k}" aria-label="${name}" title="${name}" ${hidden?'hidden':''}>
-        ${ico(icon)}<span class="trim">${name}</span>${counter}${k==='categories'?ico('down'):''}</button>`);
-      if(k==='categories'&&!hidden){
-        parts.push(`<div id="categoryLinks" ${prefs.cats?'':'hidden'}>${cats.map((o,i)=>
-          `<button data-a="category" data-v="${esc(o.value)}" title="${esc(o.value)}"><span class="dot" style="--c:${colors[i%colors.length]}"></span><span class="trim">${esc(category(o.value))}</span></button>`).join('')}</div>`);
+      const hasCats=prefs.cats&&catSections.includes(k);
+      const isExpanded=hasCats&&expandedGroup===k;
+      parts.push(`<button id="tabBtn${id}" data-a="view" data-v="${k}" aria-label="${name}" title="${name}" ${hasCats?`aria-expanded="${isExpanded}"`:''} ${hidden?'hidden':''}>
+        ${ico(icon)}<span class="trim">${name}</span>${counter}${hasCats?`<span class="nav-chevron">${ico('down')}</span>`:''}</button>`);
+      if(hasCats&&!hidden){
+        const items=groupData[k]||[];
+        const manageBtn=STATE.can_edit?`<button class="nav-cat-manage" data-a="manageCats" data-v="${k==='archives'?'archive':'task'}" title="新建、改名、合并或删除分类">${ico('edit')}<span class="trim">编辑分类</span></button>`:'';
+        const rows=items.map((item,i)=>
+          `<button class="nav-cat-item" data-a="navCat" data-group="${k}" data-v="${esc(item.value)}" title="${esc(item.title)}"><span class="dot" style="--c:${colors[i%colors.length]}"></span><span class="trim">${esc(item.label)}</span>${item.count?`<span class="navnum">${item.count}</span>`:''}</button>`).join('');
+        const emptyHint=!items.length&&k==='archives'?'<span class="nav-cat-empty">暂无分类，点下方可新建</span>':'';
+        parts.push(`<div class="nav-cat-group" data-group="${k}" ${isExpanded?'':'hidden'}>${rows}${emptyHint}${manageBtn}</div>`);
       }
     }
     $('nav').innerHTML=parts.join('');
     $('nav').scrollTop=scroll;
-    $('tabBtnCategories').setAttribute('aria-expanded',String(prefs.cats));
     if(window.Shelf)Shelf.dirtyBadge();
     updateScheduleNavBadge();
     updateMemoriesNavBadge();
   }
-  $('navCntActive').textContent=counts.active;
-  $('count-archived').textContent=counts.archived;
-  $('count-quick').textContent=counts.quick;
+  if($('navCntActive'))$('navCntActive').textContent=counts.active;
+  if($('count-archives'))$('count-archives').textContent=counts.archives;
+  if($('count-archived'))$('count-archived').textContent=counts.archived;
+  if($('count-quick'))$('count-quick').textContent=counts.quick;
+  const shelfCat=window.Shelf?Shelf.currentCategory():'';
+  const activeSub={
+    active:isTask()&&!['archived','all'].includes(status)?cat:'',
+    archived:isTask()&&status==='archived'?cat:'',
+    archives:STATE.activeMainTab==='archives'&&!STATE.quickOnly?shelfCat:'',
+    library:STATE.activeMainTab==='library'?STATE.libCategoryFilter:''
+  };
+  const subChosen=railVisible&&prefs.cats&&expandedGroup&&activeSub[expandedGroup];
   $('nav').querySelectorAll('button').forEach(b=>{
-    const chosen=b.dataset.a==='category'?group&&b.dataset.v===cat:
-      !group&&(b.dataset.v===key||(b.dataset.v==='archives'&&key==='quick'&&prefs.hidden.includes('quick')));
+    if(b.dataset.a==='navCat'){
+      const chosen=!!subChosen&&b.dataset.group===expandedGroup&&b.dataset.v===activeSub[expandedGroup];
+      if(chosen)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');
+      return;
+    }
+    if(b.dataset.a==='manageCats')return;
+    const isCurrentSection=b.dataset.v===key||(b.dataset.v==='archives'&&key==='quick'&&prefs.hidden.includes('quick'));
+    b.classList.toggle('is-parent-active',!!(subChosen&&isCurrentSection));
+    const chosen=!subChosen&&isCurrentSection;
     if(chosen)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');
   });
   root.querySelector('.day').textContent = new Date().toLocaleDateString('zh-CN',{month:'long',day:'numeric',weekday:'short'});
   $('heading').textContent=cat?category(cat):label(isTask()?key:'active');
-  if(!isTask()){
+  if(!isTask()&&sections[STATE.activeMainTab]){
     const header=$('tab'+sections[STATE.activeMainTab][2]).querySelector('.section-title h1');
-    if(header)header.textContent=label(STATE.activeMainTab);
+    if(header)header.textContent=STATE.activeMainTab==='library'&&STATE.libCategoryFilter?category(STATE.libCategoryFilter):label(STATE.activeMainTab);
   }
   $('batchMode').textContent=multi?'结束批量':'批量';
   $('batchMode').setAttribute('aria-pressed',String(multi));
@@ -630,7 +683,7 @@ function options(b){
   const edits=STATE.can_edit;
   popup(b,`<strong>${STATE.is_localhost?'本机资料库':edits?'局域网 · 可编辑':'局域网 · 只读'} · v${esc(STATE.version)}</strong>
     ${button('custom',ico('sliders')+'自定义工作台','display')}
-    ${edits?button('settings',ico('gear')+'系统设置')+button('view',ico('book')+'记忆与规则','memories'):''}
+    ${edits?button('manageCats',ico('folder')+'分类管理',STATE.activeMainTab==='archives'?'archive':'task')+button('settings',ico('gear')+'系统设置')+button('view',ico('book')+'记忆与规则','memories'):''}
     ${STATE.is_localhost?'':button('mode',edits?'退出编辑':'进入编辑')}
     <hr>${button('zoom',prefs.large?'标准字号':'大字阅读')}${button('theme',document.body.classList.contains('dark-mode')?'浅色模式':'护眼模式')}
     ${button('refresh','刷新数据')}${edits?button('sync','同步本地资料')+button('root',STATE.is_localhost?'打开本地资料库':'复制资料库路径'):''}
@@ -661,15 +714,49 @@ pop.onsubmit=e=>{
   findTasks();
 };
 function navigate(v){
-  if(v==='categories'){
-    save({cats:!prefs.cats});
-    drawNav();
-    $('tabBtnCategories').focus();
-    return;
+  if(v==='quick'||v==='archives'||v==='records'){
+    const isArch=v!=='quick';
+    if(isArch&&STATE.activeMainTab==='archives'&&!STATE.quickOnly&&!Shelf.currentCategory()){
+      expandedGroup=expandedGroup==='archives'?'':'archives';
+      drawNav();
+      return;
+    }
+    if(isArch){expandedGroup='archives';lastActiveGroup='archives';}
+    return Shelf.navigate(v);
   }
-  if(v==='quick'||v==='archives'||v==='records')return Shelf.navigate(v);
-  if(!taskViews.includes(v))return switchMainTab(v);
+  if(v==='library'){
+    if(STATE.activeMainTab==='library'){
+      if(STATE.libCategoryFilter){
+        expandedGroup='library';
+        selectLibCategory('');
+        return;
+      }
+      expandedGroup=expandedGroup==='library'?'':'library';
+      drawNav();
+      return;
+    }
+    expandedGroup='library';lastActiveGroup='library';
+    return switchMainTab('library');
+  }
+  if(!taskViews.includes(v)){
+    expandedGroup='';lastActiveGroup=v;
+    return switchMainTab(v);
+  }
   const was=STATE.taskStatusFilter, prev=taskViews.includes(was)?was:'active';
+  if(isTask()&&prev===v){
+    if($('wbCatFilter').value){
+      expandedGroup=catSections.includes(v)?v:'';
+      $('wbCatFilter').value='';
+      return filter(v==='active'?lastFilter:v);
+    }
+    if(catSections.includes(v)){
+      expandedGroup=expandedGroup===v?'':v;
+      drawNav();
+      return;
+    }
+  }
+  expandedGroup=catSections.includes(v)?v:'';
+  lastActiveGroup=v;
   if(!isTask()&&prev===v)return switchMainTab('workbench');
   if(prev==='active'&&v!=='active'){
     lastFilter=was;
@@ -833,7 +920,10 @@ async function act(b){
   if(a==='quick')return quickFilters(b);
   if(a==='download'){setTimeout(()=>closePop(true),0);return;}
   if(pop.contains(b))closePop(true);
-  if(a!=='view'||v!=='categories'){
+  const keepRail=a==='view'&&catSections.includes(v)&&((v==='library'&&STATE.activeMainTab==='library'&&!STATE.libCategoryFilter)||
+    (v==='archives'&&STATE.activeMainTab==='archives'&&!STATE.quickOnly&&!Shelf.currentCategory())||
+    (isTask()&&((v==='active'&&!['archived','all'].includes(STATE.taskStatusFilter))||(v==='archived'&&STATE.taskStatusFilter==='archived'))&&!$('wbCatFilter').value));
+  if(!keepRail){
     if(!$('navCover').hidden)$('menu').focus();
     hideRail();
   }
@@ -853,8 +943,24 @@ async function act(b){
     case 'create':return create(v);
     case 'view':return navigate(v);
     case 'category':
+      expandedGroup='active';lastActiveGroup='active';
       if(!isTask())switchMainTab('workbench');
       $('wbCatFilter').value=v;return filter('active');
+    case 'navCat':{
+      const grp=b.dataset.group;
+      expandedGroup=grp;lastActiveGroup=grp;
+      if(grp==='archives')return Shelf.selectCategory(v);
+      if(grp==='library'){
+        STATE.libCategoryFilter=v;STATE.libPage=1;
+        if(STATE.activeMainTab!=='library')return switchMainTab('library');
+        drawNav();return renderLibrary();
+      }
+      if(!isTask())switchMainTab('workbench');
+      $('wbCatFilter').value=v;
+      return filter(grp==='archived'?'archived':'active');
+    }
+    case 'manageCats':
+      return Shelf.openCategoryManager(v==='task'?'task':'archive');
     case 'filter':return filter(v);
     case 'clear':clearQuick();return renderTasks();
     case 'batch':multi=!multi;if(!multi)clearTaskSelection();return renderTasks();

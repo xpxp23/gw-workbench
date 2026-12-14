@@ -7,7 +7,7 @@ const sections = {
   active:['在办事项','inbox','Workbench'], schedule:['日程安排','calendar','Schedule'],
   archives:['资料库','book','Archives'],
   library:['全部文件','files','Library'], archived:['已办结事项','done','Archived'],
-  categories:['业务分类','folder','Categories'], recurring:['定期报送','clock','Recurring'],
+  recurring:['定期报送','clock','Recurring'],
   summary:['统计与总结','chart','Summary'], quick:['随手存','save','Quick'],
   all:['全部事项','list','All'], memories:['记忆与规则','book','Memories']
 };
@@ -16,7 +16,7 @@ const creates = {intake:'收文登记',schedule:'新建日程',quick:'随手存'
 const tools = {day:'日期',refresh:'刷新',zoom:'大字阅读',theme:'护眼模式',quick:'随手存',sync:'同步资料',root:'本地资料库'};
 const keys = Object.keys(sections);
 const choices = {
-  start: Object.fromEntries(keys.filter(k=>!['categories','memories'].includes(k)).map(k=>[k,sections[k][0]])),
+  start: Object.fromEntries(keys.filter(k=>k!=='memories').map(k=>[k,sections[k][0]])),
   view: views, primary: creates, width:{'178':'窄','198':'标准','232':'宽'},
   split:{'35':'偏重详情','40':'均衡','47':'偏重清单'},
   tone:{jade:'松绿',blue:'靛蓝',plum:'紫藤',umber:'栗棕'},
@@ -131,7 +131,7 @@ function fill(values){
     <p>顶栏快捷操作</p><div class="pref-checks">${Object.entries(tools).map(([k,name])=>check(k,name,true)).join('')}</div>
     <h3>排版与阅读</h3><div class="pref-fields">${select('tone','主题色')}${select('width','导航宽度')}${select('split','清单宽度')}</div>
     <div class="pref-checks">${check('large','大字阅读')}${check('dense','紧凑清单')}${check('counts','显示导航数量')}
-    ${check('cats','展开业务分类')}${check('collapsed','仅显示导航图标')}${check('calendar','议程旁显示月历')}
+    ${check('cats','展开栏目分类')}${check('collapsed','仅显示导航图标')}${check('calendar','议程旁显示月历')}
     ${check('short','优先显示事项简称')}${check('logs','显示办理进展')}</div>`;
 }
 function tab(key){

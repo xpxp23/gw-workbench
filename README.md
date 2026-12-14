@@ -1,4 +1,4 @@
-# 公文工作台 · GW-Workbench 4.0.0
+# 公文工作台 · GW-Workbench 4.1.0
 
 [使用和升级指南](docs/desk-4.0.0.md) · [本地 Agent](AGENT_GUIDE.md) · [快速启动](#一快速启动) · [麒麟与 Windows 运维](docs/operations.md) · [备份与恢复](docs/backup-restore.md)
 

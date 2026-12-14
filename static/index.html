@@ -3414,19 +3414,30 @@
       <div id="shelfLayout">
         <div class="shelf-browser">
           <div class="shelf-tools">
-            <div class="shelf-line">
+            <div class="shelf-line shelf-head-row">
               <h1>资料库</h1><span id="shelfCount" aria-live="polite"></span>
-              <button class="btn btn-primary" id="shelfNew" data-s="new">＋ 存资料</button>
+              <div class="shelf-view-ops">
+                <button class="btn btn-xs" id="shelfDense" data-s="toggleDense" aria-pressed="false" title="切换紧凑列表，单屏看更多条">紧凑</button>
+                <button class="btn btn-xs" id="shelfGrid" data-s="toggleGrid" aria-pressed="false" title="切换卡片总览视图，铺满全屏浏览">总览</button>
+                <button class="btn btn-primary" id="shelfNew" data-s="new">＋ 存资料</button>
+              </div>
             </div>
             <div class="shelf-line shelf-search">
               <label><svg class="ico" aria-hidden="true"><use href="#ico-search"/></svg>
-                <input type="search" placeholder="搜索标题、正文和附件" id="shelfQuery" aria-label="搜索资料" maxlength="256" autocomplete="off">
+                <input type="search" placeholder="搜索标题、正文、标签和附件" id="shelfQuery" aria-label="搜索资料" maxlength="256" autocomplete="off">
               </label>
               <button class="btn" id="shelfFilters" data-s="filter" aria-controls="shelfOptions" aria-expanded="false">筛选</button>
             </div>
             <div id="shelfScopes" role="group" aria-label="资料范围">
               <button data-s="scope" data-v="all">全部</button><button data-s="scope" data-v="pin">常用</button>
               <button data-s="scope" data-v="recent">最近看过</button><button data-s="scope" data-v="quick">随手存</button>
+            </div>
+            <div id="shelfKindBar" role="group" aria-label="按内容类型快筛">
+              <button data-s="kind" data-v="" aria-pressed="true">全部类型</button>
+              <button data-s="kind" data-v="image" aria-pressed="false">照片</button>
+              <button data-s="kind" data-v="audio" aria-pressed="false">录音</button>
+              <button data-s="kind" data-v="doc" aria-pressed="false">文档</button>
+              <button data-s="kind" data-v="text" aria-pressed="false">纯文字</button>
             </div>
             <div id="shelfOptions" hidden>
               <label>包含<select id="shelfKind" class="form-control">
@@ -3799,11 +3810,18 @@
   </div>
   <datalist id="shelfFolders"></datalist>
   <div class="modal-backdrop" id="shelfFoldersBackdrop">
-    <div class="modal">
-      <div class="modal-header"><span>资料目录</span><button type="button" class="btn" aria-label="关闭目录管理" onclick="tryCloseModalByBackdrop('shelfFoldersBackdrop')">×</button></div>
-      <p>分类可以留空。这里按磁盘上的存放位置管理目录，只能删除空目录。</p>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="catManagerHeading">
+      <div class="modal-header"><span id="catManagerHeading">分类管理</span><button type="button" class="btn" aria-label="关闭分类管理" onclick="tryCloseModalByBackdrop('shelfFoldersBackdrop')">×</button></div>
+      <div class="pref-tabs" id="catManagerTabs" role="tablist">
+        <button type="button" data-cat-tab="task" aria-pressed="true">业务与文件分类</button>
+        <button type="button" data-cat-tab="archive" aria-pressed="false">资料库分类</button>
+      </div>
+      <p id="catManagerDesc">这里按本地硬盘目录管理分类：可新建、改名或合并，只能删除空分类。</p>
       <div id="shelfFolderRows"></div>
-      <button class="btn" onclick="createScopeCategoryPrompt('archive')">＋ 新建目录</button>
+      <div class="pref-footer">
+        <button type="button" class="btn btn-primary" id="catManagerCreateBtn">＋ 新建分类</button>
+        <button type="button" class="btn" onclick="tryCloseModalByBackdrop('shelfFoldersBackdrop')">完成</button>
+      </div>
     </div>
   </div>
   <div class="modal-backdrop" id="shelfCopyBackdrop" style="z-index:370">
@@ -8424,7 +8442,15 @@
         method: 'PUT',
         body: JSON.stringify({ scope, old_name: oldName, new_name: dlg.value.trim() })
       });
-      if (scope === 'task' && STATE.libCategoryFilter === oldName) STATE.libCategoryFilter = dlg.value.trim();
+      const renamed = dlg.value.trim();
+      if (scope === 'task') {
+        if (STATE.libCategoryFilter === oldName) STATE.libCategoryFilter = renamed;
+        const wbSel = document.getElementById('wbCatFilter');
+        if (wbSel && wbSel.value === oldName) wbSel.value = renamed;
+      } else {
+        const shelfSel = document.getElementById('shelfCategory');
+        if (shelfSel && shelfSel.value === oldName) shelfSel.value = renamed;
+      }
       await loadBootstrap();
       showToast(`已将分类【${oldName}】更新为【${dlg.value.trim()}】！`);
     }
@@ -8443,7 +8469,14 @@
       if (!dlg || !dlg.confirmed) return;
       try {
         await apiFetch(`/api/categories?scope=${encodeURIComponent(scope)}&name=${encodeURIComponent(catName)}`, { method: 'DELETE' });
-        if (scope === 'task' && STATE.libCategoryFilter === catName) STATE.libCategoryFilter = '';
+        if (scope === 'task') {
+          if (STATE.libCategoryFilter === catName) STATE.libCategoryFilter = '';
+          const wbSel = document.getElementById('wbCatFilter');
+          if (wbSel && wbSel.value === catName) wbSel.value = '';
+        } else {
+          const shelfSel = document.getElementById('shelfCategory');
+          if (shelfSel && shelfSel.value === catName) shelfSel.value = '';
+        }
         await loadBootstrap();
         showToast(`已删除空分类目录【${catName}】`);
       } catch (err) {
@@ -8730,6 +8763,7 @@
       document.getElementById('libCatPanel').classList.remove('is-open');
       document.getElementById('libCatToggle').setAttribute('aria-expanded', 'false');
       STATE.libPage = 1;
+      if (window.Desk) Desk.drawNav();
       renderLibrary();
     }
 

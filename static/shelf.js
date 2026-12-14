@@ -5,9 +5,13 @@ const $=id=>document.getElementById(id), esc=escapeHtml;
 const root=$('tabArchives'), list=$('shelfList'), reader=$('shelfReader'), query=$('shelfQuery');
 const narrow=matchMedia('(max-width: 820px)');
 const pageSize=80, kinds={image:'照片',audio:'录音',video:'视频',doc:'文档',text:'纯文字'};
+const UNCATEGORIZED='__uncategorized__', viewStoreKey='gw_shelf_view_41';
 let scope='all', limit=pageSize, index=null, visible=[], current=null, target='', workspace='';
 let readSeq=0, searchSeq=0, searchTimer, hits={}, words=[], looking=false, needingScroll=false;
-let busy=false, restorePosition=null, historyKeys=[];
+let busy=false, restorePosition=null, historyKeys=[], catManagerTab='archive';
+let viewPrefs=(()=>{try{const v=JSON.parse(localStorage.getItem(viewStoreKey)||'{}');return {dense:!!v.dense,grid:!!v.grid};}catch(_){return {dense:false,grid:false};}})();
+function saveViewPrefs(){try{localStorage.setItem(viewStoreKey,JSON.stringify(viewPrefs));}catch(_){}}
+const cleanCatName=name=>String(name||'').replace(/^\d+_/,'');
 const isActive=()=>STATE.activeMainTab==='archives';
 const path=key=>'/api/'+(key[0]==='a'?'archives':'records')+'/'+Number(key.slice(1));
 const action=(name,label,value='',cls='')=>`<button class="btn btn-sm ${cls}" data-s="${name}" data-v="${esc(String(value))}">${label}</button>`;
@@ -62,12 +66,41 @@ function folders(){
   $('shelfFolders').replaceChildren(...names.map(name=>new Option(name,name)));
   return names;
 }
+function syncCategorySelect(){
+  const opts=folders().map(c=>[cleanCatName(c),c]);
+  if(items().some(a=>!a.folder&&!a.is_quick))opts.push(['未分类',UNCATEGORIZED]);
+  options($('shelfCategory'),opts,'所有分类');
+}
 function folderRows(){
   const rows=$('shelfFolderRows');
+  if(!rows)return;
   rows.replaceChildren();
-  for(const [kind,scope,dirs] of [['archive','资料存档',STATE.archive_categories],['record','重要事项记录',STATE.record_categories]]){
+  const tabs=$('catManagerTabs');
+  if(tabs){
+    for(const b of tabs.querySelectorAll('[data-cat-tab]'))b.setAttribute('aria-pressed',String(b.dataset.catTab===catManagerTab));
+  }
+  const desc=$('catManagerDesc'), createBtn=$('catManagerCreateBtn');
+  if(catManagerTab==='task'){
+    if(desc)desc.textContent='用于「在办事项」「已办结事项」和「全部文件」。重命名或合并会同步移动本地目录，预设分类不可删除。';
+    if(createBtn){createBtn.textContent='＋ 新建业务分类';createBtn.onclick=()=>createScopeCategoryPrompt('task').catch(err=>showToast(err.message));}
+    const cats=STATE.categories||[], docCounts=STATE.documents_category_counts||{};
+    for(const name of cats){
+      const actCnt=(STATE.tasks||[]).filter(t=>t.status!=='archived'&&t.category===name).length;
+      const archCnt=(STATE.tasks||[]).filter(t=>t.status==='archived'&&t.category===name).length;
+      const docCnt=docCounts[name]||0;
+      const row=document.createElement('div');row.className='shelf-line';
+      row.innerHTML=`<span>${esc(name)} <small>在办 ${actCnt} · 已办结 ${archCnt} · 文件 ${docCnt}</small></span><button class="btn btn-xs">改名或合并</button>${categoryDeleteButton('task',name)}`;
+      row.querySelector('button').onclick=()=>renameScopeCategoryPrompt('task',name).catch(err=>showToast(err.message));
+      rows.append(row);
+    }
+    if(!rows.childElementCount)rows.textContent='暂无业务分类，点击下方按钮新建。';
+    return;
+  }
+  if(desc)desc.textContent='用于「资料库」。资料保存时分类可留空，也可随时归类；这里按本地目录管理，只能删除空目录。';
+  if(createBtn){createBtn.textContent='＋ 新建资料分类';createBtn.onclick=()=>createScopeCategoryPrompt('archive').catch(err=>showToast(err.message));}
+  for(const [kind,label,dirs] of [['archive','资料存档',STATE.archive_categories||[]],['record','重要事项记录',STATE.record_categories||[]]]){
     if(!dirs.length)continue;
-    const heading=document.createElement('h3');heading.textContent=scope+' /';rows.append(heading);
+    const heading=document.createElement('h3');heading.textContent=label+' /';rows.append(heading);
     for(const name of dirs){
       const count=items().filter(a=>a.record===(kind==='record')&&a.category===name).length;
       const row=document.createElement('div');row.className='shelf-line';
@@ -76,12 +109,23 @@ function folderRows(){
       rows.append(row);
     }
   }
-  if(!rows.childElementCount)rows.textContent='还没有资料目录。保存时输入名称即可创建。';
+  if(!rows.childElementCount)rows.textContent='还没有资料分类。点击下方「新建资料分类」，或在存资料时直接输入名称即可创建。';
 }
+function openCategoryManager(tab='archive'){
+  if(!STATE.can_edit)return showToast('当前为只读模式，无法编辑分类');
+  catManagerTab=tab==='task'?'task':'archive';
+  folderRows();
+  $('shelfFoldersBackdrop').style.display='flex';
+}
+$('catManagerTabs')?.addEventListener('click',e=>{
+  const b=e.target.closest('[data-cat-tab]');
+  if(!b)return;
+  catManagerTab=b.dataset.catTab;
+  folderRows();
+});
 function refresh(){
   $('shelfNew').hidden=$('shelfManage').hidden=!STATE.can_edit;
-  root.querySelector('h1').textContent=WorkspacePrefs.label('archives');
-  options($('shelfCategory'),folders().map(c=>[c,c]),'所有分类');
+  syncCategorySelect();
   const months=[...new Set(items().map(a=>a.date.slice(0,7)).filter(Boolean))].sort().reverse();
   options($('shelfMonth'),months.map(m=>[m,m]),'全部月份');
   if(STATE.quickOnly)scope='quick';
@@ -118,10 +162,23 @@ function navigate(key){
   const quick=key==='quick';
   if(quick||scope==='quick'&&(!WorkspacePrefs.prefs.hidden.includes('quick')||isActive())){
     reset(quick?'quick':'all');DIRTY_TABS.archives=true;
+  }else if(isActive()&&$('shelfCategory').value){
+    $('shelfCategory').value='';list.scrollTop=0;limit=pageSize;DIRTY_TABS.archives=true;
   }
-  if(isActive()&&narrow.matches)readMode(false);
+  if(isActive()&&(narrow.matches||viewPrefs.grid))readMode(false);
   return switchMainTab('archives');
 }
+function selectCategory(cat){
+  const val=cat||'';
+  if(scope==='quick'){scope='all';STATE.quickOnly=false;}
+  syncCategorySelect();
+  $('shelfCategory').value=val;
+  list.scrollTop=0;limit=pageSize;
+  if(viewPrefs.grid||narrow.matches)readMode(false);
+  DIRTY_TABS.archives=true;
+  return switchMainTab('archives');
+}
+function currentCategory(){return $('shelfCategory')?.value||'';}
 async function open(key){
   if(!items().some(a=>a.key===key))return showToast('未找到这份资料，请刷新后重试');
   if(!await leaveEditor())return;
@@ -134,7 +191,9 @@ function match(item){
   if(scope==='pin'&&!item.is_pinned||scope==='quick'&&!item.is_quick||scope==='recent'&&!historyKeys.includes(item.key))return false;
   const kind=$('shelfKind').value,cat=$('shelfCategory').value,month=$('shelfMonth').value;
   if(kind&&(kind==='text'?item.files.length:!item.types.has(kind)))return false;
-  if(cat&&item.category!==cat||month&&!item.date.startsWith(month))return false;
+  if(cat===UNCATEGORIZED){if(item.folder||item.is_quick)return false;}
+  else if(cat&&item.category!==cat&&item.folder!==cat)return false;
+  if(month&&!item.date.startsWith(month))return false;
   if(!words.length||hits[item.key])return true;
   const fields=[item.title,words.some(w=>/^\d{4}/.test(w))?item.date:'',item.folder.replace(/^\d+_/,'' ),...(item.tags||[]),item.excerpt||item.text,...item.files.map(d=>d.filename)].join(' ').toLowerCase();
   return words.every(word=>/^#\d+$/.test(word)?word==='#'+item.id:fields.includes(word));
@@ -148,10 +207,20 @@ function sortItems(a,b){
   return (by==='date'?b.date.localeCompare(a.date):0)||b.updated_at.localeCompare(a.updated_at)||b.id-a.id;
 }
 function controls(){
+  const cat=$('shelfCategory').value, kind=$('shelfKind').value;
+  root.querySelector('h1').textContent=cat?(cat===UNCATEGORIZED?'未分类':cleanCatName(cat)):WorkspacePrefs.label('archives');
   $('shelfNew').textContent=scope==='quick'?'＋ 随手存':'＋ 存资料';
   $('shelfCount').textContent=looking?'查找中…':visible.length+' 条';
   for(const b of $('shelfScopes').children)b.setAttribute('aria-pressed',String(b.dataset.v===scope));
-  const labels=[['Kind',kinds[$('shelfKind').value]],['Month',$('shelfMonth').value],['Category',$('shelfCategory').value]];
+  if($('shelfKindBar')){
+    for(const b of $('shelfKindBar').children)b.setAttribute('aria-pressed',String(b.dataset.v===kind));
+  }
+  $('shelfDense')?.setAttribute('aria-pressed',String(viewPrefs.dense&&!viewPrefs.grid));
+  $('shelfGrid')?.setAttribute('aria-pressed',String(viewPrefs.grid));
+  $('shelfLayout').classList.toggle('is-grid',viewPrefs.grid);
+  list.classList.toggle('is-dense',viewPrefs.dense&&!viewPrefs.grid);
+  const catLabel=cat===''?'':cat===UNCATEGORIZED?'未分类':cleanCatName(cat);
+  const labels=[['Kind',kinds[kind]],['Month',$('shelfMonth').value],['Category',catLabel]];
   $('shelfChips').innerHTML=labels.filter(([,name])=>name).map(([k,name])=>action('clear',esc(name)+' ×',k)).join('');
   $('shelfFilters').classList.toggle('filtered',!!$('shelfChips').childElementCount);
   STATE.quickOnly=scope==='quick';
@@ -209,16 +278,45 @@ function highlight(str){return words.length?highlightKeywordsHtml(str,words):esc
 function drawList(){
   const scroll=list.scrollTop;
   const currentFocus=list.contains(document.activeElement)&&document.activeElement?.dataset.s==='select';
+  const grid=viewPrefs.grid, dense=viewPrefs.dense&&!grid;
   let html='';
   for(const a of visible.slice(0,limit)){
     const hit=hits[a.key], n=a.files.length;
     const snippet=hit&&hit.rank>0?hit.excerpt:'';
     const types=[...a.types].map(k=>kinds[k]).join(' · ');
-    html+=`<button class="shelf-item" data-s="select" data-v="${a.key}" aria-current="${a.key===target}" title="${esc(a.title)}">
-      <span class="shelf-item-title">${a.is_pinned?ico('pin'):''}${highlight(a.title)}</span>
-      ${snippet?`<span class="shelf-hit">${hit.file_id?'附件 · ':''}${highlight(snippet)}</span>`:''}
-      <span class="shelf-item-meta"><time>${esc(a.date)}</time><span>${n?types:'文字'}</span>
-        ${n?`<small>${ico('file')} ${n}</small>`:''}</span></button>`;
+    const thumb=a.files.find(d=>kindOf(d)==='image');
+    const folderBadge=a.folder?`<span class="shelf-badge">${esc(cleanCatName(a.folder))}</span>`:'';
+    const tagChips=(a.tags||[]).slice(0,2).map(t=>`<span class="shelf-tag-mini">#${esc(t)}</span>`).join('');
+    if(grid){
+      const excerpt=!thumb&&a.text?a.text.replace(/[#*`>\r\n]+/g,' ').trim().slice(0,88):'';
+      html+=`<button class="shelf-item shelf-card" data-s="select" data-v="${a.key}" aria-current="${a.key===target}" title="${esc(a.title)}">
+        ${thumb?`<span class="shelf-card-thumb"><img loading="lazy" decoding="async" src="/api/media/${thumb.id}" alt=""></span>`:''}
+        <span class="shelf-card-body">
+          <span class="shelf-item-title">${a.is_pinned?ico('pin'):''}${highlight(a.title)}</span>
+          ${snippet?`<span class="shelf-hit">${hit.file_id?'附件 · ':''}${highlight(snippet)}</span>`:excerpt?`<span class="shelf-card-excerpt">${highlight(excerpt)}</span>`:''}
+          ${folderBadge||tagChips?`<span class="shelf-item-pills">${folderBadge}${tagChips}</span>`:''}
+          <span class="shelf-item-meta"><time>${esc(a.date)}</time><span>${n?types:'文字'}</span>${n?`<small>${ico('file')} ${n}</small>`:''}</span>
+        </span></button>`;
+    }else if(dense){
+      html+=`<button class="shelf-item" data-s="select" data-v="${a.key}" aria-current="${a.key===target}" title="${esc(a.title)}">
+        <span class="shelf-dense-row">
+          <span class="shelf-item-title">${a.is_pinned?ico('pin'):''}${highlight(a.title)}</span>
+          ${folderBadge}
+          <time>${esc(a.date.slice(5)||a.date)}</time>
+          ${n?`<small>${ico('file')}${n}</small>`:''}
+        </span></button>`;
+    }else{
+      html+=`<button class="shelf-item${thumb?' has-thumb':''}" data-s="select" data-v="${a.key}" aria-current="${a.key===target}" title="${esc(a.title)}">
+        <span class="shelf-row-main">
+          <span class="shelf-item-title">${a.is_pinned?ico('pin'):''}${highlight(a.title)}</span>
+          ${snippet?`<span class="shelf-hit">${hit.file_id?'附件 · ':''}${highlight(snippet)}</span>`:''}
+          ${folderBadge||tagChips?`<span class="shelf-item-pills">${folderBadge}${tagChips}</span>`:''}
+          <span class="shelf-item-meta"><time>${esc(a.date)}</time><span>${n?types:'文字'}</span>
+            ${n?`<small>${ico('file')} ${n}</small>`:''}</span>
+        </span>
+        ${thumb?`<span class="shelf-row-thumb"><img loading="lazy" decoding="async" src="/api/media/${thumb.id}" alt=""></span>`:''}
+      </button>`;
+    }
   }
   if(visible.length>limit)html+=action('more','再显示 '+Math.min(visible.length-limit,pageSize)+' 条','','shelf-more');
   if(!html)html=`<div class="shelf-none">${looking?'正在查找正文和附件…':scope==='recent'?'暂无浏览记录':scope==='pin'?'点资料右上方的「常用」即可固定在这里':'没有找到资料'}
@@ -355,7 +453,7 @@ function paint(a,y=0){
   reader.dataset.links=linked;reader.dataset.match=String(hit?.file_id||'');
   reader.innerHTML=`<div class="shelf-paper">
     <div class="shelf-line shelf-top">
-      ${action('back','‹ 列表','','shelf-back')}
+      ${action('back',viewPrefs.grid?'‹ 返回总览':'‹ 列表','','shelf-back')}
       <time>${ico('calendar')} ${esc(a.date)}</time>${a.is_quick?'<span class="shelf-quick">随手存</span>':''}
       <div class="shelf-line shelf-ops">
         ${edit?action('agent','复制给 Agent'):''}
@@ -369,7 +467,8 @@ function paint(a,y=0){
       </div>
     </div>
     <h2>${copyLabel(a.title,'资料标题')}</h2>
-    ${a.folder||a.tags.length?`<div class="shelf-tags">${a.folder?action('category',ico('folder')+' '+esc(a.folder),a.folder):''}
+    ${a.folder||a.tags.length||edit?`<div class="shelf-tags">${a.folder?action('category',ico('folder')+' '+esc(cleanCatName(a.folder)),a.folder):''}
+      ${edit?action('quickCat',a.folder?'改分类':'＋ 归类','','shelf-cat-edit'):''}
       ${a.tags.map(tag=>action('tag','# '+esc(tag),tag)).join('')}</div>`:''}
     ${linked}
     ${hit?.file_id?action('preview','命中附件 · '+esc(a.files.find(d=>d.id===hit.file_id)?.filename||hit.excerpt),hit.file_id,'shelf-match'):''}
@@ -584,13 +683,39 @@ function updateSearch(){
 async function handle(b){
   const op=b.dataset.s,v=b.dataset.v,a=current;
   switch(op){
-    case 'new':return QuickStore.open(null,{quick:scope==='quick'});
+    case 'new':return QuickStore.open(null,{quick:scope==='quick',category:$('shelfCategory').value});
     case 'filter':return setOptions($('shelfOptions').hidden);
-    case 'organize':folderRows();$('shelfFoldersBackdrop').style.display='flex';return;
+    case 'organize':return openCategoryManager('archive');
+    case 'toggleDense':
+      if(viewPrefs.grid){viewPrefs.grid=false;viewPrefs.dense=true;readMode(false);}
+      else viewPrefs.dense=!viewPrefs.dense;
+      saveViewPrefs();controls();drawList();return;
+    case 'toggleGrid':
+      viewPrefs.grid=!viewPrefs.grid;
+      if(viewPrefs.grid)readMode(false);
+      saveViewPrefs();controls();drawList();
+      if(!viewPrefs.grid&&current)paint(current,reader.scrollTop);
+      return;
+    case 'kind':
+      $('shelfKind').value=$('shelfKind').value===v?'':v;
+      list.scrollTop=0;limit=pageSize;return filter();
+    case 'quickCat':{
+      if(!STATE.can_edit||!a||busy)return;
+      const existing=folders();
+      const hint=existing.length?'已有分类：'+existing.map(cleanCatName).join('、')+'（留空表示未分类）':'输入分类名（留空表示未分类）';
+      const dlg=await showCustomDialog({title:'设置资料分类',message:hint,inputDefault:a.folder||'',inputPlaceholder:'输入或填写已有分类名'});
+      if(!dlg?.confirmed)return;
+      const nextCat=dlg.value.trim()||'未分类';
+      if(nextCat===(a.category||'未分类'))return;
+      busy=true;
+      try{await modify(a,{category:nextCat});await loadBootstrap();showToast('已归类至「'+(nextCat==='未分类'?'未分类':cleanCatName(nextCat))+'」');}
+      finally{busy=false;}
+      return;
+    }
     case 'reset':reset();return filter();
     case 'clear':$('shelf'+v).value='';return filter();
     case 'scope':scope=v;list.scrollTop=0;limit=pageSize;return filter();
-    case 'category':reset();$('shelfCategory').value=v;return filter();
+    case 'category':reset();syncCategorySelect();$('shelfCategory').value=v;if(viewPrefs.grid)readMode(false);return filter();
     case 'tag':reset();query.value=v;return updateSearch();
     case 'retry':return read(target);
     case 'select':return select(v);
@@ -678,7 +803,7 @@ root.addEventListener('keydown',e=>{
     if(menu){menu.open=false;menu.querySelector('summary').focus();}
     else if(e.target===query&&query.value){query.value='';updateSearch();}
     else if(editor){leaveEditor().then(ok=>{if(ok)filter(false,true);});}
-    else if(narrow.matches){readMode(false);scrollToActive(true);}
+    else if(narrow.matches||viewPrefs.grid){readMode(false);scrollToActive(true);}
   }else if(e.key==='F2'&&e.target.closest('[data-file]')&&STATE.can_edit){
     e.preventDefault();renameDocByIdPrompt(+e.target.closest('[data-file]').dataset.file);
   }
@@ -708,7 +833,7 @@ document.addEventListener('paste',e=>{
   }
   e.preventDefault();append(current.key,Array.from(e.clipboardData.files));
 });
-return {items,indexChanged,navigate,refresh,open,restore,snapshot,taskOptions,folders,dirtyBadge,leaveEditor,save,filesRemoved,
+return {items,indexChanged,navigate,selectCategory,currentCategory,openCategoryManager,refresh,open,restore,snapshot,taskOptions,folders,dirtyBadge,leaveEditor,save,filesRemoved,
   editing:()=>!!editor,selected:()=>current,
   created(a){
     if(!isActive()||editor)return;

@@ -40,11 +40,17 @@ body.dark-mode #desk{background:transparent;--accent:var(--primary);--pale:var(-
 #desk #nav .navnum{padding-left:2px;font-size:13px;font-weight:500}
 #desk #nav [aria-current=page],#desk .icon[aria-pressed=true],#desk #taskBar button[aria-pressed=true]{background:var(--pale);color:var(--accent);font-weight:600}
 #desk #nav [aria-current=page] .navnum{font-weight:700}
-#desk #nav #tabBtnCategories{margin-top:12px}
-#desk #tabBtnCategories svg:last-of-type{margin-left:auto;width:15px}
-#desk #tabBtnCategories[aria-expanded=false] svg:last-of-type{transform:rotate(-90deg)}
-#desk #categoryLinks{overflow:auto;max-height:clamp(140px,26vh,280px);scrollbar-width:thin}
-#desk #categoryLinks button{min-height:33px;font-size:calc(.92 * var(--ds));padding-left:22px}
+#desk #nav .nav-chevron{display:inline-flex;align-items:center;margin-left:2px;color:var(--sub);flex-shrink:0}
+#desk #nav .nav-chevron svg{width:14px;height:14px;transition:transform .16s ease}
+#desk #nav button[aria-expanded=false] .nav-chevron svg{transform:rotate(-90deg)}
+#desk #nav button.is-parent-active{color:var(--accent);font-weight:600}
+#desk #nav .nav-cat-group{overflow:auto;max-height:clamp(130px,28vh,280px);scrollbar-width:thin;padding:2px 0 6px;margin-bottom:4px;border-left:2px solid var(--line);margin-left:18px;padding-left:4px}
+#desk #nav .nav-cat-group button{min-height:32px;font-size:calc(.9 * var(--ds));padding:4px 8px 4px 10px;gap:8px;margin-bottom:1px}
+#desk #nav .nav-cat-group .navnum{font-size:12px;color:var(--dim)}
+#desk #nav .nav-cat-manage{color:var(--accent);opacity:.85;margin-top:2px;border-top:1px dashed var(--line);border-radius:5px;padding-top:5px}
+#desk #nav .nav-cat-manage:hover{opacity:1}
+#desk #nav .nav-cat-manage svg{width:14px;height:14px}
+#desk #nav .nav-cat-empty{display:block;font-size:12px;color:var(--dim);padding:4px 10px}
 #desk .foot{display:flex;align-items:center;border-top:1px solid var(--line);gap:2px}
 #desk .foot .railbtn{margin:6px 0;padding:0 8px;gap:7px;flex:1}
 #desk #taskBar{grid-column:2;grid-row:2;display:flex;align-items:center;gap:18px;padding:0 24px;border-bottom:1px solid var(--line)}
@@ -134,7 +140,7 @@ body .section-title{display:flex;align-items:center;justify-content:space-betwee
   #desk main{grid-template-columns:var(--split) minmax(0,1fr)}
   body.rail-mini{--nav:66px}
   .rail-mini #desk #rail{padding-inline:9px}
-  .rail-mini #desk #rail :is(.trim,.navnum,.label,#categoryLinks,.railbtn span,#tabBtnCategories){display:none!important}
+  .rail-mini #desk #rail :is(.trim,.navnum,.label,.nav-cat-group,.nav-chevron,.railbtn span){display:none!important}
   .rail-mini #desk #rail button{justify-content:center}
   .rail-mini #desk .foot{flex-direction:column}
 }
@@ -200,11 +206,10 @@ body .section-title{display:flex;align-items:center;justify-content:space-betwee
 }
 @media(max-height:780px){
   #desk #nav button{min-height:35px;margin-bottom:1px}
-  #desk #categoryLinks button{min-height:31px}
+  #desk #nav .nav-cat-group button{min-height:30px}
   #desk #nav .label{padding-block:7px}
   #desk #rail{padding-top:10px}
-  #desk #nav #tabBtnCategories{margin-top:4px}
-}
+  }
 
 /* 议程以事件名称为主，次要操作放在行内菜单。 */
 #tabSchedule .sch-day-rail{padding:10px 5px;top:calc(var(--top) + 10px)}
@@ -297,7 +302,7 @@ body #omniboxPanel.is-open~#taskCreatedNotice:not([hidden]){top:auto;bottom:10px
 @media(min-width:1000px) and (max-width:1150px){
   body{--nav:62px}
   #desk #rail:not(.open){display:flex;padding-inline:8px}
-  #desk #rail:not(.open) :is(.trim,.navnum,.label,#categoryLinks,.railbtn span,#tabBtnCategories){display:none!important}
+  #desk #rail:not(.open) :is(.trim,.navnum,.label,.nav-cat-group,.nav-chevron,.railbtn span){display:none!important}
   #desk #rail:not(.open) button{justify-content:center}
 }
 @media(min-width:801px) and (max-width:980px){
