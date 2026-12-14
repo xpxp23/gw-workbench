@@ -3319,13 +3319,6 @@
         </div>
 
         <div class="pill-group">
-          <div class="browse-mode-switch wb-min-only" title="附件速查布局">
-            <button id="minLayoutListBtn" onclick="setMinLayout('list')"><svg class="ico ico-sm"><use href="#ico-list"/></svg> 清单</button>
-            <button id="minLayoutGridBtn" onclick="setMinLayout('grid')"><svg class="ico ico-sm"><use href="#ico-grid"/></svg> 双栏</button>
-          </div>
-          <button class="btn btn-sm wb-min-only" id="btnFoldAllMin" onclick="toggleAllMinFold()" title="把所有卡片收成一行标题，先扫标题再展开">
-            <svg class="ico ico-sm"><use href="#ico-chev-ud"/></svg> <span id="btnFoldAllMinLabel">全部收起</span>
-          </button>
           <button class="btn btn-sm wb-full-only" id="btnCollapseAll" onclick="toggleCollapseAllTasks()" title="折叠或展开当前页事项卡片（编辑模式下保存）"><svg class="ico ico-sm"><use href="#ico-chev-ud"/></svg> 本页折叠/展开</button>
         </div>
       </div>
@@ -3342,7 +3335,7 @@
           <option value="title_asc">排序 · 事项名称</option>
         </select>
         <button class="btn btn-xs" onclick="openMobileDigestModal()" title="按手机竖屏/汇报模板一键预览并复制待办摘要（不生成文件）">📱 待办摘要</button>
-        <div class="min-quick-bar wb-min-only" id="minQuickBar">
+        <div class="min-quick-bar" id="minQuickBar">
           <div class="min-quick-search">
             <svg class="ico ico-sm"><use href="#ico-search"/></svg>
             <input type="text" id="minQuickFilterInput" aria-label="筛选当前待办" placeholder="筛选事项、文件名或文号" oninput="if(!event.isComposing)handleMinQuickFilter()" oncompositionend="handleMinQuickFilter()" />
@@ -3430,7 +3423,7 @@
             </div>
             <div id="shelfScopes" role="group" aria-label="资料范围">
               <button data-s="scope" data-v="all">全部</button><button data-s="scope" data-v="pin">常用</button>
-              <button data-s="scope" data-v="recent">最近看过</button><button data-s="scope" data-v="quick">随手存</button>
+              <button data-s="scope" data-v="recent">最近看过</button>
             </div>
             <div id="shelfKindBar" role="group" aria-label="按内容类型快筛">
               <button data-s="kind" data-v="" aria-pressed="true">全部类型</button>
@@ -3463,25 +3456,12 @@
         <div class="pill-group">
           <input type="text" id="libQuickFilterInput" class="form-control" style="width:200px" placeholder="文件名、归属或文号" aria-label="筛选材料库" oninput="if(!event.isComposing)debouncedRenderLibrary()" oncompositionend="debouncedRenderLibrary()" />
           <div id="libEditActions" style="display:inline-flex;gap:6px;flex-wrap:wrap;">
-            <button class="btn btn-sm" onclick="openScanLocalDirModal()">扫描本机历史目录</button>
             <button class="btn btn-sm" onclick="openOnlineEditorNewStandalone()">在线新建材料</button>
             <button class="btn btn-primary" onclick="openUploadLibraryModal()">上传文件</button>
           </div>
         </div>
       </div>
       <div class="library-layout">
-        <aside class="cat-sidebar" id="libCatPanel">
-          <div style="display:flex;align-items:center;justify-content:space-between;">
-            <strong style="font-size:13.5px;">文件分类</strong>
-            <button class="btn btn-xs" id="libCatToggle" aria-controls="libCategoryList" aria-expanded="false"
-                onclick="this.setAttribute('aria-expanded', document.getElementById('libCatPanel').classList.toggle('is-open'))">
-              目录：<span id="libCatCurrent">全部</span> ▾
-            </button>
-            <button class="btn btn-xs btn-primary" onclick="createScopeCategoryPrompt('task')" id="btnNewCat">+ 新建</button>
-          </div>
-          <ul class="cat-list" id="libCategoryList"></ul>
-        </aside>
-
         <div>
           <div class="filter-bar" style="background:var(--surface);padding:9px 12px;border-radius:var(--radius);border:1px solid var(--border);">
             <div class="pill-group" id="libRolePills">
@@ -3491,24 +3471,30 @@
               <button class="filter-pill" onclick="setLibRoleFilter('incoming', this)">来文原件</button>
               <button class="filter-pill" onclick="setLibRoleFilter('reported', this)">已报送版本</button>
               <button class="filter-pill" onclick="setLibRoleFilter('shelf', this)">资料库文件</button>
-              <button class="filter-pill" onclick="setLibRoleFilter('historical', this)">历史公文归档</button>
             </div>
+            <span id="libActiveCatChip" class="lib-active-cat-chip" hidden></span>
           </div>
 
           <div class="batch-bar" id="libBatchBar">
             <div>
               已选 <strong id="batchSelectedCount">0</strong> 份
               <span id="libSelectionScope" role="status"></span>
-              <button class="btn btn-xs" style="margin-left:8px;" onclick="clearLibSelection()">清空全部选择</button>
+              <button class="btn btn-xs" style="margin-left:8px;" onclick="clearLibSelection()">清空</button>
             </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-              <select aria-label="批量移动到" id="batchMoveCatSelect" class="form-control" style="padding:2px 8px;font-size:12px;width:auto;"></select>
-              <button class="btn btn-xs btn-primary" onclick="executeBatchMoveCat()">批量移入该目录</button>
-              <button class="btn btn-xs" onclick="executeBatchAddTags()">批量加标签</button>
-              <button class="btn btn-xs" onclick="executeBatchStar()">⭐ 设为常用范文</button>
-              <button class="btn btn-xs batch-download" id="compareFiles" hidden onclick="compareDocuments(...STATE.libSelectedIds)">对照两份材料</button>
-              <button class="btn btn-xs btn-success batch-download" onclick="executeBatchDownloadZip()">批量打包下载 (.zip)</button>
-              <button class="btn btn-xs btn-danger-ghost" onclick="executeBatchDelete()">批量移除</button>
+              <select aria-label="移至分类" id="batchMoveCatSelect" class="form-control" style="padding:2px 8px;font-size:12px;width:auto;"></select>
+              <button class="btn btn-xs btn-primary" onclick="executeBatchMoveCat()">移至分类</button>
+              <button class="btn btn-xs" onclick="executeBatchStar(true)">⭐ 设为范文</button>
+              <button class="btn btn-xs" onclick="executeBatchStar(false)">取消范文</button>
+              <button class="btn btn-xs btn-success batch-download" onclick="executeBatchDownloadZip()">打包下载</button>
+              <button class="btn btn-xs btn-danger-ghost" onclick="executeBatchDelete()">移除</button>
+              <details class="batch-more-menu" id="libBatchMore">
+                <summary class="btn btn-xs">更多 ▾</summary>
+                <div class="batch-more-pop">
+                  <button class="btn btn-xs" onclick="closeLibBatchMore();executeBatchAddTags()">批量加标签</button>
+                  <button class="btn btn-xs batch-download" id="compareFiles" hidden onclick="closeLibBatchMore();compareDocuments(...STATE.libSelectedIds)">对照两份材料</button>
+                </div>
+              </details>
             </div>
           </div>
 
@@ -3566,7 +3552,7 @@
       <div class="section-title"><h1>统计与总结</h1></div>
       <div style="background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:18px;box-shadow:var(--shadow);">
         <h3>工作汇总</h3>
-        <p class="period-help">收文、办结、进展分别按事项计数。报送只计有效回执。跨期仍在办反映当前状态。随手存转为正式存档后计入。</p>
+        <p class="period-help">收文、办结、进展分别按事项计数。报送只计有效回执。跨期仍在办反映当前状态。资料库全部资料均计入。</p>
         <div class="period-controls">
           <select id="summaryPreset" class="form-control" aria-label="统计周期" onchange="choosePeriod(this.value)">
             <option value="week">本周</option><option value="month" selected>本月</option>
@@ -3796,7 +3782,6 @@
       <div class="quick-options">
         <input type="date" id="quickDate" class="form-control" aria-label="资料日期">
         <label><input type="checkbox" id="quickPin"> 加入常用</label>
-        <label><input type="checkbox" id="quickRegular" checked> 计入汇总</label>
       </div>
       <details id="quickExtras"><summary>关联事项、分类与标签</summary>
         <select class="form-control" id="quickTask" aria-label="关联事项"></select>
@@ -4554,7 +4539,7 @@
         <div class="shortcut-row"><span>搜索结果上下选择</span><span><span class="kbd-key">↑</span> <span class="kbd-key">↓</span> + <span class="kbd-key">Enter</span></span></div>
         <div class="shortcut-row"><span>随手存</span><span class="kbd-key">Q</span></div>
         <div class="shortcut-row"><span>收文登记</span><span class="kbd-key">N</span></div>
-        <div class="shortcut-row"><span>切换清单和附件速查</span><span class="kbd-key">M</span></div>
+        <div class="shortcut-row"><span>切换清单和卡片视图</span><span class="kbd-key">M</span></div>
         <div class="shortcut-row"><span>重命名抽屉当前文件</span><span class="kbd-key">F2</span></div>
         <div class="shortcut-row"><span>保存正在编辑的草稿</span><span class="kbd-key">Ctrl+S</span></div>
         <div class="shortcut-row"><span>按左侧顺序切换栏目</span><span class="kbd-key">Alt+1 ~ 9</span></div>
@@ -5632,8 +5617,8 @@
     }
 
     function renderCategorySelectors() {
-      // 【待办】只显示收文办理分类；90_ 前缀（如 90_历史资料）只在【公文与材料库】出现
-      const taskCats = (STATE.categories || []).filter(c => !/^90_/.test(c));
+      // 4.2.0: 所有栏目共用统一业务分类列表，不再隐藏 90_ 前缀
+      const taskCats = (STATE.categories || []);
       const wbSel = document.getElementById('wbCatFilter');
       const currentVal = wbSel.value;
       wbSel.innerHTML = `<option value="">所有业务分类</option>` +
@@ -6834,10 +6819,6 @@
         Desk.render(page, list, options, pager);
       } else if (!page.length) {
         container.innerHTML = taskEmptyHtml();
-      } else if (STATE.browseMode === 'minimal') {
-        renderMinimalBrowse(page, list);
-      } else if (STATE.taskViewMode === 'table') {
-        renderTasksTable(container, page);
       } else {
         container.innerHTML = '<div class="tasks-grid">' + page.map(buildSingleTaskCardHtml).join('') + '</div>';
       }
@@ -8561,12 +8542,10 @@
     }
 
     async function renderLibrary() {
-      const catListEl = document.getElementById('libCategoryList');
       const tbody = document.getElementById('libraryTableBody');
-      if (!catListEl || !tbody) return;
+      if (!tbody) return;
 
       document.getElementById('libEditActions').style.display = STATE.can_edit ? 'inline-flex' : 'none';
-      document.getElementById('btnNewCat').style.display = STATE.can_edit ? 'inline-flex' : 'none';
 
       const mySeq = ++_libFetchSeq;
       const kw = (document.getElementById('libQuickFilterInput')?.value || '').trim();
@@ -8619,47 +8598,17 @@
       const libBadge = document.getElementById('libCountBadge');
       if (libBadge) libBadge.textContent = totalAll;
 
-      const catCounts = STATE.documents_category_counts || {};
-      let catHtml = `
-        <li class="cat-item ${STATE.libCategoryFilter === '' ? 'active' : ''}" onclick="selectLibCategory('')">
-          <span>全部目录</span>
-          <span class="badge badge-routine">${totalAll}</span>
-        </li>
-      `;
-      (STATE.categories || []).forEach(cat => {
-        const count = catCounts[cat] || 0;
-        catHtml += `
-          <li class="cat-item ${STATE.libCategoryFilter === cat ? 'active' : ''}"
-              onclick="selectLibCategory('${escapeJsAttr(cat)}')"
-              ondragover="event.preventDefault(); this.classList.add('drag-target');"
-              ondragleave="this.classList.remove('drag-target');"
-              ondrop="handleDropDocToCategory(event, '${escapeJsAttr(cat)}')">
-            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(cat)}</span>
-            <div style="display:flex;align-items:center;gap:4px;">
-              ${STATE.can_edit ? `
-                <span class="cat-ops" onclick="event.stopPropagation();">
-                  <button class="btn btn-xs" style="padding:1px 5px;" onclick="renameScopeCategoryPrompt('task', '${escapeJsAttr(cat)}')" title="重命名或合并此物理分类文件夹" aria-label="重命名">${ico('edit')}</button>
-                  ${categoryDeleteButton("task", cat)}
-                </span>
-              ` : ''}
-              <span class="badge badge-routine">${count}</span>
-            </div>
-          </li>
-        `;
-      });
-      catListEl.innerHTML = catHtml;
-      catListEl.querySelectorAll('.cat-item').forEach(item => {
-        item.tabIndex = 0;
-        item.title = item.firstElementChild.textContent.trim();
-        item.addEventListener('keydown', event => {
-          if (event.target === item && (event.key === ' ' || event.key === 'Enter')) {
-            event.preventDefault();
-            item.click();
-          }
-        });
-      });
-
-      document.getElementById('libCatCurrent').textContent = STATE.libCategoryFilter || '全部';
+      const activeCatChip = document.getElementById('libActiveCatChip');
+      if (activeCatChip) {
+        if (STATE.libCategoryFilter) {
+          activeCatChip.hidden = false;
+          activeCatChip.innerHTML = `分类：${escapeHtml(STATE.libCategoryFilter.replace(/^\d+_/, ''))} <button type="button" onclick="selectLibCategory('')" aria-label="清除分类筛选" title="查看全部目录">×</button>`;
+        } else {
+          activeCatChip.hidden = true;
+          activeCatChip.innerHTML = '';
+        }
+      }
+      if (window.Desk) Desk.drawNav();
       document.getElementById('libPageInfo').textContent = `共 ${total} 份文件`;
       document.getElementById('libPageNumText').textContent = `${STATE.libPage} / ${totalPages}`;
       document.getElementById('libBatchBar').classList.toggle('read-only', !STATE.can_edit);
@@ -8760,8 +8709,6 @@
 
     function selectLibCategory(cat) {
       STATE.libCategoryFilter = cat;
-      document.getElementById('libCatPanel').classList.remove('is-open');
-      document.getElementById('libCatToggle').setAttribute('aria-expanded', 'false');
       STATE.libPage = 1;
       if (window.Desk) Desk.drawNav();
       renderLibrary();
@@ -8777,7 +8724,7 @@
 
     async function handleDropDocToCategory(ev, targetCat) {
       ev.preventDefault();
-      ev.currentTarget.classList.remove('drag-target');
+      ev.currentTarget?.classList?.remove('drag-target');
       const docId = parseInt(ev.dataTransfer.getData('text/plain'));
       if (!docId || !targetCat || !STATE.can_edit) return;
       const doc = getFilteredLibraryDocs().find(item => item.id === docId);
@@ -8890,15 +8837,21 @@
       showToast(`已为 ${ids.length} 份文件批量添加标签`);
     }
 
-    async function executeBatchStar() {
+    function closeLibBatchMore() {
+      const el = document.getElementById('libBatchMore');
+      if (el) el.open = false;
+    }
+
+    async function executeBatchStar(starred = true) {
       const ids = Array.from(STATE.libSelectedIds);
+      if (!ids.length) return;
       await apiFetch('/api/docs/batch', {
         method: 'POST',
-        body: JSON.stringify({ doc_ids: ids, action: 'star', value: true })
+        body: JSON.stringify({ doc_ids: ids, action: 'star', value: !!starred })
       });
       clearLibSelection();
       await loadBootstrap();
-      showToast(`⭐ 已将 ${ids.length} 份文件设为常用范文`);
+      showToast(starred ? `⭐ 已将 ${ids.length} 份文件设为常用范文` : `已取消 ${ids.length} 份文件的常用范文标记`);
     }
 
     function executeBatchDownloadZip() {

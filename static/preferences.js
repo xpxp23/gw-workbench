@@ -8,10 +8,10 @@ const sections = {
   archives:['资料库','book','Archives'],
   library:['全部文件','files','Library'], archived:['已办结事项','done','Archived'],
   recurring:['定期报送','clock','Recurring'],
-  summary:['统计与总结','chart','Summary'], quick:['随手存','save','Quick'],
+  summary:['统计与总结','chart','Summary'],
   all:['全部事项','list','All'], memories:['记忆与规则','book','Memories']
 };
-const views = {queue:'清单',card:'卡片',table:'台账',files:'附件速查'};
+const views = {queue:'清单',card:'卡片'};
 const creates = {intake:'收文登记',schedule:'新建日程',quick:'随手存',archives:'存资料'};
 const tools = {day:'日期',refresh:'刷新',zoom:'大字阅读',theme:'护眼模式',quick:'随手存',sync:'同步资料',root:'本地资料库'};
 const keys = Object.keys(sections);
@@ -25,7 +25,7 @@ const choices = {
   sort: SORT_LABELS
 };
 const defaults = {
-  order:keys, hidden:['quick','memories','all'], names:{}, tools:['day','refresh','zoom','theme','quick'],
+  order:keys, hidden:['memories','all'], names:{}, tools:['day','refresh','zoom','theme','quick'],
   start:'active', view:'queue', primary:'intake', width:'198', split:'40', tone:'jade',
   range:'upcoming', drop:'intake', sort:'deadline_asc', large:false, dense:false, counts:true,
   cats:true, collapsed:false, calendar:true, short:true, logs:true
@@ -40,6 +40,8 @@ function normalize(value){
     if(v.names?.records&&!v.names.archives)v.names={...v.names,archives:v.names.records};
   }
   for(const key of ['start','primary'])if(v[key]==='records')v[key]='archives';
+  if(v.start==='quick')v.start='archives';
+  if(v.view==='table'||v.view==='files')v.view='queue';
   for(const [key,opts] of Object.entries(choices)){
     if(Object.prototype.hasOwnProperty.call(opts,v[key]))p[key]=String(v[key]);
   }

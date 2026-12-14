@@ -577,3 +577,22 @@ body.dark-mode #desk #queueFind{background:var(--surface)}
   #shelfLayout{--fs:16px}
   .large-text #shelfLayout{--fs:18px}
 }
+
+/* v4.2.0: 事项顶栏状态分段切换、侧栏拖拽落位与全部文件单栏全宽 */
+#desk #taskBar .task-status-seg{display:inline-flex;align-items:center;gap:2px;padding:3px;border-radius:8px;background:var(--bg);flex:none}
+#desk #taskBar .task-status-seg button{border:none;border-radius:6px;font-size:13.5px;padding:4px 11px;min-height:28px;background:transparent;color:var(--sub);cursor:pointer;font-weight:500}
+#desk #taskBar .task-status-seg button:hover{color:var(--accent)}
+#desk #taskBar .task-status-seg button[aria-pressed=true]{color:var(--primary);background:var(--surface);box-shadow:0 1px 3px #15333f24;font-weight:600}
+#desk #nav .nav-cat-group button.is-drop-target{background:var(--pale);color:var(--accent);outline:2px dashed var(--accent);outline-offset:-2px}
+#tabLibrary .library-layout{display:block!important;grid-template-columns:none!important}
+.lib-active-cat-chip{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:999px;background:var(--primary-soft);color:var(--primary);font-size:12.5px;font-weight:600}
+.lib-active-cat-chip button{border:none;background:transparent;color:inherit;cursor:pointer;padding:0 2px;font-size:14px;line-height:1}
+.batch-more-menu{position:relative;display:inline-block}
+.batch-more-menu summary{list-style:none;cursor:pointer}
+.batch-more-menu summary::-webkit-details-marker{display:none}
+.batch-more-menu .batch-more-pop{position:absolute;right:0;top:calc(100% + 4px);z-index:30;min-width:136px;padding:6px;border-radius:8px;background:var(--surface);border:1px solid var(--border);box-shadow:0 8px 24px rgba(15,35,45,.16);display:flex;flex-direction:column;gap:4px}
+.batch-more-menu .batch-more-pop button{width:100%;justify-content:flex-start;text-align:left}
+body.task-page:not(.task-list) #wbStatusPills,body.task-page:not(.task-list) #wbCompactStatus{display:none!important}
+@media(max-width:800px){
+  #desk #taskBar .task-status-seg button{padding:3px 7px;font-size:12.5px}
+}

@@ -126,15 +126,14 @@ DEFAULT_CATEGORIES = [
     "04_协助潍坊工作",
     "05_会议培训通知",
     "06_督查考核整改",
-    "90_历史资料",
 ]
 
-# 待办默认归入的分类（新收文最常见来源）
+# 待办默认归入的分类（仅用于兼容常量引用，实际运行动态取现有首个目录或未分类）
 DEFAULT_TASK_CATEGORY = "02_省及潍坊来文"
-# 资料库/历史上传默认归入的分类
-DEFAULT_LIBRARY_CATEGORY = "90_历史资料"
-# 只在【公文与材料库】展示、不在【待办】筛选里出现的分类前缀
-LIBRARY_ONLY_PREFIX = "90_"
+# 独立上传文件默认归入的分类（不再强制创建 90_历史资料）
+DEFAULT_LIBRARY_CATEGORY = "未分类"
+# 保留常量兼容旧调用，4.2.0 起不再按前缀隐藏分类
+LIBRARY_ONLY_PREFIX = ""
 
 QUICK_ARCHIVE_CATEGORY = "随手存"
 DEFAULT_ARCHIVE_CATEGORIES = [
@@ -770,8 +769,12 @@ def _init_workbench_state(conn: sqlite3.Connection) -> None:
     conn.execute(
         "CREATE TABLE IF NOT EXISTS workbench_state ("
         "id INTEGER PRIMARY KEY CHECK(id=1), generation TEXT NOT NULL, "
-        "revision INTEGER NOT NULL DEFAULT 0, fts_version INTEGER NOT NULL DEFAULT 0)"
+        "revision INTEGER NOT NULL DEFAULT 0, fts_version INTEGER NOT NULL DEFAULT 0, "
+        "categories_seeded INTEGER NOT NULL DEFAULT 0)"
     )
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(workbench_state)").fetchall()}
+    if "categories_seeded" not in cols:
+        conn.execute("ALTER TABLE workbench_state ADD COLUMN categories_seeded INTEGER NOT NULL DEFAULT 0")
     conn.execute(
         "INSERT OR IGNORE INTO workbench_state(id,generation) VALUES(1,lower(hex(randomblob(12))))"
     )
@@ -1095,11 +1098,27 @@ def init_db() -> None:
         _WORKSPACE_BINDING = None
         logger.error("工作区未连接，保留数据库，等待本机重新定位：%s", e)
         return
-    for cat in DEFAULT_CATEGORIES:
-        ensure_category_dir(ws_root, cat, scope="task")
     # 资料分类只随用户操作创建。保留既有目录、附件路径和外部脚本使用的 ID。
     for dirname in (ARCHIVE_ROOT_DIRNAME, RECORD_ROOT_DIRNAME):
         (ws_root / dirname).mkdir(parents=True, exist_ok=True)
+    # 4.2.0: 仅在全新空工作区首次初始化预设业务分类；既有工作区或删空后重启绝不复活模板目录。
+    with DB_LOCK, db_conn() as conn:
+        row = conn.execute("SELECT categories_seeded FROM workbench_state WHERE id=1").fetchone()
+        seeded = bool(row and row[0])
+        if not seeded:
+            existing_dirs = [
+                d.name for d in ws_root.iterdir()
+                if d.is_dir() and not d.name.startswith(".") and d.name not in RESERVED_TOP_DIRS
+            ]
+            has_data = (
+                conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0] > 0
+                or conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0] > 0
+            )
+            if not existing_dirs and not has_data:
+                for cat in DEFAULT_CATEGORIES:
+                    ensure_category_dir(ws_root, cat, scope="task")
+            conn.execute("UPDATE workbench_state SET categories_seeded=1 WHERE id=1")
+            conn.commit()
 
 
 def list_physical_categories(scope: str = "task") -> List[str]:
@@ -1110,15 +1129,20 @@ def list_physical_categories(scope: str = "task") -> List[str]:
             return []
         return sorted(d.name for d in base.iterdir() if d.is_dir() and not d.name.startswith("."))
     else:
-        for cat in DEFAULT_CATEGORIES:
-            if not (ws_root / cat).exists():
-                ensure_category_dir(ws_root, cat, scope="task")
+        if not ws_root.is_dir():
+            return []
         dirs = [
             d.name for d in ws_root.iterdir()
             if d.is_dir() and not d.name.startswith(".") and d.name not in RESERVED_TOP_DIRS
         ]
         dirs.sort()
-        return dirs if dirs else list(DEFAULT_CATEGORIES)
+        return dirs
+
+
+def get_fallback_task_category() -> str:
+    """动态取首个现有业务分类；若工作区无任何业务目录则落入未分类，绝不复活预设目录。"""
+    cats = list_physical_categories(scope="task")
+    return cats[0] if cats else "未分类"
 
 
 # ==================== 物理目录说明文件双向读写引擎 ====================
@@ -4481,7 +4505,7 @@ def spawn_task_from_recurring_rule(rule_id: int, force_manual: bool = False) -> 
             "issuing_org": rule["issuing_org"] or "",
             "priority": rule["priority"] or "重要",
             "deadline": _recurring_deadline(base, rule["deadline_offset_days"]),
-            "category": rule["category"] or DEFAULT_TASK_CATEGORY,
+            "category": rule["category"] or get_fallback_task_category(),
             "summary": rule["summary"] or f"周期性常态化工作（周期：{pkey}）",
             "checklist": json.loads(rule["checklist_json"] or "[]"),
             "initial_progress": hint,
@@ -5769,7 +5793,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                 "ip_whitelist": cfg.get("ip_whitelist", "") if can_edit else "",
                 "my_lan_ip": lan_ip_cached,
                 "categories": categories,
-                "default_categories": {"task": DEFAULT_CATEGORIES, "archive": [], "record": []},
+                "default_categories": {"task": [], "archive": [], "record": []},
                 "legacy_shelf_categories": DEFAULT_ARCHIVE_CATEGORIES + DEFAULT_RECORD_CATEGORIES,
                 "archive_categories": archive_categories,
                 "record_categories": record_categories,
@@ -6859,7 +6883,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                                          **source.metadata(ws_root, new_doc_id)})
                         return
                     else:
-                        cat = sanitize_filename(body.get("category") or DEFAULT_LIBRARY_CATEGORY)
+                        cat = sanitize_filename(body.get("category") or get_fallback_task_category())
                         if not _is_safe_subpath(ws_root / cat, ws_root):
                             raise text_editor.EditError("非法目录", 403)
                         cat_dir = ensure_category_dir(ws_root, cat, scope="task")
@@ -7322,7 +7346,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/docs/upload":
-            category = sanitize_filename(body.get("category") or DEFAULT_LIBRARY_CATEGORY)
+            category = sanitize_filename(body.get("category") or get_fallback_task_category())
             doc_role = body.get("doc_role") or "draft"
             tags = body.get("tags") or []
             files_list = body.get("files") or []
@@ -7637,7 +7661,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": "安全限制：仅允许本机操作本地目录扫描"}, status=403)
                 return
             src_dir_str = str(body.get("source_dir") or "").strip()
-            target_cat = sanitize_filename(body.get("category") or DEFAULT_LIBRARY_CATEGORY)
+            target_cat = sanitize_filename(body.get("category") or get_fallback_task_category())
             smart_auto_cat = bool(body.get("smart_auto_category", False))
             if not src_dir_str:
                 self._send_json({"error": "请输入本机文件夹路径"}, status=400)
@@ -7739,7 +7763,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
             src_file = ws_root / d_row["rel_path"]
             task_obj = create_task_record({
                 "raw_notice_text": d_row["extracted_text"] or "",
-                "category": d_row["category"] if d_row["category"] in list_physical_categories("task") else DEFAULT_TASK_CATEGORY,
+                "category": d_row["category"] if d_row["category"] in list_physical_categories("task") else get_fallback_task_category(),
                 "source_channel": "上级来文",
                 "auto_ai": True,
                 "reuse_doc_id": doc_id if d_row["task_id"] is None and d_row["archive_id"] is None and d_row["record_id"] is None else None,
@@ -7801,7 +7825,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                         """,
                         (
                             title_tpl,
-                            sanitize_filename(body.get("category") or DEFAULT_TASK_CATEGORY),
+                            sanitize_filename(body.get("category") or get_fallback_task_category()),
                             body.get("source_channel") or "上级来文",
                             body.get("issuing_org") or "",
                             body.get("priority") or "重要",
@@ -8706,12 +8730,8 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                         if t_cnt > 0 or d_cnt > 0:
                             self._send_json({"error": f"分类【{cat_name}】下仍有 {t_cnt} 项工作和 {d_cnt} 份文件，请先点击【重命名/合并】将其归入其他目录后再删除"}, status=400)
                             return
-                defaults = {"task": DEFAULT_CATEGORIES, "archive": [], "record": []}
-                if scope not in defaults or cat_name in RESERVED_TOP_DIRS:
+                if scope not in ("task", "archive", "record") or cat_name in RESERVED_TOP_DIRS:
                     self._send_json({"error": "无效的分类或系统保留目录"}, status=400)
-                    return
-                if cat_name in defaults[scope]:
-                    self._send_json({"error": "预设分类会随启动自动创建，不能删除。"}, status=409)
                     return
                 if cat_dir.is_symlink() or not _is_safe_subpath(cat_dir, ws_root) or not cat_dir.is_dir():
                     self._send_json({"error": "分类目录不存在或当前不可用"}, status=409)

@@ -68,7 +68,7 @@ function folders(){
 }
 function syncCategorySelect(){
   const opts=folders().map(c=>[cleanCatName(c),c]);
-  if(items().some(a=>!a.folder&&!a.is_quick))opts.push(['未分类',UNCATEGORIZED]);
+  if(items().some(a=>!a.folder))opts.push(['未分类',UNCATEGORIZED]);
   options($('shelfCategory'),opts,'所有分类');
 }
 function folderRows(){
@@ -81,7 +81,7 @@ function folderRows(){
   }
   const desc=$('catManagerDesc'), createBtn=$('catManagerCreateBtn');
   if(catManagerTab==='task'){
-    if(desc)desc.textContent='用于「在办事项」「已办结事项」和「全部文件」。重命名或合并会同步移动本地目录，预设分类不可删除。';
+    if(desc)desc.textContent='用于「在办事项」「已办结事项」「全部事项」和「全部文件」。重命名或合并会同步移动本地目录，空分类均可删除。';
     if(createBtn){createBtn.textContent='＋ 新建业务分类';createBtn.onclick=()=>createScopeCategoryPrompt('task').catch(err=>showToast(err.message));}
     const cats=STATE.categories||[], docCounts=STATE.documents_category_counts||{};
     for(const name of cats){
@@ -128,7 +128,7 @@ function refresh(){
   syncCategorySelect();
   const months=[...new Set(items().map(a=>a.date.slice(0,7)).filter(Boolean))].sort().reverse();
   options($('shelfMonth'),months.map(m=>[m,m]),'全部月份');
-  if(STATE.quickOnly)scope='quick';
+  STATE.quickOnly=false;
   if(restorePosition){
     const saved=restorePosition;
     scope=saved.scope;query.value=saved.q;limit=saved.limit;
@@ -145,7 +145,7 @@ function snapshot(){
 }
 function restore(pos){
   restorePosition=pos;
-  STATE.quickOnly=pos.scope==='quick';
+  STATE.quickOnly=false;
   DIRTY_TABS.archives=true;
 }
 function setOptions(on){
@@ -154,15 +154,15 @@ function setOptions(on){
 }
 function reset(newScope='all'){
   scope=newScope;query.value='';words=[];hits={};searchSeq++;clearTimeout(searchTimer);looking=false;
-  STATE.quickOnly=scope==='quick';restorePosition=null;
+  STATE.quickOnly=false;restorePosition=null;
   for(const id of ['shelfMonth','shelfCategory','shelfKind'])$(id).value='';
   limit=pageSize;list.scrollTop=0;setOptions(false);
 }
 function navigate(key){
-  const quick=key==='quick';
-  if(quick||scope==='quick'&&(!WorkspacePrefs.prefs.hidden.includes('quick')||isActive())){
-    reset(quick?'quick':'all');DIRTY_TABS.archives=true;
-  }else if(isActive()&&$('shelfCategory').value){
+  if(key==='quick'){
+    return selectCategory(UNCATEGORIZED);
+  }
+  if(isActive()&&$('shelfCategory').value){
     $('shelfCategory').value='';list.scrollTop=0;limit=pageSize;DIRTY_TABS.archives=true;
   }
   if(isActive()&&(narrow.matches||viewPrefs.grid))readMode(false);
@@ -188,10 +188,10 @@ async function open(key){
   await switchMainTab('archives');
 }
 function match(item){
-  if(scope==='pin'&&!item.is_pinned||scope==='quick'&&!item.is_quick||scope==='recent'&&!historyKeys.includes(item.key))return false;
+  if(scope==='pin'&&!item.is_pinned||scope==='recent'&&!historyKeys.includes(item.key))return false;
   const kind=$('shelfKind').value,cat=$('shelfCategory').value,month=$('shelfMonth').value;
   if(kind&&(kind==='text'?item.files.length:!item.types.has(kind)))return false;
-  if(cat===UNCATEGORIZED){if(item.folder||item.is_quick)return false;}
+  if(cat===UNCATEGORIZED){if(item.folder)return false;}
   else if(cat&&item.category!==cat&&item.folder!==cat)return false;
   if(month&&!item.date.startsWith(month))return false;
   if(!words.length||hits[item.key])return true;
@@ -209,7 +209,7 @@ function sortItems(a,b){
 function controls(){
   const cat=$('shelfCategory').value, kind=$('shelfKind').value;
   root.querySelector('h1').textContent=cat?(cat===UNCATEGORIZED?'未分类':cleanCatName(cat)):WorkspacePrefs.label('archives');
-  $('shelfNew').textContent=scope==='quick'?'＋ 随手存':'＋ 存资料';
+  $('shelfNew').textContent='＋ 存资料';
   $('shelfCount').textContent=looking?'查找中…':visible.length+' 条';
   for(const b of $('shelfScopes').children)b.setAttribute('aria-pressed',String(b.dataset.v===scope));
   if($('shelfKindBar')){
@@ -223,7 +223,7 @@ function controls(){
   const labels=[['Kind',kinds[kind]],['Month',$('shelfMonth').value],['Category',catLabel]];
   $('shelfChips').innerHTML=labels.filter(([,name])=>name).map(([k,name])=>action('clear',esc(name)+' ×',k)).join('');
   $('shelfFilters').classList.toggle('filtered',!!$('shelfChips').childElementCount);
-  STATE.quickOnly=scope==='quick';
+  STATE.quickOnly=false;
   Desk.drawNav();
 }
 function filter(search=false,reload=false){
@@ -454,7 +454,7 @@ function paint(a,y=0){
   reader.innerHTML=`<div class="shelf-paper">
     <div class="shelf-line shelf-top">
       ${action('back',viewPrefs.grid?'‹ 返回总览':'‹ 列表','','shelf-back')}
-      <time>${ico('calendar')} ${esc(a.date)}</time>${a.is_quick?'<span class="shelf-quick">随手存</span>':''}
+      <time>${ico('calendar')} ${esc(a.date)}</time>
       <div class="shelf-line shelf-ops">
         ${edit?action('agent','复制给 Agent'):''}
         ${edit?`<button data-s="pin" aria-pressed="${a.is_pinned}" class="btn" title="${a.is_pinned?'移出常用':'加入常用'}">${ico('pin')}${a.is_pinned?'已加入常用':'常用'}</button>`:''}
@@ -539,7 +539,7 @@ function formData(ed){
     category:$('shelfCat').value.trim()||'未分类',tags:$('shelfTags').value.trim(),
     linked_task_id:Number($('shelfTask').value)||null,[item.record?'content_md':'notes_md']:$('shelfText').value};
   if(!item.record){
-    values.is_quick=!$('shelfRegular').checked;
+    values.is_quick=false;
     values.linked_record_id=Number($('shelfLink').value)||null;
   }
   return values;
@@ -574,8 +574,7 @@ function edit(){
       <label>关联事项<select class="form-control" id="shelfTask"></select></label>
       <label>分类（可留空）<input class="form-control" list="shelfFolders" id="shelfCat" value="${esc(a.folder)}"></label>
       <label>标签<input class="form-control" id="shelfTags" placeholder="空格分隔" value="${esc(a.tags.join(' '))}"></label>
-      ${!a.record?`<label ${STATE.important_records.length?"":"hidden"}>关联历史资料<select class="form-control" id="shelfLink"></select></label>
-        <label class="shelf-line"><input type="checkbox" id="shelfRegular" ${a.is_quick?'':'checked'}> 计入工作汇总</label>`:''}
+      ${!a.record?`<label ${STATE.important_records.length?"":"hidden"}>关联重要记录<select class="form-control" id="shelfLink"></select></label>`:''}
     </div></div>`;
   $('shelfText').value=a.text;
   taskOptions($('shelfTask'),a.linked_task_id);
@@ -683,7 +682,7 @@ function updateSearch(){
 async function handle(b){
   const op=b.dataset.s,v=b.dataset.v,a=current;
   switch(op){
-    case 'new':return QuickStore.open(null,{quick:scope==='quick',category:$('shelfCategory').value});
+    case 'new':return QuickStore.open(null,{quick:false,category:$('shelfCategory').value});
     case 'filter':return setOptions($('shelfOptions').hidden);
     case 'organize':return openCategoryManager('archive');
     case 'toggleDense':
@@ -823,13 +822,13 @@ root.addEventListener('drop',e=>{
   e.preventDefault();clearDrop();
   if(!STATE.can_edit||!e.dataTransfer.files.length)return;
   if(reader.contains(e.target)&&current&&!editor)append(current.key,Array.from(e.dataTransfer.files));
-  else QuickStore.open(e.dataTransfer.files,{quick:scope==='quick'});
+  else QuickStore.open(e.dataTransfer.files,{quick:false,category:currentCategory()});
 });
 document.addEventListener('paste',e=>{
   if(!isActive()||!STATE.can_edit||activeLayer()||(!root.contains(e.target)&&e.target!==document.body)||!e.clipboardData?.files?.length||e.defaultPrevented||editor)return;
   if(!current||narrow.matches&&!$('shelfLayout').classList.contains('is-reading')||e.target===query){
     if(!root.contains(e.target)&&e.target!==document.body)return;
-    e.preventDefault();QuickStore.open(e.clipboardData.files,{quick:scope==='quick'});return;
+    e.preventDefault();QuickStore.open(e.clipboardData.files,{quick:false,category:currentCategory()});return;
   }
   e.preventDefault();append(current.key,Array.from(e.clipboardData.files));
 });
@@ -837,7 +836,7 @@ return {items,indexChanged,navigate,selectCategory,currentCategory,openCategoryM
   editing:()=>!!editor,selected:()=>current,
   created(a){
     if(!isActive()||editor)return;
-    reset(a.is_quick?'quick':'all');
+    reset('all');
     target='a'+a.id;remember(target);needingScroll=true;readMode(true);
   }};
 })();

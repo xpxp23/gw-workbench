@@ -30,6 +30,11 @@ document.body.insertAdjacentHTML('afterbegin', `<div id="desk">
 </aside>
 <div id="taskBar">
 <h1 id="heading"></h1>
+<div id="taskStatusSeg" class="task-status-seg" role="group" aria-label="事项状态">
+<button type="button" data-a="statusSeg" data-v="active" aria-pressed="true">在办</button>
+<button type="button" data-a="statusSeg" data-v="archived" aria-pressed="false">已办结</button>
+<button type="button" data-a="statusSeg" data-v="all" aria-pressed="false">全部</button>
+</div>
 <div class="row right" id="taskActions">
 <button class="btn" id="batchMode" data-a="batch">批量</button>
 <button class="btn" id="taskFilter" data-a="quick" data-icon="filter" aria-expanded="false">筛选</button>
@@ -90,7 +95,7 @@ const colors = ['#408479','#c2874f','#6485ac','#9077aa','#5b8192'];
 const button = (a,label,v='',cls='link') =>
   `<button type="button" class="${cls}" data-a="${a}" data-v="${esc(String(v))}">${label}</button>`;
 const taskViews=['active','archived','all'];
-const catSections=['active','archives','library','archived'];
+const catSections=['active','archives','library','archived','all'];
 const positions = new Map();
 const pop=$('deskPop');
 let trigger, lastFilter='active', lastCat='', navSignature='', expandedGroup='active', lastActiveGroup='';
@@ -105,25 +110,27 @@ function enter(tab,ready){
   if(y&&ready)Promise.resolve(ready).then(()=>{if(tab===STATE.activeMainTab)window.scrollTo(0,y);});
 }
 function taskMode(){
-  STATE.browseMode=view==='files'?'minimal':'full';
-  STATE.taskViewMode=view==='table'?'table':'card';
+  if(!Object.keys(views).includes(view))view='queue';
+  STATE.browseMode='full';
+  STATE.taskViewMode='card';
   applyBrowseModeChrome();
 }
 function start(){
-  const page=(!STATE.can_edit&&!STATE.is_localhost)?'library':prefs.start;
-  if(page==='quick')STATE.quickOnly=true;
+  const page=(!STATE.can_edit&&!STATE.is_localhost)?'library':(prefs.start==='quick'?'archives':prefs.start);
+  STATE.quickOnly=false;
   if(taskViews.includes(page)){
     STATE.taskStatusFilter=page;
     return switchMainTab('workbench');
   }
-  return switchMainTab(page==='quick'?'archives':page);
+  return switchMainTab(page);
 }
 function sync(){
   document.body.classList.toggle('task-list',active());
   document.body.classList.toggle('task-page',isTask());
   $('main').hidden=!active();
   $('taskBar').hidden=!isTask();
-  $('taskActions').hidden=!active();
+  $('taskActions').hidden=!isTask();
+  $('dense').hidden=!active();
   root.toggleAttribute('inert',$('omniboxPanel').classList.contains('is-open'));
   for(const el of root.querySelectorAll('[data-tool]')){
     const k=el.dataset.tool;
@@ -138,10 +145,9 @@ function sync(){
   drawNav();
 }
 function navCategoriesFor(k){
-  if(k==='active'||k==='archived'){
-    const isArch=k==='archived';
+  if(k==='active'||k==='archived'||k==='all'){
     return Array.from($('wbCatFilter').options).slice(1).map(o=>{
-      const cnt=STATE.tasks.filter(t=>(isArch?t.status==='archived':t.status!=='archived')&&t.category===o.value).length;
+      const cnt=STATE.tasks.filter(t=>(k==='all'?true:k==='archived'?t.status==='archived':t.status!=='archived')&&t.category===o.value).length;
       return {value:o.value,label:category(o.value),title:o.value,count:cnt};
     });
   }
@@ -150,7 +156,7 @@ function navCategoriesFor(k){
     const list=(window.Shelf?Shelf.folders():[]).map(name=>({
       value:name,label:category(name),title:name,count:items.filter(a=>a.folder===name).length
     }));
-    const uncat=items.filter(a=>!a.folder&&!a.is_quick).length;
+    const uncat=items.filter(a=>!a.folder).length;
     if(uncat)list.push({value:'__uncategorized__',label:'未分类',title:'未分类',count:uncat});
     return list;
   }
@@ -164,8 +170,7 @@ function navCategoriesFor(k){
 }
 function drawNav(){
   const cat=$('wbCatFilter').value, status=STATE.taskStatusFilter;
-  const key=isTask()?(['archived','all'].includes(status)?status:'active'):
-    STATE.activeMainTab==='archives'&&STATE.quickOnly?'quick':STATE.activeMainTab;
+  const key=isTask()?(['archived','all'].includes(status)?status:'active'):STATE.activeMainTab;
   if(key!==lastActiveGroup){
     lastActiveGroup=key;
     expandedGroup=catSections.includes(key)?key:'';
@@ -176,7 +181,7 @@ function drawNav(){
     active:STATE.tasks.filter(t=>t.status!=='archived').length,
     archives:shelfItems.length,
     archived:STATE.tasks.filter(t=>t.status==='archived').length,
-    quick:STATE.archives.filter(a=>a.is_quick).length
+    all:STATE.tasks.length
   };
   const groupData=Object.fromEntries(catSections.map(k=>[k,navCategoriesFor(k)]));
   const signature=JSON.stringify([prefs.order,prefs.hidden,prefs.names,prefs.cats,prefs.counts,expandedGroup,groupData,STATE.can_edit]);
@@ -205,7 +210,7 @@ function drawNav(){
         const items=groupData[k]||[];
         const manageBtn=STATE.can_edit?`<button class="nav-cat-manage" data-a="manageCats" data-v="${k==='archives'?'archive':'task'}" title="新建、改名、合并或删除分类">${ico('edit')}<span class="trim">编辑分类</span></button>`:'';
         const rows=items.map((item,i)=>
-          `<button class="nav-cat-item" data-a="navCat" data-group="${k}" data-v="${esc(item.value)}" title="${esc(item.title)}"><span class="dot" style="--c:${colors[i%colors.length]}"></span><span class="trim">${esc(item.label)}</span>${item.count?`<span class="navnum">${item.count}</span>`:''}</button>`).join('');
+          `<button class="nav-cat-item" data-a="navCat" data-group="${k}" data-v="${esc(item.value)}" ${k==='library'?`data-drop-cat="${esc(item.value)}"`:''} title="${esc(item.title)}"><span class="dot" style="--c:${colors[i%colors.length]}"></span><span class="trim">${esc(item.label)}</span>${item.count?`<span class="navnum">${item.count}</span>`:''}</button>`).join('');
         const emptyHint=!items.length&&k==='archives'?'<span class="nav-cat-empty">暂无分类，点下方可新建</span>':'';
         parts.push(`<div class="nav-cat-group" data-group="${k}" ${isExpanded?'':'hidden'}>${rows}${emptyHint}${manageBtn}</div>`);
       }
@@ -219,12 +224,13 @@ function drawNav(){
   if($('navCntActive'))$('navCntActive').textContent=counts.active;
   if($('count-archives'))$('count-archives').textContent=counts.archives;
   if($('count-archived'))$('count-archived').textContent=counts.archived;
-  if($('count-quick'))$('count-quick').textContent=counts.quick;
+  if($('count-all'))$('count-all').textContent=counts.all;
   const shelfCat=window.Shelf?Shelf.currentCategory():'';
   const activeSub={
     active:isTask()&&!['archived','all'].includes(status)?cat:'',
     archived:isTask()&&status==='archived'?cat:'',
-    archives:STATE.activeMainTab==='archives'&&!STATE.quickOnly?shelfCat:'',
+    all:isTask()&&status==='all'?cat:'',
+    archives:STATE.activeMainTab==='archives'?shelfCat:'',
     library:STATE.activeMainTab==='library'?STATE.libCategoryFilter:''
   };
   const subChosen=railVisible&&prefs.cats&&expandedGroup&&activeSub[expandedGroup];
@@ -241,6 +247,9 @@ function drawNav(){
     if(chosen)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');
   });
   root.querySelector('.day').textContent = new Date().toLocaleDateString('zh-CN',{month:'long',day:'numeric',weekday:'short'});
+  const segStatus=['archived','all'].includes(status)?status:'active';
+  $('taskStatusSeg')?.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.v===segStatus)));
+  $('sort').value=STATE.taskSort;
   $('heading').textContent=cat?category(cat):label(isTask()?key:'active');
   if(!isTask()&&sections[STATE.activeMainTab]){
     const header=$('tab'+sections[STATE.activeMainTab][2]).querySelector('.section-title h1');
@@ -758,15 +767,13 @@ function navigate(v){
   expandedGroup=catSections.includes(v)?v:'';
   lastActiveGroup=v;
   if(!isTask()&&prev===v)return switchMainTab('workbench');
-  if(prev==='active'&&v!=='active'){
-    lastFilter=was;
-    lastCat=$('wbCatFilter').value;
-  }
+  const keepCat=$('wbCatFilter').value;
+  if(prev==='active'&&v!=='active')lastFilter=was;
   const restore=prev!=='active'&&v==='active';
   if(!isTask())switchMainTab('workbench');
   clearQuick();
-  $('wbCatFilter').value=restore?lastCat:'';
-  return filter(restore?lastFilter:v);
+  $('wbCatFilter').value=keepCat;
+  return filter(restore&&['overdue','today','soon','urgent','due','in_progress','pending'].includes(lastFilter)?lastFilter:v);
 }
 function create(key){
   if(!STATE.can_edit)return toggleEditMode();
@@ -922,7 +929,7 @@ async function act(b){
   if(pop.contains(b))closePop(true);
   const keepRail=a==='view'&&catSections.includes(v)&&((v==='library'&&STATE.activeMainTab==='library'&&!STATE.libCategoryFilter)||
     (v==='archives'&&STATE.activeMainTab==='archives'&&!STATE.quickOnly&&!Shelf.currentCategory())||
-    (isTask()&&((v==='active'&&!['archived','all'].includes(STATE.taskStatusFilter))||(v==='archived'&&STATE.taskStatusFilter==='archived'))&&!$('wbCatFilter').value));
+    (isTask()&&((v==='active'&&!['archived','all'].includes(STATE.taskStatusFilter))||(v==='archived'&&STATE.taskStatusFilter==='archived')||(v==='all'&&STATE.taskStatusFilter==='all'))&&!$('wbCatFilter').value));
   if(!keepRail){
     if(!$('navCover').hidden)$('menu').focus();
     hideRail();
@@ -946,6 +953,12 @@ async function act(b){
       expandedGroup='active';lastActiveGroup='active';
       if(!isTask())switchMainTab('workbench');
       $('wbCatFilter').value=v;return filter('active');
+    case 'statusSeg':{
+      if(!taskViews.includes(v))return;
+      expandedGroup=v;lastActiveGroup=v;
+      if(!isTask())switchMainTab('workbench');
+      return filter(v);
+    }
     case 'navCat':{
       const grp=b.dataset.group;
       expandedGroup=grp;lastActiveGroup=grp;
@@ -957,7 +970,7 @@ async function act(b){
       }
       if(!isTask())switchMainTab('workbench');
       $('wbCatFilter').value=v;
-      return filter(grp==='archived'?'archived':'active');
+      return filter(grp==='archived'?'archived':grp==='all'?'all':'active');
     }
     case 'manageCats':
       return Shelf.openCategoryManager(v==='task'?'task':'archive');
@@ -1209,9 +1222,26 @@ function tick(){
 }
 setInterval(tick,15000);
 document.addEventListener('visibilitychange',tick);
+// 支持从「全部文件」表格拖动文件行直接放到主侧栏分类上归类
+$('nav').addEventListener('dragover',e=>{
+  const btn=e.target.closest('button[data-drop-cat]');
+  if(!btn||!STATE.can_edit)return;
+  e.preventDefault();
+  btn.classList.add('is-drop-target');
+});
+$('nav').addEventListener('dragleave',e=>{
+  const btn=e.target.closest('button[data-drop-cat]');
+  if(btn&&!btn.contains(e.relatedTarget))btn.classList.remove('is-drop-target');
+});
+$('nav').addEventListener('drop',e=>{
+  const btn=e.target.closest('button[data-drop-cat]');
+  if(!btn||!STATE.can_edit)return;
+  btn.classList.remove('is-drop-target');
+  if(typeof handleDropDocToCategory==='function')handleDropDocToCategory(e,btn.dataset.dropCat);
+});
 return {active,sync,start,lookupHit,findTasks,changeView,leave,enter,drawNav,theme,applyPreferences,calendar,dayInfo,navigate,
   refreshLinks(){if(active()&&current()&&$('linkedDates'))$('linkedDates').innerHTML=linkedSchedules(current());},
-  toggleFiles:()=>changeView(view==='files'?'queue':'files'),render,created,finish,go,draftChanged,
+  toggleFiles:()=>changeView(view==='card'?'queue':'card'),render,created,finish,go,draftChanged,
   position:()=>({id:selected,list:$('list').scrollTop,read:$('read').scrollTop,reading}),
   restore:p=>{saved=p;},
   error:err=>{$('list').innerHTML='<div class="blank" role="alert">'+esc(err.message)+button('refresh','刷新重试')+'</div>';}

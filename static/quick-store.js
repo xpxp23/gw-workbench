@@ -5,16 +5,15 @@ const $ = id=>document.getElementById(id);
 const box=$('quickBackdrop'), form=$('quickForm'), files=[];
 let busy=false, attempt=null, initial=null;
 function hint(){
-  const regular=$('quickRegular').checked;
-  $('quickHeading').textContent=regular?'存资料':'随手存';
-  $('quickHint').textContent='存入资料库，沿用工作台共享范围。'+(regular?'可在工作汇总中查看。':'可在「随手存」中找到，不计入汇总。');
+  const cat=$('quickCat')?.value.trim();
+  $('quickHeading').textContent=initial?.quick?'随手存':'存资料';
+  $('quickHint').textContent='存入资料库'+(cat?`（${cat.replace(/^\d+_/, '')}）`:'（未选分类自动归入「未分类」）')+'，按正式资料管理并计入汇总。';
 }
-$('quickRegular').onchange=hint;
+$('quickCat').oninput=hint;
 function init(options){
   const cat=options.category&&options.category!=='__uncategorized__'?options.category:'';
   initial={quick:options.quick!==false,day:localDateStr(),task:options.task||null,category:cat};
   $('quickDate').value=initial.day;
-  $('quickRegular').checked=!initial.quick;
   Shelf.taskOptions($('quickTask'),initial.task);
   Shelf.folders();
   $('quickCat').value=cat;
@@ -43,7 +42,7 @@ function open(items,options={}){
   }
   if(items)files.push(...Array.from(items));
   pending();
-  const titleFirst=!!items?.length||$('quickRegular').checked;
+  const titleFirst=!!items?.length||!initial?.quick;
   // 统一弹窗焦点管理在打开时记住原按钮，关闭后可接着用键盘。
   $('quickTitle').toggleAttribute('autofocus',titleFirst);
   $('quickText').toggleAttribute('autofocus',!titleFirst);
@@ -72,7 +71,7 @@ $('quickCancel').onclick=close;
 $('quickClear').onclick=async()=>{
   if(!hasDraft())return;
   const res=await showCustomDialog({title:'清空本次输入',message:'已保存的资料不受影响。',danger:true});
-  if(res?.confirmed){const quick=!$('quickRegular').checked;reset();init({quick});}
+  if(res?.confirmed){const quick=!!initial?.quick;reset();init({quick});}
 };
 $('quickInput').onchange=e=>{open(e.target.files);e.target.value='';};
 box.ondragover=e=>{e.preventDefault();form.classList.add('hovering');};
@@ -104,7 +103,7 @@ form.onsubmit=async e=>{
   form.querySelectorAll('input,textarea,button,select').forEach(el=>el.disabled=true);
   let result;
   try{
-    const fields={is_quick:$('quickRegular').checked?'0':'1',title,notes_md:notes,tags:$('quickTags').value.trim(),
+    const fields={is_quick:'0',title,notes_md:notes,tags:$('quickTags').value.trim(),
       category:$('quickCat').value.trim(),is_pinned:$('quickPin').checked?'1':'0',archive_date:$('quickDate').value||initial.day,
       linked_task_id:$('quickTask').value};
     attempt=intakeOperation(attempt,{...fields,files});

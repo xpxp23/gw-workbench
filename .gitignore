@@ -53,3 +53,6 @@ Thumbs.db
 # GW-Workbench runtime
 data/server.pid
 data/server.log
+
+# 用户本地工作区目录（不随代码库同步模板分类）
+workspace_files/

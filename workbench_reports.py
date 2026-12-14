@@ -124,7 +124,7 @@ def snapshot(conn, body):
         for r in followup(task)["receipts"]:
             if not r.get("voided") and low <= r["date"] <= high:
                 groups["报送回执"].append(dict(base, date=r["date"], note=r["filename"]+" · "+r["note"]))
-    for row in conn.execute("SELECT id,title,archive_date AS date FROM archives WHERE is_quick=0 AND archive_date BETWEEN ? AND ? "
+    for row in conn.execute("SELECT id,title,archive_date AS date FROM archives WHERE archive_date BETWEEN ? AND ? "
                             "AND (?='' OR category=?) ORDER BY archive_date DESC,id DESC", (low, high, cat, cat)):
         groups["资料存档"].append(dict(row))
     return {"label": label, "groups": groups, "undated": unknown, "revision": signature([label, groups, unknown])}

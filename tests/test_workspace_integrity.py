@@ -95,7 +95,7 @@ class WorkspaceTest(unittest.TestCase):
         self.assertEqual(len(self.query("SELECT id FROM archives WHERE is_quick=1")), 2)
         def report():
             return self.request("POST", "/api/ai/summary", {})["report"]["groups"]["资料存档"]
-        self.assertFalse(report())
+        self.assertEqual({x["id"] for x in report()}, {a["id"], b["id"]})
         t = self.new_task()
         r = app.upsert_important_record({"title": "重要记录", "content_md": "正文"})
         path = "/api/archives/%s" % a["id"]
@@ -103,13 +103,12 @@ class WorkspaceTest(unittest.TestCase):
         self.assertTrue(linked["is_quick"])
         self.assertEqual(linked["linked_task_id"], t["id"])
         self.assertEqual(linked["linked_record_id"], r["id"])
-        self.assertFalse(report())
         updated = self.request("PUT", path, {"category": app.DEFAULT_ARCHIVE_CATEGORIES[0]})["archive"]
         self.assertFalse(updated["is_quick"])
         self.assertEqual(updated["files"][0]["id"], a["files"][0]["id"])
         self.assertEqual((self.ws / updated["files"][0]["rel_path"]).read_bytes(), b"synthetic")
         self.sync()
-        self.assertEqual([x["id"] for x in report()], [a["id"]])
+        self.assertEqual({x["id"] for x in report()}, {a["id"], b["id"]})
         with app.db_conn() as db:
             db.execute("DELETE FROM tasks WHERE id=?", (t["id"],))
             db.execute("DELETE FROM important_records WHERE id=?", (r["id"],))
@@ -138,7 +137,7 @@ class WorkspaceTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             app.create_archive_record({"is_quick": True})
         rows = self.request("POST", "/api/ai/summary", {})["report"]["groups"]["资料存档"]
-        self.assertEqual([x["id"] for x in rows], [old["id"]])
+        self.assertEqual({x["id"] for x in rows}, {old["id"], new["id"]})
 
     def test_two_columns_retain_role_and_rename_after_sync(self):
         files = [{"filename": prefix + "底稿.txt", "doc_role": role, "raw_bytes": b"same"}
@@ -302,7 +301,10 @@ class WorkspaceTest(unittest.TestCase):
                 (f.parent / ".hidden").rmdir()
                 self.delete_category(scope, cat, 200)
                 self.assertFalse(f.parent.exists())
-        self.delete_category("task", app.DEFAULT_TASK_CATEGORY, 409)
+        self.delete_category("task", app.DEFAULT_TASK_CATEGORY, 200)
+        self.assertFalse((self.ws / app.DEFAULT_TASK_CATEGORY).exists())
+        app.init_db()
+        self.assertNotIn(app.DEFAULT_TASK_CATEGORY, app.list_physical_categories("task"))
 
     def test_empty_directory_race_never_removes_a_new_file(self):
         folder = app.ensure_category_dir(self.ws, "空分类")
@@ -456,8 +458,9 @@ class WorkspaceTest(unittest.TestCase):
         self.sync()
         did = self.query("SELECT id FROM documents")[0]["id"]
         self.request("PUT", "/api/docs/%d" % did, {"is_starred": True, "tags": ["应保留"]})
+        standalone_dir = app.ensure_category_dir(self.ws, app.get_fallback_task_category(), scope="task")
         for folder, ids in [
-                (self.ws / app.DEFAULT_LIBRARY_CATEGORY, (None, None, None)),
+                (standalone_dir, (None, None, None)),
                 (self.ws / a["folder_rel_path"], (None, a["id"], None)),
                 (self.ws / r["folder_rel_path"], (None, None, r["id"])),
                 (start, (t["id"], None, None))]:
@@ -828,3 +831,37 @@ class WorkspaceTest(unittest.TestCase):
         self.request("GET", "/api/agent/context?target=bad", status=400)
         self.request("GET", "/api/agent/context?target=T54", status=404)
         self.request("GET", "/api/memories/brief?scene=bad", status=400)
+
+    def test_v42_deleted_default_categories_never_resurrect_and_fallback_works(self):
+        boot = self.request("GET", "/api/bootstrap")
+        self.assertEqual(boot["version"], "4.2.0")
+        self.assertNotIn("90_历史资料", boot["categories"])
+        self.assertEqual(boot["default_categories"]["task"], [])
+        for cat in list(app.list_physical_categories("task")):
+            self.delete_category("task", cat, 200)
+        self.assertEqual(app.list_physical_categories("task"), [])
+        app.init_db()
+        self.assertEqual(app.list_physical_categories("task"), [])
+        self.assertEqual(app.get_fallback_task_category(), "未分类")
+        res = self.request("POST", "/api/docs/upload", {
+            "files": [{"filename": "独立材料.txt", "content_base64": "aGVsbG8="}]
+        })
+        rows = self.query("SELECT id, category FROM documents ORDER BY id")
+        self.assertEqual(rows[-1]["category"], "未分类")
+        self.assertNotIn("90_历史资料", app.list_physical_categories("task"))
+        self.assertNotIn("02_省及潍坊来文", app.list_physical_categories("task"))
+
+    def test_v42_batch_star_and_unstar_documents(self):
+        self.request("POST", "/api/docs/upload", {
+            "files": [{"filename": "范文A.txt", "content_base64": "56S65L6L5paH5qGjQQ=="}]
+        })
+        self.request("POST", "/api/docs/upload", {
+            "files": [{"filename": "范文B.txt", "content_base64": "56S65L6L5paH5qGjQg=="}]
+        })
+        ids = [r["id"] for r in self.query("SELECT id FROM documents ORDER BY id")]
+        self.request("POST", "/api/docs/batch", {"doc_ids": ids, "action": "star", "value": True})
+        rows = self.query("SELECT id, is_starred FROM documents WHERE id IN (?, ?) ORDER BY id", *ids)
+        self.assertEqual([r["is_starred"] for r in rows], [1, 1])
+        self.request("POST", "/api/docs/batch", {"doc_ids": ids, "action": "star", "value": False})
+        rows = self.query("SELECT id, is_starred FROM documents WHERE id IN (?, ?) ORDER BY id", *ids)
+        self.assertEqual([r["is_starred"] for r in rows], [0, 0])
