@@ -3,7 +3,22 @@ window.QuickStore = (() => {
 'use strict';
 const $ = id=>document.getElementById(id);
 const box=$('quickBackdrop'), form=$('quickForm'), files=[];
-let busy=false, attempt=null;
+let busy=false, attempt=null, initial=null;
+function hint(){
+  const regular=$('quickRegular').checked;
+  $('quickHeading').textContent=regular?'存资料':'随手存';
+  $('quickHint').textContent='存入资料库，沿用工作台共享范围。'+(regular?'可在工作汇总中查看。':'可在「随手存」中找到，不计入汇总。');
+}
+$('quickRegular').onchange=hint;
+function init(options){
+  initial={quick:options.quick!==false,day:localDateStr(),task:options.task||null};
+  $('quickDate').value=initial.day;
+  $('quickRegular').checked=!initial.quick;
+  Shelf.taskOptions($('quickTask'),initial.task);
+  $('quickExtras').open=!!initial.task;
+  Shelf.folders();
+  hint();
+}
 function pending(){
   $('quickFiles').replaceChildren();
   files.forEach((f,i)=>{
@@ -17,20 +32,29 @@ function pending(){
     $('quickFiles').append(row);
   });
 }
-function open(items){
+function open(items,options={}){
   if(!STATE.can_edit||busy)return;
   if(!STATE.quick_archive_supported)return showToast('请重启更新后的工作台服务，再使用随手存');
+  if(box.style.display!=='flex'){
+    if(!hasDraft())init(options);
+    else showToast('已恢复上次未保存的输入，原关联和汇总设置已保留');
+  }
   if(items)files.push(...Array.from(items));
   pending();
+  const titleFirst=!!items?.length||$('quickRegular').checked;
+  // 统一弹窗焦点管理在打开时记住原按钮，关闭后可接着用键盘。
+  $('quickTitle').toggleAttribute('autofocus',titleFirst);
+  $('quickText').toggleAttribute('autofocus',!titleFirst);
   box.style.display='flex';
-  $('quickText').focus();
 }
 function hasDraft(){
-  return !!(files.length||$('quickTitle').value||$('quickText').value||$('quickTags').value);
+  return !!(files.length||$('quickTitle').value||$('quickText').value||$('quickTags').value||$('quickCat').value||
+    $('quickPin').checked||initial&&(initial.day!==$('quickDate').value||initial.task!==(Number($('quickTask').value)||null)));
 }
 function reset(){
   if(busy)return;
   form.reset();
+  initial=null;
   files.length=0;
   attempt=null;
   pending();
@@ -39,13 +63,13 @@ function reset(){
 function close(){
   if(busy)return;
   box.style.display='none';
-  if(hasDraft())showToast('随手存输入已暂留在本页，再次打开可继续');
+  if(hasDraft())showToast('输入已暂留在本页，再次打开可继续');
 }
 $('quickCancel').onclick=close;
 $('quickClear').onclick=async()=>{
   if(!hasDraft())return;
   const res=await showCustomDialog({title:'清空本次输入',message:'已保存的资料不受影响。',danger:true});
-  if(res?.confirmed)reset();
+  if(res?.confirmed){const quick=!$('quickRegular').checked;reset();init({quick});}
 };
 $('quickInput').onchange=e=>{open(e.target.files);e.target.value='';};
 box.ondragover=e=>{e.preventDefault();form.classList.add('hovering');};
@@ -74,63 +98,34 @@ form.onsubmit=async e=>{
   busy=true;
   $('quickError').textContent='';
   $('quickSubmit').textContent='正在保存…';
-  form.querySelectorAll('input,textarea,button').forEach(el=>el.disabled=true);
+  form.querySelectorAll('input,textarea,button,select').forEach(el=>el.disabled=true);
   let result;
   try{
-    const fields={is_quick:'1',title,notes_md:notes,tags:$('quickTags').value.trim()};
-    const next=intakeOperation(attempt,{...fields,files});
-    if(next!==attempt)next.date=localDateStr();
-    attempt=next;
-    result=await uploadFilesFormData('/api/archives',files,{
-      ...fields,archive_date:attempt.date,operation_id:attempt.id
-    });
-    if(!result?.archive?.id)throw new Error('未收到保存回执，请刷新资料存档核对后再重试');
+    const fields={is_quick:$('quickRegular').checked?'0':'1',title,notes_md:notes,tags:$('quickTags').value.trim(),
+      category:$('quickCat').value.trim(),is_pinned:$('quickPin').checked?'1':'0',archive_date:$('quickDate').value||initial.day,
+      linked_task_id:$('quickTask').value};
+    attempt=intakeOperation(attempt,{...fields,files});
+    result=await uploadFilesFormData('/api/archives',files,{...fields,operation_id:attempt.id});
+    if(!result?.archive?.id)throw new Error('未收到保存回执，请刷新资料库核对后再重试');
   }catch(err){
     $('quickError').textContent=(err.message||'保存未确认')+'。保留原内容重试可避免重复存入。';
     return;
   }finally{
     busy=false;
-    form.querySelectorAll('input,textarea,button').forEach(el=>el.disabled=false);
+    form.querySelectorAll('input,textarea,button,select').forEach(el=>el.disabled=false);
     $('quickSubmit').textContent='保存';
   }
   reset();
   close();
-  if(STATE.activeMainTab==='archives'){
-    STATE.quickOnly=true;
-    STATE.archCategoryFilter='';
-    $('archSearchInput').value='';
-    STATE.archCollapsedGroups[result.archive.archive_date]=false;
-  }
+  Shelf.created(result.archive);
   await loadBootstrap();
-  showToast('已存入「资料存档 · 随手存」　'+result.archive.title);
+  showToast('已存入资料库 · '+result.archive.title);
 };
 window.addEventListener('beforeunload',e=>{if(hasDraft()){e.preventDefault();e.returnValue='';}});
 function links(field,id){
-  const items=STATE.archives.filter(a=>a[field]===id);
+  const items=Shelf.items().filter(a=>a[field]===id);
   return items.length?`<div class="linked-archives"><strong>关联资料</strong>${items.map(a=>
-    `<button class="link btn btn-xs" onclick="openArchiveDetail(${a.id})">${escapeHtml(a.title)}</button>`).join('')}</div>`:'';
+    `<button class="link btn btn-xs" onclick="Shelf.open('${a.key}')">${escapeHtml(a.title)}</button>`).join('')}</div>`:'';
 }
-function targets(a){
-  const task=STATE.tasks.find(t=>t.id===a.linked_task_id);
-  const record=STATE.important_records.find(r=>r.id===a.linked_record_id);
-  return (task?`<button class="btn btn-sm" onclick="openTaskDetailDrawer(${task.id})">关联事项 · ${escapeHtml(task.title)}</button>`:'')+
-    (record?`<button class="btn btn-sm" onclick="closePreviewDrawerForce();openRecordInTab(${record.id})">重要记录 · ${escapeHtml(record.title)}</button>`:'');
-}
-function edit(a){
-  const sel=$('editArchiveCat');
-  sel.innerHTML='';
-  if(a.is_quick)sel.add(new Option('保留在随手存',a.category));
-  for(const name of STATE.archive_categories){
-    if(name!=='随手存'||(!a.is_quick&&a.category===name))sel.add(new Option(name,name));
-  }
-  sel.value=a.category;
-  $('archiveModalTitle').textContent=a.is_quick?'整理随手存 · 选择分类可转正式存档':'编辑资料存档';
-  for(const [id,items,value] of [['linkTask',STATE.tasks,a.linked_task_id],['linkRecord',STATE.important_records,a.linked_record_id]]){
-    const field=$(id);
-    field.replaceChildren(new Option('不关联',''));
-    for(const item of items)field.add(new Option(item.title+' · #'+item.id,item.id));
-    field.value=value||'';
-  }
-}
-return {open,close,links,targets,edit};
+return {open,close,links};
 })();

@@ -47,6 +47,8 @@ import zipfile
 from datetime import datetime, date, timedelta
 from http import cookies
 
+import workbench_agent
+import workbench_lookup
 import workbench_progress
 import workbench_reports as reports
 import task_batch_undo
@@ -889,6 +891,8 @@ _LEGACY_COLUMNS = {
         "tags_json": "TEXT DEFAULT '[]'",
     },
     "important_records": {
+        "archive_date": "TEXT DEFAULT ''",
+        "linked_task_id": "INTEGER REFERENCES tasks(id) ON DELETE SET NULL",
         "is_pinned": "INTEGER DEFAULT 0", "sort_order": "INTEGER DEFAULT 0",
         "primary_doc_id": "INTEGER DEFAULT NULL", "readme_mtime": "REAL DEFAULT 0",
         "tags_json": "TEXT DEFAULT '[]'",
@@ -952,7 +956,7 @@ def init_db() -> None:
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     title TEXT NOT NULL,
                     archive_date TEXT NOT NULL,
-                    category TEXT DEFAULT '01_会议记录',
+                    category TEXT DEFAULT '未分类',
                     notes_md TEXT DEFAULT '',
                     tags_json TEXT DEFAULT '[]',
                     is_pinned INTEGER DEFAULT 0,
@@ -965,7 +969,7 @@ def init_db() -> None:
                 CREATE TABLE IF NOT EXISTS important_records (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     title TEXT NOT NULL,
-                    category TEXT DEFAULT '01_汛情与防灾底数',
+                    category TEXT DEFAULT '未分类',
                     content_md TEXT DEFAULT '',
                     tags_json TEXT DEFAULT '[]',
                     primary_doc_id INTEGER DEFAULT NULL,
@@ -1093,34 +1097,18 @@ def init_db() -> None:
         return
     for cat in DEFAULT_CATEGORIES:
         ensure_category_dir(ws_root, cat, scope="task")
-    for acat in DEFAULT_ARCHIVE_CATEGORIES:
-        ensure_category_dir(ws_root, acat, scope="archive")
-    for rcat in DEFAULT_RECORD_CATEGORIES:
-        ensure_category_dir(ws_root, rcat, scope="record")
+    # 资料分类只随用户操作创建。保留既有目录、附件路径和外部脚本使用的 ID。
+    for dirname in (ARCHIVE_ROOT_DIRNAME, RECORD_ROOT_DIRNAME):
+        (ws_root / dirname).mkdir(parents=True, exist_ok=True)
 
 
 def list_physical_categories(scope: str = "task") -> List[str]:
     ws_root = get_workspace_root()
-    if scope == "archive":
-        base = ws_root / ARCHIVE_ROOT_DIRNAME
-        base.mkdir(parents=True, exist_ok=True)
-        dirs = [d.name for d in base.iterdir() if d.is_dir() and not d.name.startswith(".")]
-        if not dirs:
-            for c in DEFAULT_ARCHIVE_CATEGORIES:
-                ensure_category_dir(ws_root, c, scope="archive")
-            dirs = list(DEFAULT_ARCHIVE_CATEGORIES)
-        dirs.sort()
-        return dirs
-    elif scope == "record":
-        base = ws_root / RECORD_ROOT_DIRNAME
-        base.mkdir(parents=True, exist_ok=True)
-        dirs = [d.name for d in base.iterdir() if d.is_dir() and not d.name.startswith(".")]
-        if not dirs:
-            for c in DEFAULT_RECORD_CATEGORIES:
-                ensure_category_dir(ws_root, c, scope="record")
-            dirs = list(DEFAULT_RECORD_CATEGORIES)
-        dirs.sort()
-        return dirs
+    if scope in ("archive", "record"):
+        base = ws_root / (ARCHIVE_ROOT_DIRNAME if scope == "archive" else RECORD_ROOT_DIRNAME)
+        if not base.is_dir():
+            return []
+        return sorted(d.name for d in base.iterdir() if d.is_dir() and not d.name.startswith("."))
     else:
         for cat in DEFAULT_CATEGORIES:
             if not (ws_root / cat).exists():
@@ -2886,6 +2874,13 @@ def serialize_task(
     return t
 
 
+def _archive_revision(row) -> str:
+    fields = ("id", "title", "category", "notes_md", "archive_date", "tags_json", "is_pinned",
+              "is_quick", "linked_task_id", "linked_record_id")
+    raw = json.dumps([row[key] for key in fields], ensure_ascii=False)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
 def serialize_archive(
     conn: sqlite3.Connection,
     row: sqlite3.Row,
@@ -2895,6 +2890,8 @@ def serialize_archive(
 ) -> Dict[str, Any]:
     a = dict(row)
     a.pop("readme_mtime", None)
+    if "notes_md" in a:
+        a["revision"] = _archive_revision(row)
     a["tags"] = json.loads(a.pop("tags_json", "[]") or "[]")
     a["is_pinned"] = bool(a.get("is_pinned", 0))
     a["is_quick"] = bool(a.get("is_quick"))
@@ -2920,7 +2917,7 @@ def serialize_archive(
 
 def _record_revision(row: sqlite3.Row) -> str:
     """Version of the editable fields; timestamps have only second precision."""
-    fields = ("id", "title", "category", "content_md", "tags_json", "is_pinned")
+    fields = ("id", "title", "category", "content_md", "tags_json", "is_pinned", "archive_date", "linked_task_id")
     raw = json.dumps([row[key] for key in fields], ensure_ascii=False)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
@@ -2943,7 +2940,7 @@ def serialize_record(
 ) -> Dict[str, Any]:
     rec = dict(row)
     rec.pop("readme_mtime", None)
-    if include_structured_preview:
+    if "content_md" in rec:
         rec["revision"] = _record_revision(row)
     rec["tags"] = json.loads(rec.pop("tags_json", "[]") or "[]")
     rec["is_pinned"] = bool(rec.get("is_pinned", 0))
@@ -3007,6 +3004,24 @@ def _id_batches(conn: sqlite3.Connection, ids: List[int]):
 # 工作台导航与筛选要覆盖所有待办，但卡片正文、空目录扫描只属于当前页。
 # 旧 API 默认仍给出原有完整结构；compact 模式中的文件行按 columns 描述，传输一次。
 _TASK_PAGE_SIZE = 40
+
+
+def agent_task_page(conn, status="", category="", page=1, limit=15):
+    """Agent 列表只枚举一页元数据，单条详情另取。"""
+    conditions, params = [], []
+    for column, value in (("status", status), ("category", category)):
+        if value:
+            conditions.append(column + "=?")
+            params.append(value)
+    where = (" WHERE " + " AND ".join(conditions)) if conditions else ""
+    page, limit = max(1, min(int(page), 1000000)), max(1, min(int(limit), 50))
+    total = conn.execute("SELECT count(*) FROM tasks" + where, params).fetchone()[0]
+    rows = conn.execute("SELECT id,title,status,deadline,deadline_time,priority,doc_number,category FROM tasks" +
+                        where + " ORDER BY (status='archived'),is_pinned DESC,deadline='',deadline ASC,id DESC"
+                        " LIMIT ? OFFSET ?", [*params, limit, (page - 1) * limit])
+    result = [{k: v for k, v in dict(r).items() if v not in (None, "")} for r in rows]
+    return {"ok": True, "count": len(result), "total": total, "page": page,
+            "has_more": page * limit < total, "tasks": result}
 
 
 def _workbench_index(conn: sqlite3.Connection) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
@@ -3643,12 +3658,14 @@ def _read_incoming(payload, raw_text, uploaded_files, auto_ai, cfg, categories):
     ai_parsed = {}
     if auto_ai and (full_source_text or first_filename):
         mem_prompt = ""
-        try:
-            with DB_LOCK:
+        if cfg.get("ai_api_base"):
+            try:
                 with db_conn() as _mc:
-                    mem_prompt, applied_mems = get_active_memory_prompt(_mc, scope="task")
-        except Exception:
-            mem_prompt = ""
+                    mem_prompt, _ = get_active_memory_prompt(
+                        _mc, scope="task", query=(first_filename or "") + " " + full_source_text[:4000],
+                        ensure_tables=False)
+            except (sqlite3.Error, ValueError, TypeError) as exc:
+                logger.warning("收文未载入规则：%s", exc)
         ai_parsed = parse_incoming_content(
             full_source_text,
             filename=first_filename,
@@ -3778,7 +3795,7 @@ def create_task_record(
                     json.dumps(checklist, ensure_ascii=False),
                     json.dumps(progress_logs, ensure_ascii=False),
                     status,
-                    1 if payload.get("is_pinned") else 0,
+                    1 if payload.get("is_pinned") in (True, 1, "true", "1") else 0,
                     completed_at,
                     payload.get("recurring_id"),
                     folder_rel_path,
@@ -3893,6 +3910,19 @@ def create_task_record(
 
 
 # ==================== 新增栏目一：📦 资料存档 (archives) 核心 CRUD ====================
+def _set_shelf_task(conn, table, item_id, payload):
+    if "linked_task_id" not in payload:
+        return
+    value = payload["linked_task_id"]
+    try:
+        task_id = int(value) if value else None
+    except (ValueError, TypeError):
+        raise IntakeError("请选择有效的关联事项。")
+    if task_id is not None and not conn.execute("SELECT 1 FROM tasks WHERE id=?", (task_id,)).fetchone():
+        raise IntakeError("关联事项已移除，请刷新后重新选择", 409)
+    conn.execute(f"UPDATE {table} SET linked_task_id=? WHERE id=?", (task_id, item_id))
+
+
 def _create_archive_from_request(payload: Dict[str, Any]) -> Dict[str, Any]:
     if "operation_id" not in payload:
         return create_archive_record(payload)
@@ -3920,7 +3950,6 @@ def create_archive_record(payload: Dict[str, Any], *,
     """
     cfg = load_config()
     ws_root = get_workspace_root(cfg)
-    avail_cats = list_physical_categories(scope="archive")
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
     raw_title = (payload.get("title") or "").strip()
@@ -3934,9 +3963,10 @@ def create_archive_record(payload: Dict[str, Any], *,
             raw_title = (uploaded_files[0].get("filename") if uploaded_files else notes.splitlines()[0][:64]) or "随手存"
     if not raw_title:
         if uploaded_files:
-            raw_title = f"{datetime.now().strftime('%m.%d')}_{Path(uploaded_files[0].get('filename') or '资料存档').stem}"
+            raw_title = Path(uploaded_files[0].get("filename") or "资料").stem
         else:
-            raw_title = f"{datetime.now().strftime('%m.%d')}资料存档"
+            notes = (payload.get("notes_md") or payload.get("summary") or "").strip()
+            raw_title = notes.splitlines()[0][:64] if notes else f"{datetime.now().strftime('%m.%d')}资料"
     title = sanitize_filename(raw_title)
 
     archive_date = (payload.get("archive_date") or "").strip()
@@ -3952,21 +3982,8 @@ def create_archive_record(payload: Dict[str, Any], *,
         else:
             archive_date = datetime.now().strftime("%Y-%m-%d")
 
-    category = sanitize_filename(payload.get("category") or "")
-    if quick:
-        category = QUICK_ARCHIVE_CATEGORY
-    if not category:
-        if any(k in title for k in ("会议", "纪要", "会商", "例会", "座谈")):
-            category = "01_会议记录"
-        elif any(k in title for k in ("培训", "课件", "宣讲", "学习", "讲义")):
-            category = "02_培训课件"
-        elif any(k in title for k in ("下沉", "照片", "督导", "检查", "巡查", "现场")):
-            category = "03_下沉督导照片"
-        elif any(k in title for k in ("演练", "拉练", "实操")):
-            category = "04_应急演练档案"
-        else:
-            category = avail_cats[0] if avail_cats else "01_会议记录"
-
+    category = sanitize_filename((payload.get("category") or "").strip() or
+                                 (QUICK_ARCHIVE_CATEGORY if quick else "未分类"))
     notes_md = (payload.get("notes_md") or payload.get("summary") or "").strip()
     raw_tags = payload.get("tags") or []
     if isinstance(raw_tags, str):
@@ -4008,7 +4025,7 @@ def create_archive_record(payload: Dict[str, Any], *,
                     category,
                     notes_md,
                     json.dumps(tags, ensure_ascii=False),
-                    1 if payload.get("is_pinned") else 0,
+                    1 if payload.get("is_pinned") in (True, 1, "true", "1") else 0,
                     folder_rel_path,
                     now_str,
                     now_str,
@@ -4016,6 +4033,7 @@ def create_archive_record(payload: Dict[str, Any], *,
                 ),
             )
             archive_id = int(cur.lastrowid)
+            _set_shelf_task(conn, "archives", archive_id, payload)
 
             for fname, raw_bytes, ext_text, ftype, csig in prepared_files:
                 dest_path = batch.save(bundle_dir, fname, raw_bytes)
@@ -4147,7 +4165,6 @@ def upsert_important_record(payload: Dict[str, Any], record_id: Optional[int] = 
     """
     cfg = load_config()
     ws_root = get_workspace_root(cfg)
-    avail_cats = list_physical_categories(scope="record")
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
     uploaded_files: List[Dict[str, Any]] = payload.get("files") or []
@@ -4156,19 +4173,7 @@ def upsert_important_record(payload: Dict[str, Any], record_id: Optional[int] = 
         raw_title = Path(uploaded_files[0].get("filename") or "未命名重要事项").stem
     title = sanitize_filename(raw_title or "未命名重要事项")
 
-    category = sanitize_filename(payload.get("category") or "")
-    if not category:
-        if any(k in title for k in ("汛", "洪", "雨", "旱", "水库", "河", "防灾", "灾情")):
-            category = "01_汛情与防灾底数"
-        elif any(k in title for k in ("预案", "地震", "响应", "突发", "处置", "办法")):
-            category = "02_突发事件应急预案"
-        elif any(k in title for k in ("企业", "危化", "矿山", "工贸", "清单", "底数")):
-            category = "03_重点行业企业底数"
-        elif any(k in title for k in ("通讯录", "电话", "指挥部", "职责", "联络")):
-            category = "04_指挥体系与通讯录"
-        else:
-            category = avail_cats[0] if avail_cats else "01_汛情与防灾底数"
-
+    category = sanitize_filename((payload.get("category") or "").strip() or "未分类")
     content_md = payload.get("content_md") if payload.get("content_md") is not None else payload.get("content")
     raw_tags = payload.get("tags") or []
     if isinstance(raw_tags, str):
@@ -4212,7 +4217,10 @@ def upsert_important_record(payload: Dict[str, Any], record_id: Optional[int] = 
                 old_abs = ws_root / old_rel
                 target_cat_dir = ensure_category_dir(ws_root, new_cat, scope="record")
                 new_abs = target_cat_dir / _bounded_component(new_title, dest_dir=target_cat_dir)
-                if old_abs.exists() and old_abs.resolve() != new_abs.resolve():
+                changed = (old_title, old_cat) != (new_title, new_cat)
+                if changed and not old_abs.is_dir():
+                    raise IntakeError("资料目录不存在，请先同步本地资料", 409)
+                if changed and old_abs.resolve() != new_abs.resolve():
                     counter = 2
                     while new_abs.exists() and new_abs.resolve() != old_abs.resolve():
                         new_abs = target_cat_dir / _bounded_component(new_title, counter=counter, dest_dir=target_cat_dir)
@@ -4269,7 +4277,7 @@ def upsert_important_record(payload: Dict[str, Any], record_id: Optional[int] = 
                         category,
                         content_md or "",
                         json.dumps(tags, ensure_ascii=False),
-                        1 if payload.get("is_pinned") else 0,
+                        1 if payload.get("is_pinned") in (True, 1, "true", "1") else 0,
                         folder_rel_path,
                         now_str,
                         now_str,
@@ -4279,6 +4287,10 @@ def upsert_important_record(payload: Dict[str, Any], record_id: Optional[int] = 
                 rec_category = category
 
             first_new_doc_id = None
+            if "archive_date" in payload:
+                conn.execute("UPDATE important_records SET archive_date=? WHERE id=?",
+                             (str(payload["archive_date"] or "").strip(), rid))
+            _set_shelf_task(conn, "important_records", rid, payload)
             extracted_texts_for_empty_md = []
             for fname, raw_bytes, ext_text, ftype, csig in prepared_files:
                 dest_path = batch.save(rec_folder, fname, raw_bytes)
@@ -4332,7 +4344,7 @@ def upsert_important_record(payload: Dict[str, Any], record_id: Optional[int] = 
                 )
 
             curr_rec = conn.execute("SELECT content_md FROM important_records WHERE id = ?", (rid,)).fetchone()
-            if curr_rec and not (curr_rec["content_md"] or "").strip() and extracted_texts_for_empty_md:
+            if curr_rec and not existing_row and not (curr_rec["content_md"] or "").strip() and extracted_texts_for_empty_md:
                 conn.execute(
                     "UPDATE important_records SET content_md = ? WHERE id = ?",
                     ("\n\n".join(extracted_texts_for_empty_md)[:8000], rid),
@@ -4341,7 +4353,8 @@ def upsert_important_record(payload: Dict[str, Any], record_id: Optional[int] = 
             write_record_readme_file(conn, rid, batch)
             batch.commit(conn)
             final_row = conn.execute("SELECT * FROM important_records WHERE id = ?", (rid,)).fetchone()
-            res = serialize_record(conn, final_row, ws_root=ws_root, include_structured_preview=True)
+            res = serialize_record(conn, final_row, ws_root=ws_root,
+                                   include_structured_preview=not payload.get("_light_response"))
     return res
 
 
@@ -5692,11 +5705,15 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
 
                 tasks.sort(key=task_sort_key)
 
-                arch_rows = conn.execute("SELECT * FROM archives ORDER BY is_pinned DESC, archive_date DESC, id DESC").fetchall()
+                arch_fields = ("id,title,archive_date,category,tags_json,is_pinned,folder_rel_path,is_quick,"
+                               "linked_task_id,linked_record_id,created_at,updated_at,substr(notes_md,1,120) AS excerpt"
+                               if compact else "*")
+                arch_rows = conn.execute(f"SELECT {arch_fields} FROM archives ORDER BY is_pinned DESC, archive_date DESC, id DESC").fetchall()
                 archives = [serialize_archive(conn, ar, preloaded_docs=docs, ws_root=ws_root, docs_by_archive=docs_by_archive) for ar in arch_rows]
 
                 rec_fields = ("id,title,category,tags_json,primary_doc_id,is_pinned,sort_order,folder_rel_path,"
-                              "created_at,updated_at" if compact else "*")
+                              "created_at,updated_at,archive_date,linked_task_id,substr(content_md,1,120) AS excerpt"
+                              if compact else "*")
                 imp_rows = conn.execute(f"SELECT {rec_fields} FROM important_records ORDER BY is_pinned DESC, sort_order ASC, id DESC").fetchall()
                 important_records = [serialize_record(conn, ir, preloaded_docs=docs, ws_root=ws_root, include_structured_preview=False, docs_by_record=docs_by_record) for ir in imp_rows]
 
@@ -5747,12 +5764,13 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                 "ai_api_base": cfg.get("ai_api_base", "") if can_edit else "",
                 "xkl_gw_cli": cfg.get("xkl_gw_cli", "") if is_local else "",
                 "agent_token": cfg.get("agent_token", "") if is_local else "",
+                "agent_script": str(BASE_DIR / "wb.py") if is_local else "",
                 "prefix_archived_folder": bool(cfg.get("prefix_archived_folder", False)),
                 "ip_whitelist": cfg.get("ip_whitelist", "") if can_edit else "",
                 "my_lan_ip": lan_ip_cached,
                 "categories": categories,
-                "default_categories": {"task": DEFAULT_CATEGORIES, "archive": DEFAULT_ARCHIVE_CATEGORIES,
-                                       "record": DEFAULT_RECORD_CATEGORIES},
+                "default_categories": {"task": DEFAULT_CATEGORIES, "archive": [], "record": []},
+                "legacy_shelf_categories": DEFAULT_ARCHIVE_CATEGORIES + DEFAULT_RECORD_CATEGORIES,
                 "archive_categories": archive_categories,
                 "record_categories": record_categories,
                 "tasks": tasks,
@@ -5771,6 +5789,17 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/tasks":
+            if qs.get("view") == ["agent"]:
+                try:
+                    with db_conn() as conn:
+                        conn.execute("BEGIN")
+                        result = agent_task_page(conn, (qs.get("status") or [""])[0],
+                                                 (qs.get("category") or [""])[0],
+                                                 (qs.get("page") or ["1"])[0], (qs.get("limit") or ["15"])[0])
+                    self._send_json(result)
+                except ValueError:
+                    self._send_json({"error": "页码和条数需为正整数"}, status=400)
+                return
             if (qs.get("view") or [""])[0] == "workbench":
                 raw_ids = (qs.get("ids") or [""])[0].split(",")
                 if (len(raw_ids) > _TASK_PAGE_SIZE or
@@ -5925,7 +5954,8 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                     if not row:
                         self._send_json({"error": "重要事项记录不存在"}, status=404)
                         return
-                    r_obj = serialize_record(conn, row, ws_root=ws_root, include_structured_preview=True)
+                    r_obj = serialize_record(conn, row, ws_root=ws_root,
+                                             include_structured_preview=qs.get("light") != ["1"])
             self._send_json({"ok": True, "record": r_obj})
             return
 
@@ -5948,6 +5978,8 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
             elif role_filter == "reported":
                 # Old Kylin SQLite builds may have no JSON1 extension.
                 where_clauses.append("is_reported(task_id,id,content_hash)=1")
+            elif role_filter == "shelf":
+                where_clauses.append("(archive_id IS NOT NULL OR record_id IS NOT NULL OR doc_role IN ('archive','record'))")
             elif role_filter:
                 where_clauses.append("doc_role = ?")
                 params.append(role_filter)
@@ -6178,9 +6210,11 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
             self._send_zip_export(entries, f"公文与材料批量打包_{datetime.now().strftime('%Y%m%d_%H%M')}.zip")
             return
 
-        m_folder_zip = re.match(r"^/api/(tasks|archives)/(\d+)/zip$", path)
+        m_folder_zip = re.match(r"^/api/(tasks|archives|records)/(\d+)/zip$", path)
         if m_folder_zip:
-            table, item_id = m_folder_zip.groups()  # 明确的两个路由，不接受外部表名
+            table, item_id = m_folder_zip.groups()
+            if table == "records":
+                table = "important_records"
             with db_conn() as conn:
                 row = conn.execute(f"SELECT title, folder_rel_path FROM {table} WHERE id=?", (int(item_id),)).fetchone()
             if not row:
@@ -6212,6 +6246,33 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
             # GET 下载只打包实际原件；不生成、不改写说明，不更新数据库。
             suffix = "全套公文与材料" if table == "tasks" else "资料存档包"
             self._send_zip_export(entries, f"{row['title']}_{suffix}.zip")
+            return
+
+        if path == "/api/agent/context":
+            if not can_edit:
+                self._send_json({"error": "需要编辑权限才能读取 Agent 上下文"}, status=403)
+                return
+            try:
+                with db_conn() as conn:
+                    conn.execute("BEGIN")
+                    result = workbench_agent.context(
+                        conn, (qs.get("target") or [""])[0], (qs.get("scene") or ["read"])[0],
+                        (qs.get("query") or [""])[0], (qs.get("since_key") or [""])[0])
+                self._send_json(result)
+            except (ValueError, LookupError) as err:
+                self._send_json({"error": str(err)}, status=404 if isinstance(err, LookupError) else 400)
+            return
+
+        if path == "/api/lookup":
+            with db_conn() as conn:
+                conn.execute("BEGIN")
+                try:
+                    hits = workbench_lookup.lookup(conn, (qs.get("q") or [""])[0],
+                                                   (qs.get("scope") or ["shelf"])[0])
+                except ValueError as e:
+                    self._send_json({"error": str(e)}, status=400)
+                    return
+            self._send_json({"ok": True, "hits": hits})
             return
 
         if path == "/api/search":
@@ -6417,7 +6478,11 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": True, "schedules": items, "count": len(items), **page_info})
             return
 
-        # v3.3.5: 透明常驻业务记忆与红头规则库 GET 接口
+        # 记忆含个人联系方式及内部规则，与页面保持相同的访问权限。
+        if (path == "/api/memories" or path.startswith("/api/memories/")) and not can_edit:
+            self._send_json({"error": "需要编辑权限才能查看记忆与规则"}, status=403)
+            return
+
         if path == "/api/memories":
             with DB_LOCK:
                 with db_conn() as conn:
@@ -6433,20 +6498,24 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/memories/brief":
-            since_raw = (qs.get("since_rev") or ["0"])[0]
-            since_val = int(since_raw) if str(since_raw).isdigit() else 0
-            mi_raw = (qs.get("max_items") or ["15"])[0]
-            mc_raw = (qs.get("max_chars") or ["1200"])[0]
-            with DB_LOCK:
-                with db_conn() as conn:
+            def param(name, default=""):
+                return (qs.get(name) or [default])[0]
+
+            preview = param("preview") == "1"
+            try:
+                with (contextlib.nullcontext() if preview else DB_LOCK), db_conn() as conn:
+                    conn.execute("BEGIN" if preview else "BEGIN IMMEDIATE")
                     res = build_memory_brief(
-                        conn,
-                        scene=(qs.get("scene") or [""])[0],
-                        since_rev=since_val,
-                        max_items=int(mi_raw) if str(mi_raw).isdigit() else 15,
-                        max_chars=int(mc_raw) if str(mc_raw).isdigit() else 1200,
-                    )
+                        conn, scene=param("scene"), query=param("query"),
+                        since_rev=param("since_rev"), since_key=param("since_key"),
+                        max_items=int(param("max_items", "8")), max_chars=int(param("max_chars", "800")),
+                        ensure_tables=False, record_hits=not preview)
                     conn.commit()
+            except ValueError as err:
+                self._send_json({"error": str(err)}, status=400)
+                return
+            if param("compact") == "1":
+                res.pop("memories", None)
             fmt = (qs.get("format") or ["json"])[0].lower()
             if fmt in ("text", "plain"):
                 raw = (res.get("text") or "").encode("utf-8")
@@ -6484,6 +6553,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
 
     # ---------------- API POST ----------------
     def handle_api_post(self, path: str) -> None:
+        qs = urllib.parse.parse_qs(urllib.parse.urlparse(getattr(self, "path", "")).query)
         cfg = load_config()
         if path not in ("/api/auth/login", "/api/auth/unlock-edit", "/api/auth/lock-edit"):
             _pre_view, _pre_edit = self._check_auth()
@@ -6564,7 +6634,8 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                 top_tasks, top_docs, top_archives, top_records = _context_search(
                     conn, kws, category, ws_root, with_chunk=path == "/api/agent/context-search")
                 try:
-                    mem_prompt, _ = get_active_memory_prompt(conn, scope="global", ensure_tables=False)
+                    mem_prompt, _ = get_active_memory_prompt(
+                        conn, scope="search", query=query, ensure_tables=False) if can_edit else ("", [])
                 except (sqlite3.Error, ValueError, TypeError) as exc:
                     logger.warning("问答读取常驻规则失败：%s", exc)
                     mem_prompt = ""
@@ -7006,7 +7077,8 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
         if m_rfiles:
             rid = int(m_rfiles.group(1))
             try:
-                updated_rec = upsert_important_record({"files": body.get("files") or [], "_allow_local_path": self._is_localhost()}, record_id=rid)
+                updated_rec = upsert_important_record({"files": body.get("files") or [],
+                    "_allow_local_path": self._is_localhost(), "_light_response": qs.get("light") == ["1"]}, record_id=rid)
             except RecordMissingError as err:
                 self._send_json({"error": str(err)}, status=404)
                 return
@@ -7768,7 +7840,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
             draft = None
             if body.get("use_ai") is True and cfg.get("ai_api_base") and any(report["groups"].values()):
                 with db_conn() as conn:
-                    mem, _ = get_active_memory_prompt(conn, scope="report")
+                    mem, _ = get_active_memory_prompt(conn, scope="report", ensure_tables=False)
                 prompt = ("按给定台账整理工作摘要。每项事实标注原事项或存档编号。禁止推断未记录的进展、"
                           "报送、成效、数字和按期完成情况。区分本期数据和当前存量。")
                 draft = call_openai_compatible_api(cfg, prompt + "\n" + (mem or ""), raw)
@@ -7934,6 +8006,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
 
     # ---------------- API PUT ----------------
     def handle_api_put(self, path: str) -> None:
+        qs = urllib.parse.parse_qs(urllib.parse.urlparse(getattr(self, "path", "")).query)
         can_view, can_edit = self._check_auth()
         if not can_edit:
             self._send_json({"error": "需要开启【主理人编辑模式】"}, status=403)
@@ -8059,12 +8132,14 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                     if not row:
                         self._send_json({"error": "资料存档包不存在"}, status=404)
                         return
+                    if body.get("expected_revision") is not None and body["expected_revision"] != _archive_revision(row):
+                        raise IntakeError("资料已在其他窗口更新，当前输入已保留。", 409)
                     a = dict(_before_readme_edit(conn, "archives", row, body))
                     new_title = sanitize_filename(body.get("title") if body.get("title") is not None else a["title"])
                     new_date = str(body.get("archive_date") if body.get("archive_date") is not None else a["archive_date"]).strip()
                     new_cat = sanitize_filename(body.get("category") if body.get("category") is not None else a["category"])
                     # 原有同名分类不自动变成随手存，只有明确新建的条目才排除在汇总外。
-                    quick = bool(a["is_quick"]) and new_cat == a["category"]
+                    quick = bool(body.get("is_quick", bool(a["is_quick"]) and new_cat == a["category"]))
                     links = []
                     for field, table in (("linked_task_id", "tasks"), ("linked_record_id", "important_records")):
                         value = body.get(field, a.get(field))
@@ -8143,6 +8218,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
             rid = int(m_rec_put.group(1))
             body["_allow_local_path"] = self._is_localhost()
             try:
+                body["_light_response"] = qs.get("light") == ["1"]
                 updated = upsert_important_record(body, record_id=rid)
             except RecordMissingError as err:
                 self._send_json({"error": str(err)}, status=404)
@@ -8630,8 +8706,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                         if t_cnt > 0 or d_cnt > 0:
                             self._send_json({"error": f"分类【{cat_name}】下仍有 {t_cnt} 项工作和 {d_cnt} 份文件，请先点击【重命名/合并】将其归入其他目录后再删除"}, status=400)
                             return
-                defaults = {"task": DEFAULT_CATEGORIES, "archive": DEFAULT_ARCHIVE_CATEGORIES,
-                            "record": DEFAULT_RECORD_CATEGORIES}
+                defaults = {"task": DEFAULT_CATEGORIES, "archive": [], "record": []}
                 if scope not in defaults or cat_name in RESERVED_TOP_DIRS:
                     self._send_json({"error": "无效的分类或系统保留目录"}, status=400)
                     return

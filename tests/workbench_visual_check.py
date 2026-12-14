@@ -100,7 +100,8 @@ def check_nav(page):
     before = loc("#tasksContainer").bounding_box()
     loc("#menu").press("Enter")
     expect(loc("#menu")).to_have_attribute("aria-expanded", "true")
-    expect(loc("#nav > button:visible")).to_have_count(9)
+    expect(loc("#nav > button:visible")).to_have_count(8)
+    expect(loc("#tabBtnRecords")).to_have_count(0)
     expect(loc("#tabBtnWorkbench")).to_be_focused()
     assert loc("#tasksContainer").bounding_box()["width"] == before["width"]
     capture(page, "nav")

@@ -511,3 +511,64 @@ body #toastBox button{pointer-events:auto}
 body #toastBox .toast-note{font-weight:400;margin-top:4px}
 body.task-list #toastBox{right:auto;left:calc(var(--nav) + 14px);bottom:22px;max-width:min(340px,90vw)}
 @media(max-width:800px){body.task-list #toastBox{left:14px;bottom:93px}}
+
+/* 清单内查找、两行摘要与可放入文件的折叠目录 */
+#desk #queueFind{display:flex;align-items:center;gap:9px;padding:0 10px;border:1px solid var(--line);background:var(--soft,#f4f7f8);border-radius:7px;height:35px;margin:12px 0 0;color:var(--sub)}
+body.dark-mode #desk #queueFind{background:var(--surface)}
+#desk #queueFind:focus-within{border-color:var(--accent);box-shadow:0 0 0 2px var(--pale);background:var(--surface)}
+#desk #queueQuery{flex:1;min-width:0;width:100%;border:none;background:none;outline:none;box-shadow:none;color:var(--ink);font-size:calc(.91 * var(--ds));padding:3px 0}
+#desk #queueQuery::placeholder{color:var(--sub)}
+#desk #queryState{white-space:nowrap}
+#desk #list .task-hit{display:block;font-size:calc(.88 * var(--ds));margin-top:5px;color:var(--sub);font-weight:400}
+#desk #taskSummary.folded{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;max-height:3.5em}
+#desk #summaryToggle{padding:0;min-height:1.75em;line-height:1.75;white-space:nowrap}
+#desk #taskSummary{line-height:1.75}
+#desk .folder-toggle{color:var(--accent);flex:1;gap:6px;min-width:0;justify-content:start;text-align:left;border-radius:5px;padding:5px 3px;font-size:inherit}
+#desk .folder-toggle span{white-space:normal}
+#desk .folder-toggle small{margin-left:auto;color:var(--sub)}
+#desk .folder-toggle[aria-expanded=false] svg:first-child{transform:rotate(-90deg)}
+#desk .attachment-group:not(.is-open) .folder-files{display:none}
+#desk .attachment-group.drag-over{outline:2px dashed var(--accent);outline-offset:-2px;background:var(--pale)}
+#desk .folder-label{padding:2px 5px}
+#desk .folder-files:not(:empty){min-width:0}
+
+.brief-lab{margin:14px 0 18px;padding:14px 16px;background:var(--surface-alt);border:1px solid var(--border);border-radius:9px}
+.brief-controls,#briefReasons{display:flex;align-items:center;flex-wrap:wrap;gap:9px}
+.brief-controls strong{margin-right:6px}
+.brief-controls select{width:auto}
+#briefQuery{flex:1 1 215px;max-width:440px}
+#briefCopy{margin-left:auto}
+#briefStats{margin-top:10px;color:var(--primary);cursor:pointer;font-size:14px;line-height:1.6}
+#briefStats.over-budget{color:var(--danger)}
+#briefText{margin:12px 0 0;padding:12px;background:var(--surface);border-radius:6px;white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;line-height:1.8}
+#briefReasons{padding-top:10px}
+#briefReasons button{max-width:100%;white-space:normal;overflow-wrap:anywhere}
+#tabMemories .mem-card-meta,#tabMemories .mem-card-title,#tabMemories .mem-triggers{overflow-wrap:anywhere}
+#tabMemories .mem-triggers{color:var(--primary);font-size:13px}
+#tabMemories .mem-card-meta{margin-top:auto}
+#tabMemories .mem-card-meta>span{max-width:100%}
+#tabMemories .mem-grid{grid-template-columns:repeat(auto-fill,minmax(min(100%,340px),1fr))}
+@media(max-width:560px){.brief-controls>*{width:100%}.brief-lab{padding:10px}.brief-controls select{flex:1}}
+
+[data-model-action][hidden]{display:none!important}
+#handoffBackdrop .modal{width:min(610px,96vw)}
+#handoffTarget{display:block;margin:10px 0 18px;line-height:1.55;overflow-wrap:anywhere}
+.handoff-modes{display:flex;gap:5px;flex-wrap:wrap}
+.handoff-modes [aria-pressed=true]{background:var(--primary-soft);color:var(--primary);border-color:var(--primary)}
+#handoffInfo,#handoffBackdrop small{color:var(--text-secondary);font-size:13px;line-height:1.55}
+#handoffInfo{margin:12px 0}
+#handoffText{width:100%;font-size:14px;line-height:1.7;padding:12px}
+#handoffCopy{margin-left:auto}
+#handoffBackdrop .pref-footer{margin-top:12px;flex-wrap:wrap}
+#desk .item-commands [data-a=agent]{font-size:calc(.91 * var(--ds));white-space:nowrap}
+@media(min-width:1600px) and (min-height:900px){
+  body #desk:not(.large){--ds:16px}
+  body #desk.large{--ds:18px}
+  body .app-main .container :is(.btn,.form-control,.filter-pill,.scope-btn,.sch-seg button){font-size:14px}
+  body .app-main .container .btn-xs{font-size:13px}
+  #desk #nav>button{font-size:calc(.98 * var(--ds))}
+  #desk #read>div,#desk #entry>div{max-width:1040px}
+  #desk #list:not(.dense) .queue-line>button[data-a=select]{padding-block:16px}
+  #shelfLayout{--fs:16px}
+  .large-text #shelfLayout{--fs:18px}
+}

@@ -35,7 +35,7 @@ def main():
         p.keyboard.press("Escape")
         p.evaluate("window.scrollTo(0,250)")
         scroll = p.evaluate("window.scrollY")
-        for tab in ["Records", "Archives", "Library", "Recurring", "Summary", "Schedule", "Workbench"]:
+        for tab in ["Archives", "Library", "Recurring", "Summary", "Schedule", "Workbench"]:
             q("#tabBtn"+tab).click()
             expect(q("#tabBtn"+tab)).to_have_attribute("aria-current", "page")
             assert p.evaluate("window.savedRail===document.querySelector('#rail')")
@@ -49,7 +49,8 @@ def main():
         q("#filterName").fill("通知 02")
         q("#filterForm .primary").click()
         expect(q("#list [data-a=select]")).to_have_count(1)
-        q("#dQuick button").click()
+        expect(q("#queueQuery")).to_have_value("通知 02")
+        q("#queueQuery").press("Escape")
         expect(q("#list [data-a=select]")).to_have_count(14)
         print("PASS shared shell, preserved selection, draft, list, agenda date and scroll")
 
@@ -101,10 +102,11 @@ def main():
         q("#quickText").press("Control+Enter")
         expect(q("#quickBackdrop")).to_be_hidden()
         q("#tabBtnQuick").click()
-        expect(q(".arch-tile")).to_have_count(1)
-        expect(q(".arch-tile")).to_contain_text("活动登记单")
-        q("#archiveQuickNew").click()
+        expect(q(".shelf-item")).to_have_count(1)
+        expect(q(".shelf-item")).to_contain_text("活动登记单")
+        q("#shelfNew").click()
         q("#quickInput").set_input_files([{"name":"领取确认.txt","mimeType":"text/plain","buffer":b"example"}])
+        q("#quickExtras summary").click()
         q("#quickTags").fill("签收 备用")
         q("#quickForm").evaluate("""el=>{
           const dt=new DataTransfer();
@@ -125,26 +127,29 @@ def main():
         expect(q("#quickError")).to_contain_text("重试")
         expect(q("#quickFiles>div")).to_have_count(3)
         q("#quickSubmit").click()
-        expect(q(".arch-tile")).to_have_count(2)
+        expect(q(".shelf-item")).to_have_count(2)
         q("#openSearch").click()
         q("#globalSearchInput").fill("领取确认")
         q("#globalSearchInput").press("Enter")
-        q("#searchMatchedContent .search-res-item").filter(has_text="[随手存]").first.click()
-        expect(q("#quickOnly")).to_have_attribute("aria-pressed","true")
-        q(".arch-tile").filter(has_text="领取确认").locator(".arch-tile-open").click()
-        q("#archDetailBody button[onclick^=openEdit]").click()
-        q("#editArchiveCat").select_option(index=1)
-        q("#linkTask").select_option("1")
-        q("#linkRecord").select_option("1")
-        q("#archiveModalBackdrop .btn-primary").click()
-        expect(q("#archDetailBody")).to_contain_text("活动场所清单")
-        expect(q("#archDetailBody")).to_contain_text("社区活动通知")
+        q("#searchMatchedContent .shelf-result").filter(has_text="领取确认").first.click()
+        expect(q("#shelfReader h2")).to_contain_text("领取确认")
+        expect(q(".shelf-quick")).to_be_visible()
+        q("#shelfReader [data-s=edit]").click()
+        q("#shelfRegular").check()
+        q("#shelfCat").fill("活动")
+        q("#shelfTask").select_option("1")
+        q("#shelfLink").select_option("1")
+        q("#shelfReader [data-s=save]").click()
+        expect(q("#shelfSaveState")).to_have_text("已保存")
+        q("#shelfReader [data-s=cancel]").click()
+        expect(q("#shelfReader .shelf-links")).to_contain_text("活动场所清单")
+        expect(q("#shelfReader .shelf-links")).to_contain_text("社区活动通知")
         with server.db_conn() as db:
             assert db.execute("SELECT count(*) FROM archives WHERE is_quick=1").fetchone()[0] == 1
             assert db.execute("SELECT count(*) FROM documents WHERE archive_id IS NOT NULL").fetchone()[0] == 3
-        p.keyboard.press("Escape")
-        q("#tabBtnRecords").click()
-        expect(q("#recordReaderCanvas .linked-archives")).to_contain_text("领取确认")
+        q("#shelfReader [data-s=related]").click()
+        expect(q("#shelfReader .shelf-links")).to_contain_text("领取确认")
+        p.evaluate("leaveSearchVisit()")
         q("[data-a=custom]").click()
         q("#prefReset").click()
         q("#prefSave").click()
@@ -155,7 +160,7 @@ def main():
         print("PASS text, files, drop, paste, search, promotion, references and reset")
         for width in (320, 390, 768, 801, 1024, 1152, 1366, 1920):
             p.set_viewport_size({"width":width,"height":768})
-            for tab in ("Schedule","Archives","Records","Library","Recurring","Summary","Workbench"):
+            for tab in ("Schedule","Archives","Library","Recurring","Summary","Workbench"):
                 if q("#menu").is_visible():
                     q("#menu").click()
                 q("#tabBtn"+tab).click()

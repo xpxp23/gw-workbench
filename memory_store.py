@@ -1,16 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-memory_store.py — 透明常驻业务记忆与红头规则库 (GW-Workbench v3.3.5)
-
-设计目标：
-1. 透明可控：SQLite 结构化存储 + 本地物理 Markdown 镜像（workspace_files/00_业务记忆与规则.md），
-   用户在 Web UI 或本地编辑器中随时可查、可改、可一键启停。
-2. Agent 易懂防误解：按 contact(联络名片) / redhead(红头配置) / recipient(发文对象) / rule(注意事项与红线)
-   四类清晰划分，单条规则精炼直白。
-3. 极低 Token 成本：L0 常驻简报（≤15条、≤500 Tokens）+ L1 按关键词召回 + since_rev 版本号短路
-   （规则未变更时仅返回 ~10 Tokens）。
-4. 联动排版引擎：redhead 类型的 meta_json 可直接驱动 gw_formatter.py 实现“一岗多红头”精准排版。
+memory_store.py — 业务记忆、场景简报和红头配置。
+保留用户原文，按场景、触发词和字符预算选择完整条目。简报缓存与场景及版本绑定。
 """
 
 from __future__ import annotations
@@ -31,13 +23,17 @@ KIND_LABELS = {
     "rule": "注意事项",
 }
 
-VALID_SCOPES = ("global", "draft", "task", "report", "archive", "mobile")
+VALID_SCOPES = ("global", "draft", "task", "report", "archive", "mobile", "feedback", "edit", "search", "always")
 SCOPE_LABELS = {
-    "global": "全局常驻",
+    "global": "通用（自动匹配）",
+    "always": "各场景必读",
+    "feedback": "意见反馈",
+    "edit": "改写原件",
+    "search": "资料问答",
     "draft": "起草排版",
     "task": "收文建档",
     "report": "汇报总结",
-    "archive": "资料存档",
+    "archive": "资料保存",
     "mobile": "手机端",
 }
 
@@ -523,107 +519,125 @@ def _format_memory_line(it: Dict[str, Any]) -> str:
     return line
 
 
+# 兼容既有通用规则的稳定键。只声明适用操作，不存业务内容，不改用户数据库。
+# 设置了具体范围或触发词，优先按用户设置。可选 always 显式取消自动分流。
+_RULE_SCENES = {
+    "rule.naming_prefix": ("task", "draft", "archive", "feedback", "edit"),
+    "rule.title_plain": ("task",),
+    "rule.no_notes": ("task", "draft", "feedback", "edit"),
+    "rule.role_conservative": ("task", "draft", "feedback"),
+    "rule.solicit_feedback": ("feedback",),
+    "rule.doc_backup": ("edit",),
+}
+_SCENE_TERMS = {
+    "feedback": ("征求意见反馈", "无意见", "反馈件", "收意见", "意见回函", "反馈归档"),
+    "edit": ("改写", "覆盖", "备份", "修改原", "修订", "更新原", "另存", "修改已有"),
+}
+
+
+def _brief_reason(it, scene, query):
+    """空字符串表示跳过。P1 是同一场景内的排序，不改变条目的适用范围。"""
+    if scene == "all":
+        return "全部启用项"
+    scope = it["scope"]
+    if scope == "always":
+        return "各场景必读"
+    triggered = next((t for t in it["triggers"] if t and t.lower() in query), "")
+    inferred = {s for s, terms in _SCENE_TERMS.items() if any(t in query for t in terms)}
+    if scope != "global" and scope != scene and scope not in inferred:
+        return ""
+    if triggered:
+        return "命中触发词 " + triggered
+    if it["triggers"]:
+        return ""
+    if it["priority"] >= 3:
+        return ""
+    if scope != "global":
+        return SCOPE_LABELS.get(scope, scope)
+    suggested = _RULE_SCENES.get(it["mem_key"])
+    if suggested:
+        if scene in suggested or inferred.intersection(suggested):
+            return "按规则用途匹配"
+        return ""
+    return "通用"
+
+
+def _brief_line(it):
+    # 简报只去掉重复的内部标识，保留正文、标题和红头元数据。
+    return _format_memory_line(it).split("] ", 1)[-1]
+
+
 def build_memory_brief(
     conn: sqlite3.Connection,
     scene: str = "",
     since_rev: int = 0,
-    max_items: int = 15,
-    max_chars: int = 1200,
+    max_items: int = 8,
+    max_chars: int = 800,
     record_hits: bool = True,
-    *, ensure_tables: bool = True,
+    *, ensure_tables: bool = True, query: str = "", since_key: str = "",
 ) -> Dict[str, Any]:
-    """
-    L0 常驻精简简报：
-    - 传入 since_rev 且未变更时，零冗余短路返回 `OK rev=N (unchanged)`（~10 Tokens）。
-    - 否则返回 global 常驻项 + 当前 scene 专项，严格控制字符预算。
-    """
+    """返回完整规则，连同标题与换行计入字符预算。预览和内置 AI 走只读快照。"""
     if ensure_tables:
         init_memory_tables(conn)
     rev = get_memory_revision(conn)
-    try:
-        since_val = int(since_rev or 0)
-    except Exception:
-        since_val = 0
-
-    if since_val > 0 and since_val == rev:
-        return {
-            "ok": True,
-            "unchanged": True,
-            "revision": rev,
-            "count": 0,
-            "text": f"OK rev={rev} (unchanged)",
-            "memories": [],
-        }
-
-    scene_norm = (scene or "").strip().lower()
-    if scene_norm not in VALID_SCOPES:
-        scene_norm = ""
-
-    if scene_norm and scene_norm != "global":
-        rows = conn.execute(
-            """
-            SELECT * FROM agent_memories
-            WHERE enabled = 1 AND review_status = 'approved'
-              AND (scope = 'global' OR scope = ? OR priority = 1)
-            ORDER BY CASE WHEN scope = ? THEN 0 ELSE 1 END, priority ASC, id ASC
-            """,
-            (scene_norm, scene_norm),
-        ).fetchall()
-    else:
-        rows = conn.execute(
-            """
-            SELECT * FROM agent_memories
-            WHERE enabled = 1 AND review_status = 'approved'
-              AND (scope = 'global' OR priority = 1)
-            ORDER BY priority ASC, id ASC
-            """
-        ).fetchall()
-
-    selected: List[Dict[str, Any]] = []
-    lines: List[str] = []
-    used_chars = 0
-    max_items = max(1, min(30, int(max_items or 15)))
-    max_chars = max(200, min(4000, int(max_chars or 1200)))
-
-    for r in rows:
+    raw_scene = str(scene or "").strip().lower()
+    scene = raw_scene or "task"
+    if scene not in VALID_SCOPES + ("all",):
+        raise ValueError("无法识别简报场景，请选择收文、起草、改写、反馈、存资料或汇总等场景。")
+    q = " ".join(str(query or "").lower().split())[:4096]
+    max_items = max(1, min(100, int(max_items)))
+    max_chars = max(1, min(16000, int(max_chars)))
+    # 即使两个资料库的版本号相同，也不能跨库复用上下文。
+    rows = conn.execute("SELECT * FROM agent_memories WHERE enabled=1 AND review_status='approved'").fetchall()
+    candidates = []
+    for row in rows:
+        it = _serialize_memory_row(row)
+        reason = _brief_reason(it, scene, q)
+        if reason:
+            it["reason"] = reason
+            candidates.append(it)
+    candidates.sort(key=lambda x: (x["priority"], not x["reason"].startswith("命中"),
+                                   x["scope"] != scene, x["id"]))
+    signature = [2, rev, scene, q, max_items, max_chars, [_brief_line(it) for it in candidates]]
+    key = hashlib.sha256(json.dumps(signature, ensure_ascii=False).encode()).hexdigest()[:16]
+    base = {"ok": True, "revision": rev, "scene": scene, "cache_key": key, "budget": max_chars,
+            "available": len(rows), "matched": len(candidates)}
+    # 旧版仅有版本号。只兼容不带场景、查询和自定义预算的老调用。
+    legacy = not since_key and not raw_scene and not q and (max_items, max_chars) == (8, 800)
+    if key == since_key or (legacy and str(since_rev) == str(rev)):
+        return dict(base, unchanged=True, count=0, text=f"OK rev={rev} (unchanged)"[:max_chars],
+                    memories=[], omitted=0)
+    header = f"[GW-MEM {scene} rev={rev} key={key}]"
+    lines, selected = [], []
+    used = len(header)
+    for it in candidates:
         if len(selected) >= max_items:
             break
-        it = _serialize_memory_row(r)
-        line = _format_memory_line(it)
-        if used_chars + len(line) + 1 > max_chars and selected:
-            break
+        line = _brief_line(it)
+        if used + len(line) + 1 > max_chars:
+            continue
         selected.append(it)
         lines.append(line)
-        used_chars += len(line) + 1
-
+        used += len(line) + 1
+    omitted = len(candidates) - len(selected)
+    if omitted:
+        warning = f"另有{omitted}条超出预算，可用 wb_mem_search"
+        if used + len(warning) + 1 <= max_chars:
+            lines.append(warning)
+        else:
+            # MCP 纯文本调用者也必须知道有遗漏。空间不足先省去缓存键，保留整条规则。
+            header = f"[另有{omitted}条未列出]" if selected else warning
+    elif not selected:
+        lines.append("无匹配规则")
     if record_hits and selected:
-        now = _now_str()
         ids = [it["id"] for it in selected]
         placeholders = ",".join("?" for _ in ids)
-        try:
-            conn.execute(
-                f"UPDATE agent_memories SET hit_count = hit_count + 1, last_used_at = ? WHERE id IN ({placeholders})",
-                [now] + ids,
-            )
-        except Exception:
-            pass
-
-    header = f"[GW-MEM rev={rev} | count={len(selected)}" + (
-        f" | scene={scene_norm}]" if scene_norm else "]"
-    )
-    if not lines:
-        text = f"{header}\n(暂无启用的常驻业务记忆；用户交代邮箱/电话/红头/发文对象等规则时请用 wb_mem_set 写入)"
-    else:
-        text = header + "\n" + "\n".join(lines)
-
-    return {
-        "ok": True,
-        "unchanged": False,
-        "revision": rev,
-        "count": len(selected),
-        "text": text,
-        "memories": selected,
-    }
+        conn.execute(
+            f"UPDATE agent_memories SET hit_count=hit_count+1,last_used_at=? WHERE id IN ({placeholders})",
+            [_now_str()] + ids,
+        )
+    text = "\n".join([header] + lines)[:max_chars]
+    return dict(base, unchanged=False, count=len(selected), text=text, memories=selected, omitted=omitted)
 
 
 def search_memories(
@@ -669,6 +683,8 @@ def search_memories(
                 score += 3
             if t in meta_l:
                 score += 3
+        if any(t.lower() in q for t in it["triggers"] if t):
+            score += 8
         if score > 0:
             score += max(0, 4 - it["priority"])
             scored.append((score, it))
@@ -731,24 +747,24 @@ def get_active_memory_prompt(
     conn: sqlite3.Connection,
     scope: str = "",
     max_chars: int = 800,
-    *, ensure_tables: bool = True,
+    *, ensure_tables: bool = True, query: str = "",
 ) -> Tuple[str, List[Dict[str, Any]]]:
     """供 ai_engine.py 注入 System Prompt 的轻量常驻记忆片段与命中列表。"""
     brief = build_memory_brief(
         conn,
         scene=scope,
         since_rev=0,
-        max_items=12,
-        max_chars=max_chars,
+        max_items=8,
+        max_chars=max_chars, query=query,
         record_hits=False,
         ensure_tables=ensure_tables,
     )
     mems = brief.get("memories") or []
     if not mems:
         return "", []
-    lines = ["【本单位常驻业务记忆与办件规则（必须严格遵守）】"]
+    lines = ["【本次适用规则】"]
     applied: List[Dict[str, Any]] = []
     for it in mems:
-        lines.append("- " + _format_memory_line(it))
+        lines.append("- " + _brief_line(it))
         applied.append({"id": it["id"], "mem_key": it["mem_key"], "title": it["title"], "kind": it["kind"]})
     return "\n".join(lines), applied

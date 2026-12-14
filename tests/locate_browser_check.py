@@ -64,7 +64,7 @@ def check(page, app, base):
     expect(query).to_have_value("假日统计")
     page.wait_for_function("_taskPage===2 && _visibleTaskIds.length===10")
     expect(back).not_to_be_visible()
-    for tab, name, selector in (("存档", "定位", "#tabArchives .arch-tile"),
+    for tab, name, selector in (("资料库", "打开资料", "#tabArchives .shelf-item[aria-current=true]"),
                                 ("日程", "直达日程", "#schAgendaContainer .sch-card")):
         palette.locator(".search-tab-pill", has_text=tab).click()
         palette.get_by_text(name, exact=True).first.click()

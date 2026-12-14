@@ -27,6 +27,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+import workbench_agent
 from server import (
     CONFIG_PATH,
     DATA_DIR,
@@ -59,6 +60,7 @@ from server import (
     serialize_doc_light,
     serialize_record,
     serialize_task,
+    agent_task_page,
     spawn_task_from_recurring_rule,
     sync_filesystem,
     upsert_important_record,
@@ -68,6 +70,7 @@ from ai_engine import extract_search_keywords, synthesize_ai_search_answer
 from gw_formatter import build_gb9704_docx
 from gw_parser import extract_document_text, extract_structured_preview
 from memory_store import (
+    VALID_SCOPES,
     approve_memory,
     build_memory_brief,
     delete_memory,
@@ -354,8 +357,52 @@ def api_call(method: str, path: str, payload: dict = None, timeout: int = 60) ->
         return {"ok": False, "error": f"本地服务通信异常（{type(e).__name__}: {e}），已取消离线重试以防双写"}
 
 
-def _do_list(status: str = "", category: str = "") -> Dict[str, Any]:
+def _do_context(target, scene="read", query="", since_key=""):
+    params = dict(target=target, scene=scene, query=query, since_key=since_key)
+    result = api_call("GET", "/api/agent/context?" + urllib.parse.urlencode(params))
+    if result is not None:
+        return result
     init_db()
+    try:
+        with db_conn() as conn:
+            conn.execute("BEGIN")
+            return workbench_agent.context(conn, **params)
+    except (LookupError, ValueError) as err:
+        return {"ok": False, "error": str(err)}
+
+
+def _agent_tasks(status="", category="", page=1, limit=15):
+    params = dict(view="agent", status=status, category=category, page=page, limit=limit)
+    result = api_call("GET", "/api/tasks?" + urllib.parse.urlencode(params))
+    if result is not None:
+        return result
+    init_db()
+    with db_conn() as conn:
+        conn.execute("BEGIN")
+        return agent_task_page(conn, status, category, page, limit)
+
+
+def _agent_task(task_id: int, full=False):
+    result = api_call("GET", f"/api/tasks/{task_id}")
+    if result is None:
+        init_db()
+        with db_conn() as conn:
+            row = conn.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+            if not row:
+                return {"ok": False, "error": "事项不存在"}
+            result = {"ok": True, "task": serialize_task(conn, row, include_refs=False)}
+    if full or "task" not in result:
+        return result
+    task = result["task"]
+    fields = ("id", "title", "category", "status", "issuing_org", "doc_number", "deadline", "deadline_time",
+              "priority", "summary", "checklist", "progress_logs", "folder_rel_path", "material_folders")
+    brief = {key: task[key] for key in fields if task.get(key)}
+    for key in ("incoming_files", "drafted_files"):
+        brief[key] = [{k: d[k] for k in ("id", "filename", "sub_folder") if d.get(k)} for d in task.get(key, [])]
+    return {"ok": True, "task": brief}
+
+
+def _do_list(status: str = "", category: str = "") -> Dict[str, Any]:
     qs = urllib.parse.urlencode({"status": status, "category": category})
     res = api_call("GET", f"/api/tasks?{qs}")
     if res is not None:
@@ -365,6 +412,7 @@ def _do_list(status: str = "", category: str = "") -> Dict[str, Any]:
             return {"ok": True, "version": VERSION, "count": len(res["tasks"]), "tasks": res["tasks"]}
         return res
 
+    init_db()
     sync_filesystem(force=False)
     ws_root = get_workspace_root()
     with db_conn() as conn:
@@ -393,7 +441,6 @@ def _do_add(payload: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _do_progress(task_id: int, text: str = "", status: str = "", check_id: str = "") -> Dict[str, Any]:
-    init_db()
     payload: Dict[str, Any] = {}
     if text:
         payload["append_progress"] = text
@@ -404,6 +451,7 @@ def _do_progress(task_id: int, text: str = "", status: str = "", check_id: str =
 
     res = api_call("PUT", f"/api/tasks/{task_id}", payload)
     if res is None:
+        init_db()
         cfg = load_config()
         ws_root = get_workspace_root(cfg)
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -470,7 +518,6 @@ def _do_attach(
     role: str = "draft",
     sub_folder: str = "",
 ) -> Dict[str, Any]:
-    init_db()
     if _is_sensitive_source_path(file_path):
         return {"ok": False, "error": f"安全拦截：禁止导入敏感路径文件 ({file_path})"}
     p = Path(file_path).expanduser().resolve()
@@ -496,6 +543,7 @@ def _do_attach(
     }
     res = api_call("POST", f"/api/tasks/{task_id}/files", payload)
     if res is None:
+        init_db()
         cfg = load_config()
         ws_root = get_workspace_root(cfg)
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -585,7 +633,6 @@ def _do_write_draft(
     gw_mode: str = "report",
     sub_folder: str = "",
 ) -> Dict[str, Any]:
-    init_db()
     raw_sf = str(sub_folder or "").strip()
     sub_folder_clean = sanitize_filename(raw_sf) if raw_sf else ""
     payload = {
@@ -597,6 +644,7 @@ def _do_write_draft(
     }
     res = api_call("POST", "/api/docs/save-text", payload)
     if res is None:
+        init_db()
         cfg = load_config()
         ws_root = get_workspace_root(cfg)
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -697,10 +745,10 @@ def _do_write_draft(
 
 
 def _do_format_gw(doc_id: int, mode: str = "report", doc_number: str = "", org: str = "") -> Dict[str, Any]:
-    init_db()
     payload = {"mode": mode, "doc_number": doc_number, "issuing_org": org}
     res = api_call("POST", f"/api/docs/{doc_id}/format-gw", payload)
     if res is None:
+        init_db()
         cfg = load_config()
         ws_root = get_workspace_root(cfg)
         default_org = cfg.get("default_org_name") or "县应急管理局"
@@ -792,7 +840,6 @@ def _do_format_gw(doc_id: int, mode: str = "report", doc_number: str = "", org: 
 
 # ==================== 📦 资料存档 与 📌 重要事项记录 操控函数 ====================
 def _do_list_archives(category: str = "", query: str = "") -> Dict[str, Any]:
-    init_db()
     qs = urllib.parse.urlencode({"category": category, "q": query})
     res = api_call("GET", f"/api/archives?{qs}")
     if res is not None:
@@ -802,6 +849,7 @@ def _do_list_archives(category: str = "", query: str = "") -> Dict[str, Any]:
             res.setdefault("ok", True)
             return res
         return res
+    init_db()
     sync_filesystem(force=False)
     ws_root = get_workspace_root()
     with db_conn() as conn:
@@ -830,7 +878,11 @@ def _do_add_archive(
     tags: Optional[List[str]] = None,
     file_paths: Optional[List[str]] = None,
     is_pinned: bool = False,
+    quick: bool = False,
+    task_id: Optional[int] = None,
 ) -> Dict[str, Any]:
+    if not ((title or "").strip() or (notes_md or "").strip() or file_paths):
+        return {"ok": False, "error": "请提供资料标题、文字或文件。"}
     files, err = _collect_safe_local_files(file_paths)
     if err:
         return {"ok": False, "error": err}
@@ -842,6 +894,8 @@ def _do_add_archive(
         "tags": tags or [],
         "is_pinned": is_pinned,
         "files": files,
+        "is_quick": quick,
+        "linked_task_id": task_id,
     }
     res = api_call("POST", "/api/archives", payload)
     if res is None:
@@ -869,7 +923,6 @@ def _do_append_archive(archive_id: int, file_paths: Optional[List[str]] = None, 
 
 
 def _do_list_records(category: str = "", query: str = "") -> Dict[str, Any]:
-    init_db()
     qs = urllib.parse.urlencode({"category": category, "q": query})
     res = api_call("GET", f"/api/records?{qs}")
     if res is not None:
@@ -879,6 +932,7 @@ def _do_list_records(category: str = "", query: str = "") -> Dict[str, Any]:
             res.setdefault("ok", True)
             return res
         return res
+    init_db()
     sync_filesystem(force=False)
     ws_root = get_workspace_root()
     with db_conn() as conn:
@@ -900,7 +954,6 @@ def _do_list_records(category: str = "", query: str = "") -> Dict[str, Any]:
 
 
 def _do_get_record(id_or_title: str) -> Dict[str, Any]:
-    init_db()
     val = str(id_or_title or "").strip()
     if val.isdigit():
         res = api_call("GET", f"/api/records/{int(val)}")
@@ -909,6 +962,7 @@ def _do_get_record(id_or_title: str) -> Dict[str, Any]:
                 return {"ok": False, "error": res["error"]}
             res.setdefault("ok", True)
             return res
+    init_db()
     ws_root = get_workspace_root()
     with db_conn() as conn:
         row = None
@@ -957,11 +1011,13 @@ def _do_upsert_record(
     return res
 
 
-def _do_search(query: str, scope: str = "full", ai: bool = False, category: str = "") -> Dict[str, Any]:
-    init_db()
+def _do_search(query: str, scope: str = "full", ai: bool = False, category: str = "",
+               compact=False, limit=200) -> Dict[str, Any]:
+    limit = max(1, min(int(limit), 200))
     if ai:
         res = api_call("POST", "/api/agent/context-search", {"query": query, "category": category})
         if res is None:
+            init_db()
             sync_filesystem(force=False)
             kws = extract_search_keywords(query)
             tasks, docs, archives, records = execute_search(query, scope="full", category=category)
@@ -990,15 +1046,18 @@ def _do_search(query: str, scope: str = "full", ai: bool = False, category: str 
             res.setdefault("ok", True)
         return res
     else:
-        qs = urllib.parse.urlencode({"q": query, "scope": scope, "category": category})
+        qs = urllib.parse.urlencode({"q": query, "scope": scope, "category": category,
+                                     "compact": int(compact), "limit": limit})
         res = api_call("GET", f"/api/search?{qs}")
         if res is not None:
             if res.get("error"):
                 return {"ok": False, "error": res["error"]}
             res["ok"] = True
             return res
+        init_db()
         sync_filesystem(force=False)
-        tasks, docs, archives, records = execute_search(query, scope=scope, category=category)
+        tasks, docs, archives, records = execute_search(query, scope=scope, category=category,
+                                                       compact=compact, limit=limit)
         return {
             "ok": True,
             "query": query,
@@ -1062,20 +1121,19 @@ def _do_digest(
     return res
 
 
-def _do_mem_brief(scene: str = "", since_rev: int = 0, max_items: int = 15, max_chars: int = 1200) -> Dict[str, Any]:
-    qs = urllib.parse.urlencode({
-        "scene": scene,
-        "since_rev": str(since_rev or 0),
-        "max_items": str(max_items),
-        "max_chars": str(max_chars),
-    })
+def _do_mem_brief(scene: str = "", since_rev: int = 0, max_items: int = 8, max_chars: int = 800,
+                  query: str = "", since_key: str = "", compact: bool = False) -> Dict[str, Any]:
+    params = dict(scene=scene, since_rev=since_rev, max_items=max_items, max_chars=max_chars,
+                  query=query, since_key=since_key)
+    qs = urllib.parse.urlencode(dict(params, compact=int(compact)))
     res = api_call("GET", f"/api/memories/brief?{qs}")
     if res is None:
         init_db()
-        with DB_LOCK:
-            with db_conn() as conn:
-                res = build_memory_brief(conn, scene=scene, since_rev=since_rev, max_items=max_items, max_chars=max_chars)
-                conn.commit()
+        with DB_LOCK, db_conn() as conn:
+            res = build_memory_brief(conn, ensure_tables=False, **params)
+            conn.commit()
+            if compact:
+                res.pop("memories", None)
     return res
 
 
@@ -1289,7 +1347,7 @@ def _do_schedule_digest(
 MCP_TOOLS_SPEC = [
     {
         "name": "wb_list_tasks",
-        "description": "获取公文工作台中的待办与进行中工作事项列表（包含每个事项的本地文件夹路径、待办细项清单、已有关联材料及库内参考旧稿）",
+        "description": "分页列出事项，每页默认 15 条。详情用 wb_get_task。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1299,8 +1357,27 @@ MCP_TOOLS_SPEC = [
                     "description": "可选过滤状态: in_progress | pending | archived",
                 },
                 "category": {"type": "string", "description": "可选过滤分类目录名"},
+                "page": {"type": "integer", "minimum": 1},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+                "full": {"type": "boolean", "description": "兼容旧版全量，忽略分页"},
             },
         },
+    },
+    {
+        "name": "wb_context",
+        "description": "一次读取单条事项或资料的正文摘要、文件编号和场景规则。只读，不调用模型。",
+        "inputSchema": {"type": "object", "properties": {
+            "target": {"type": "string", "description": "T + 事项 ID，A + archive ID，R + record ID"},
+            "scene": {"type": "string", "enum": ["read", *VALID_SCOPES], "description": "默认 read 不载入规则"},
+            "query": {"type": "string"}, "since_key": {"type": "string"}
+        }, "required": ["target"]},
+    },
+    {
+        "name": "wb_get_task",
+        "description": "按编号取一项的要求、细项、进展及文件编号。full=true 含来文原文。",
+        "inputSchema": {"type": "object", "properties": {
+            "task_id": {"type": "integer"}, "full": {"type": "boolean"}
+        }, "required": ["task_id"]},
     },
     {
         "name": "wb_add_task",
@@ -1417,19 +1494,19 @@ MCP_TOOLS_SPEC = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "category": {"type": "string", "description": "可选按存档分类筛选（如 01_会议记录 / 02_培训课件 / 03_下沉督导照片）"},
+                "category": {"type": "string", "description": "分类可选，留空即可"},
                 "query": {"type": "string", "description": "可选关键词过滤（如 11.17 或 会议）"},
             },
         },
     },
     {
         "name": "wb_add_archive",
-        "description": "在【📦 资料存档】栏目中按标题一次存入一个新的多媒体归档包（如“11.17会议记录”或“11.18xx事项下沉照片”），支持同时写入会议纪要/备注并挂载多份录音、照片、PPT课件、Word/Excel文件",
+        "description": "在资料库存一条文字、文件或混合资料，无需分类。",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "title": {"type": "string", "description": "存档标题，如 11.17会议记录 或 11.18危化品企业下沉照片"},
-                "category": {"type": "string", "description": "存档分类（可传现有分类或自定义新分类名，如 01_会议记录 / 02_培训课件 / 03_下沉督导照片）"},
+                "title": {"type": "string", "description": "可省略，使用文件名或首行文字"},
+                "category": {"type": "string", "description": "分类可选，留空即可"},
                 "archive_date": {"type": "string", "description": "存档日期 YYYY-MM-DD（留空则自动从标题识别或取今日）"},
                 "notes_md": {"type": "string", "description": "会议纪要、培训摘要或现场下沉情况文字说明（支持 Markdown）"},
                 "tags": {"type": "array", "items": {"type": "string"}, "description": "可选归纳标签数组"},
@@ -1438,9 +1515,10 @@ MCP_TOOLS_SPEC = [
                     "items": {"type": "string"},
                     "description": "可选：要一并存入该归档包的本机文件绝对路径数组（支持录音.mp3/.m4a、照片.jpg/.png、课件.pptx、文档.docx/.pdf/.xlsx）",
                 },
-                "is_pinned": {"type": "boolean", "description": "是否置顶"},
+                "is_pinned": {"type": "boolean", "description": "加入常用"},
+                "task_id": {"type": "integer", "description": "关联事项"},
+                "quick": {"type": "boolean", "description": "随手存，不计入汇总"},
             },
-            "required": ["title"],
         },
     },
     {
@@ -1462,7 +1540,7 @@ MCP_TOOLS_SPEC = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "category": {"type": "string", "description": "可选按分类筛选（如 01_汛情与防灾底数 / 02_突发事件应急预案）"},
+                "category": {"type": "string", "description": "分类可选，留空即可"},
                 "query": {"type": "string", "description": "可选关键词过滤"},
             },
         },
@@ -1485,7 +1563,7 @@ MCP_TOOLS_SPEC = [
             "type": "object",
             "properties": {
                 "title": {"type": "string", "description": "重要事项标题，如 高密汛情基本情况 或 地震应急预案"},
-                "category": {"type": "string", "description": "所属分类（支持自定义新分类，如 01_汛情与防灾底数 / 02_突发事件应急预案）"},
+                "category": {"type": "string", "description": "分类可选，留空即可"},
                 "content_md": {"type": "string", "description": "点开即读的正文内容（支持 Markdown 标题与表格）"},
                 "tags": {"type": "array", "items": {"type": "string"}, "description": "可选标签数组"},
                 "file_paths": {
@@ -1500,7 +1578,7 @@ MCP_TOOLS_SPEC = [
     },
     {
         "name": "wb_search",
-        "description": "四维全库搜索：同时检索【工作台待办】、【资料存档】、【重要事项记录】与【公文与材料库】（支持仅标题、FTS5 全文检索、两段式 AI 语义检索）",
+        "description": "本地检索事项、资料和文件。默认每类最多 8 条摘录，不调用 AI。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1510,7 +1588,9 @@ MCP_TOOLS_SPEC = [
                     "enum": ["title", "full"],
                     "description": "title (仅搜标题/文号) | full (标题+全文内容)",
                 },
-                "ai_context": {"type": "boolean", "description": "是否启用两段式 AI 语义检索并返回正文切片"},
+                "ai_context": {"type": "boolean", "description": "明确需要 AI 问答才启用"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 200},
+                "full": {"type": "boolean", "description": "返回完整字段"},
                 "category": {"type": "string", "description": "可选限定分类目录"},
             },
             "required": ["query"],
@@ -1537,12 +1617,16 @@ MCP_TOOLS_SPEC = [
     },
     {
         "name": "wb_mem_brief",
-        "description": "【极低成本常驻记忆速读】读取科室透明常驻记忆（邮箱、联系电话、常用红头、发文对象、注意事项）。每次会话首轮操作前调一次；后续传入上次返回的 rev 到 since_rev，若未修改仅返回 10 Token 短路提示。",
+        "description": "写入前按场景取规则。查询不需要。可回传同一会话的 key 复用已读规则。",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "scene": {"type": "string", "enum": ["", "global", "draft", "task", "report", "archive", "mobile"], "description": "可选场景过滤（如起草公文传 draft）"},
-                "since_rev": {"type": "integer", "description": "上次读取到的版本号 rev；未变时零成本跳过"},
+                "scene": {"type": "string", "enum": list(VALID_SCOPES) + ["all"],
+                          "description": "默认 task，反馈用 feedback，改写文件用 edit"},
+                "query": {"type": "string", "description": "当前操作关键词"},
+                "since_key": {"type": "string"},
+                "since_rev": {"type": "integer", "description": "仅兼容默认场景"},
+                "max_chars": {"type": "integer", "maximum": 16000},
             },
         },
     },
@@ -1569,7 +1653,7 @@ MCP_TOOLS_SPEC = [
                 "kind": {"type": "string", "enum": ["contact", "redhead", "recipient", "rule"], "description": "分类：contact(邮箱电话) | redhead(红头配置) | recipient(发文对象) | rule(注意事项)"},
                 "title": {"type": "string", "description": "简短标题（≤24字）"},
                 "rule_text": {"type": "string", "description": "精炼明确的内容或规则（≤160字）"},
-                "scope": {"type": "string", "enum": ["global", "draft", "task", "report", "archive", "mobile"], "description": "生效范围，默认 global"},
+                "scope": {"type": "string", "enum": list(VALID_SCOPES), "description": "生效范围，默认 global"},
                 "priority": {"type": "integer", "description": "优先级 1(核心红线/名片) | 2(常规) | 3(参考)，默认 2"},
                 "triggers": {"type": "array", "items": {"type": "string"}, "description": "可选场景触发词"},
                 "meta": {"type": "object", "description": "可选结构化字段（红头类型可填 display_header/doc_num_prefix/default_recipients/default_cc/issuer_name）"},
@@ -1889,7 +1973,16 @@ def handle_mcp_request(req: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                 if val_err:
                     res = {"ok": False, "error": val_err}
                 elif t_name == "wb_list_tasks":
-                    res = _do_list(status=t_args.get("status", ""), category=t_args.get("category", ""))
+                    status, category = t_args.get("status") or "", t_args.get("category") or ""
+                    res = (_do_list(status, category) if t_args.get("full") is True else
+                           _agent_tasks(status, category, t_args.get("page") or 1, t_args.get("limit") or 15))
+                elif t_name == "wb_context":
+                    res = _do_context(str(t_args["target"]), t_args.get("scene") or "read",
+                                      t_args.get("query") or "", t_args.get("since_key") or "")
+                    if res.get("text"):
+                        res["_plain_text"] = res["text"]
+                elif t_name == "wb_get_task":
+                    res = _agent_task(int(t_args["task_id"]), t_args.get("full") is True)
                 elif t_name == "wb_add_task":
                     files: List[Dict[str, Any]] = []
                     if t_args.get("file_path"):
@@ -1984,6 +2077,7 @@ def handle_mcp_request(req: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                         tags=t_args.get("tags") or [],
                         file_paths=t_args.get("file_paths") or [],
                         is_pinned=bool(t_args.get("is_pinned", False)),
+                        quick=t_args.get("quick") is True, task_id=t_args.get("task_id"),
                     )
                 elif t_name == "wb_append_archive":
                     aid, err = _parse_int_param(t_args, "archive_id", required=True)
@@ -2015,7 +2109,8 @@ def handle_mcp_request(req: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                     res = _do_search(
                         query=t_args.get("query") or "",
                         scope=t_args.get("scope") or "full",
-                        ai=bool(t_args.get("ai_context", True)),
+                        ai=t_args.get("ai_context") is True, compact=t_args.get("full") is not True,
+                        limit=t_args.get("limit") or (200 if t_args.get("full") is True else 8),
                         category=t_args.get("category") or "",
                     )
                 elif t_name == "wb_read_document":
@@ -2060,7 +2155,10 @@ def handle_mcp_request(req: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                     if err:
                         res = {"ok": False, "error": err}
                     else:
-                        res = _do_mem_brief(scene=str(t_args.get("scene") or ""), since_rev=s_rev or 0)
+                        res = _do_mem_brief(scene=str(t_args.get("scene") or ""), since_rev=s_rev or 0,
+                                            since_key=str(t_args.get("since_key") or ""),
+                                            query=str(t_args.get("query") or ""), compact=True,
+                                            max_chars=int(t_args.get("max_chars") or 800))
                         if res.get("ok") and res.get("text"):
                             res["_plain_text"] = res["text"]
                 elif t_name == "wb_mem_search":
@@ -2220,8 +2318,7 @@ def _write_mcp_frame(resp: Dict[str, Any], use_content_length: bool) -> None:
 
 def run_mcp_stdio_server() -> None:
     """运行标准 MCP stdio 协议循环（全程保护 stdout 不被日志污染）"""
-    with contextlib.redirect_stdout(sys.stderr):
-        init_db()
+    # 不在握手时启动第二轮数据库升级。仅离线业务操作需要初始化。
     while True:
         line = sys.stdin.buffer.readline()
         if not line:
@@ -2269,8 +2366,18 @@ def run_mcp_stdio_server() -> None:
 
 
 # ==================== CLI 命令入口 ====================
+def cmd_context(args) -> None:
+    result = _do_context(args.target, args.scene, args.query, args.since_key)
+    if result.get("error"):
+        print(result["error"], file=sys.stderr)
+        sys.exit(1)
+    print(result["text"])
+
+
 def cmd_list(args) -> None:
-    print(json.dumps(_do_list(args.status or "", args.category or ""), ensure_ascii=False, indent=2))
+    result = (_agent_tasks(args.status or "", args.category or "", args.page, args.limit) if args.brief
+              else _do_list(args.status or "", args.category or ""))
+    print(json.dumps(result, ensure_ascii=False, indent=None if args.brief else 2))
 
 
 def cmd_add(args) -> None:
@@ -2353,7 +2460,7 @@ def cmd_archive(args) -> None:
             notes_md=args.notes or "",
             tags=tags,
             file_paths=args.files or [],
-            is_pinned=bool(args.pin),
+            is_pinned=bool(args.pin), quick=args.quick, task_id=args.task_id,
         )
         print(json.dumps(res, ensure_ascii=False, indent=2))
     elif action == "append":
@@ -2422,7 +2529,8 @@ def cmd_recurring(args) -> None:
 
 
 def cmd_search(args) -> None:
-    res = _do_search(args.query, scope=args.scope, ai=args.ai, category=args.category or "")
+    res = _do_search(args.query, scope=args.scope, ai=args.ai, category=args.category or "",
+                     compact=args.brief, limit=args.limit or (8 if args.brief else 200))
     print(json.dumps(res, ensure_ascii=False, indent=2))
 
 
@@ -2447,7 +2555,20 @@ def main() -> None:
     p_list = sub.add_parser("list", help="列出工作台待办事项")
     p_list.add_argument("--status", choices=["pending", "in_progress", "archived"], help="按状态筛选")
     p_list.add_argument("--category", help="按分类目录筛选")
+    p_list.add_argument("--brief", action="store_true", help="只列一页事项摘要")
+    p_list.add_argument("--page", type=int, default=1)
+    p_list.add_argument("--limit", type=int, default=15)
     p_list.set_defaults(func=cmd_list)
+    p_ctx = sub.add_parser("context", help="一次读取目标摘要、文件编号及适用规则，不调用模型")
+    p_ctx.add_argument("target", help="T 加事项编号，或资料库编号 A/R 加数字")
+    p_ctx.add_argument("--scene", default="read", choices=["read", *VALID_SCOPES])
+    p_ctx.add_argument("--query", default="", help="规则触发词")
+    p_ctx.add_argument("--since-key", default="")
+    p_ctx.set_defaults(func=cmd_context)
+    p_one = sub.add_parser("get", help="按编号查看一条事项")
+    p_one.add_argument("task_id", type=int)
+    p_one.add_argument("--full", action="store_true")
+    p_one.set_defaults(func=lambda args: print(json.dumps(_agent_task(args.task_id, args.full), ensure_ascii=False)))
 
     p_add = sub.add_parser("add", help="新增工作事项（支持来文路径或通知文本，自动AI解析）")
     p_add.add_argument("--text", help="通知或来文文本内容")
@@ -2497,14 +2618,16 @@ def main() -> None:
     p_fmt.set_defaults(func=cmd_format_gw)
 
     # 资料存档 (archive) CLI 子命令
-    p_arch = sub.add_parser("archive", help="管理【📦 资料存档】栏目（会议记录/培训课件/下沉照片等按次归档包）")
+    p_arch = sub.add_parser("archive", help="向资料库存入、追加或查询资料")
     arch_sub = p_arch.add_subparsers(dest="archive_action", required=True)
     p_arch_list = arch_sub.add_parser("list", help="列出资料存档包")
     p_arch_list.add_argument("--category", help="按分类筛选")
     p_arch_list.add_argument("--query", help="按关键词筛选")
     p_arch_add = arch_sub.add_parser("add", help="按标题一次存入资料存档包（支持多份录音/照片/PPT/文档）")
-    p_arch_add.add_argument("--title", required=True, help="归档标题，如 11.17会议记录")
-    p_arch_add.add_argument("--category", help="分类名称（如 01_会议记录 / 02_培训课件 / 03_下沉督导照片 或自定义）")
+    p_arch_add.add_argument("--title", default="", help="可省略，默认取文件名或首行文字")
+    p_arch_add.add_argument("--quick", action="store_true", help="随手存，不计入工作汇总")
+    p_arch_add.add_argument("--task-id", type=int, help="可选关联事项编号")
+    p_arch_add.add_argument("--category", help="分类可选，留空即可")
     p_arch_add.add_argument("--date", help="日期 YYYY-MM-DD")
     p_arch_add.add_argument("--notes", help="会议纪要或现场说明文本")
     p_arch_add.add_argument("--tags", help="标签，多个用逗号分隔")
@@ -2540,6 +2663,8 @@ def main() -> None:
     p_search = sub.add_parser("search", help="四维全库搜索（待办+公文+资料存档+重要事项记录）")
     p_search.add_argument("query", help="搜索关键词或自然语言问题")
     p_search.add_argument("--scope", choices=["title", "full"], default="full", help="title=仅标题/文号, full=标题+全文内容")
+    p_search.add_argument("--brief", action="store_true", help="每类默认只取前 8 条摘录")
+    p_search.add_argument("--limit", type=int)
     p_search.add_argument("--ai", action="store_true", help="启用两段式 AI 语义检索与上下文提取")
     p_search.add_argument("--category", help="限定物理分类目录")
     p_search.set_defaults(func=cmd_search)
@@ -2589,7 +2714,11 @@ def main() -> None:
     def cmd_mem(args):
         act = args.mem_action
         if act == "brief":
-            res = _do_mem_brief(scene=args.scene or "", since_rev=args.since_rev or 0)
+            res = _do_mem_brief(scene=args.scene or "", since_rev=args.since_rev or 0, query=args.query,
+                                since_key=args.since_key, max_items=args.max_items, max_chars=args.max_chars,
+                                compact=args.format == "plain")
+            if res.get("error"):
+                raise RuntimeError(res["error"])
             if args.format == "plain":
                 print(res.get("text", ""))
             else:
@@ -2646,9 +2775,13 @@ def main() -> None:
 
     p_mem = sub.add_parser("mem", help="透明常驻业务记忆与红头规则库（邮箱/电话/红头/发文对象/注意事项）")
     mem_sub = p_mem.add_subparsers(dest="mem_action", required=True)
-    p_mb = mem_sub.add_parser("brief", help="拉取 L0 常驻精简简报（支持 --since-rev 版本号短路）")
-    p_mb.add_argument("--scene", default="", help="可选场景：global/draft/task/report/archive/mobile")
-    p_mb.add_argument("--since-rev", type=int, default=0, dest="since_rev", help="上次版本号")
+    p_mb = mem_sub.add_parser("brief", help="按场景读取适用规则")
+    p_mb.add_argument("--scene", default="", choices=["", *VALID_SCOPES, "all"], help="默认 task")
+    p_mb.add_argument("--since-rev", type=int, default=0, help="仅兼容默认场景，建议用 --since-key")
+    p_mb.add_argument("--since-key", default="", help="同一会话中上次简报的 key")
+    p_mb.add_argument("--query", default="", help="供触发词匹配的操作内容")
+    p_mb.add_argument("--max-items", type=int, default=8)
+    p_mb.add_argument("--max-chars", type=int, default=800)
     p_mb.add_argument("--format", choices=["plain", "json"], default="plain")
     p_ms = mem_sub.add_parser("search", help="按关键词检索业务记忆与红头")
     p_ms.add_argument("query", help="检索关键词")
@@ -2664,7 +2797,7 @@ def main() -> None:
     p_mset.add_argument("--kind", required=True, choices=["contact", "redhead", "recipient", "rule"])
     p_mset.add_argument("--title", required=True, help="简短标题")
     p_mset.add_argument("--rule", required=True, help="精炼规则或事实内容")
-    p_mset.add_argument("--scope", default="global", choices=["global", "draft", "task", "report", "archive", "mobile"])
+    p_mset.add_argument("--scope", default="global", choices=list(VALID_SCOPES))
     p_mset.add_argument("--priority", type=int, default=2, choices=[1, 2, 3])
     p_mset.add_argument("--triggers", default="", help="触发词，逗号分隔")
     p_mset.add_argument("--meta", default="", help="可选 JSON 元数据（如红头参数）")

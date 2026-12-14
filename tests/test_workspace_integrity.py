@@ -726,3 +726,105 @@ class WorkspaceTest(unittest.TestCase):
             self.request("PUT", "/api/categories", {"scope": "task", "old_name": a.name, "new_name": b.name}, status=409)
             move.assert_not_called()
         self.assertEqual((a / "材料.txt").read_text(encoding="utf8"), a.name)
+
+    def test_shelf_categories_are_created_on_demand_only(self):
+        for scope in ("record", "archive"):
+            self.assertEqual(app.list_physical_categories(scope), [])
+            self.request("POST", "/api/categories", {"scope": scope, "name": "临时"})
+            self.request("PUT", "/api/categories", {"scope": scope, "old_name": "临时", "new_name": "修改后"})
+            app.init_db()
+            self.assertEqual(app.list_physical_categories(scope), ["修改后"])
+            self.request("DELETE", "/api/categories?" + urlencode({"scope": scope, "name": "修改后"}))
+        self.sync()
+        app.init_db()
+        data = self.request("GET", "/api/bootstrap?compact=1")
+        self.assertEqual(data["archive_categories"], [])
+        self.assertEqual(data["record_categories"], [])
+        self.assertEqual(app.create_archive_record({"title": "会议记录"})["category"], "未分类")
+        self.assertEqual(app.upsert_important_record({"title": "培训资料"})["category"], "未分类")
+
+    def test_shelf_light_read_and_read_modify_conflict(self):
+        a = app.create_archive_record({"title": "一条", "notes_md": "内容" * 700})
+        r = app.upsert_important_record({"title": "另一条", "content_md": "内容" * 600,
+            "files": [{"filename": "演示.txt", "raw_bytes": b"fixture"}]})
+        self.assertEqual(a["id"], r["id"])
+        data = self.request("GET", "/api/bootstrap?compact=1")
+        self.assertNotIn("notes_md", data["archives"][0])
+        self.assertTrue(len(data["archives"][0]["excerpt"]) <= 120)
+        self.assertNotIn("content_md", data["important_records"][0])
+        task_id = self.new_task()["id"]
+        with mock.patch.object(app, "extract_structured_preview", side_effect=AssertionError("unexpected preview")):
+            record = self.request("GET", "/api/records/1?light=1")["record"]
+            self.assertEqual(record["content_md"], "内容" * 600)
+            changed = self.request("PUT", "/api/records/1?light=1", {"archive_date": "2022-03-01",
+                "linked_task_id": task_id, "expected_revision": record["revision"]})["record"]
+            self.assertEqual(changed["archive_date"], "2022-03-01")
+            self.assertNotEqual(changed["revision"], record["revision"])
+        self.request("PUT", "/api/archives/1", {"notes_md": "最新", "expected_revision": a["revision"]})
+        self.request("PUT", "/api/archives/1", {"notes_md": "过期", "expected_revision": a["revision"]}, status=409)
+        self.assertEqual(self.request("GET", "/api/archives/1")["archive"]["notes_md"], "最新")
+        self.request("POST", "/api/archives", {"title": "无效关联", "linked_task_id": 777}, status=409)
+        self.assertEqual(len(self.query("SELECT id FROM archives")), 1)
+
+    def test_all_files_shelf_filter_includes_both_owners(self):
+        app.upsert_important_record({"title": "常用内容", "files": [
+            {"filename": "旧文件.txt", "raw_bytes": b"source"}]})
+        app.create_archive_record({"title": "会议材料", "files": [
+            {"filename": "新文件.txt", "raw_bytes": b"attachment"}]})
+        app.create_task_record({"title": "来文", "auto_ai": False, "files": [
+            {"filename": "通知.txt", "raw_bytes": b"incoming", "doc_role": "incoming"}]})
+        docs = self.request("GET", "/api/docs?doc_role=shelf&page=1")
+        self.assertEqual(docs["total"], 2)
+        self.assertEqual({d["filename"] for d in docs["documents"]}, {"旧文件.txt", "新文件.txt"})
+
+    def test_lookup_terms_across_files_and_distinct_owner_ids(self):
+        app.upsert_important_record({"title": "合成", "content_md": "甲" * 300 + "隐藏词"})
+        a = app.create_archive_record({"title": "例会", "files": [
+            {"filename": "出席名单.txt", "raw_bytes": "东区人员".encode()},
+            {"filename": "正文.txt", "raw_bytes": "会商完成_%".encode()}]})
+        self.new_task("通知 01")
+        self.new_task("通知 02")
+        def search(q, scope="shelf"):
+            return self.request("GET", "/api/lookup?" + urlencode({"q": q, "scope": scope}))["hits"]
+        self.assertEqual(list(search("合成 隐藏词")), ["r1"])
+        self.assertEqual(list(search("例会 出席 东区 会商")), ["a1"])
+        self.assertEqual(search("_%")["a1"]["file_id"], a["files"][1]["id"])
+        self.assertEqual(search("#999"), {})
+        self.assertEqual(list(search("通知 02", "tasks")), ["t2"])
+        self.assertEqual(list(search("#1", "tasks")), ["t1"])
+        self.assertFalse(search("例会 隐藏词"))
+
+    def test_agent_context_and_paging_no_model(self):
+        import wb
+        task = app.create_task_record({"title": "专项核对", "summary": "核对依据", "checklist": ["通知各方"],
+                                       "auto_ai": False, "raw_notice_text": "很长的来文" * 1000})
+        app.create_archive_record({"title": "资料甲", "notes_md": "会议正文"})
+        app.upsert_important_record({"title": "资料乙", "content_md": "历史底数"})
+        self.request("POST", "/api/memories", {"mem_key": "demo", "scope": "draft", "kind": "rule",
+                                                "title": "写稿", "rule_text": "仅在写稿使用"})
+        with mock.patch.dict(os.environ, {"GW_PORT": str(self.httpd.server_port)}), \
+             mock.patch.object(app, "synthesize_ai_search_answer", side_effect=AssertionError("model")), \
+             mock.patch.object(wb, "init_db", side_effect=AssertionError("unexpected db init")):
+            def tool(name, **params):
+                res = wb.handle_mcp_request({"id": 1, "jsonrpc": "2.0", "method": "tools/call",
+                    "params": {"name": name, "arguments": params}})["result"]
+                self.assertFalse(res["isError"], res)
+                return res["content"][0]["text"]
+            self.assertNotIn("写稿", tool("wb_context", target="T1"))
+            raw = tool("wb_context", target="T1", scene="draft")
+            for term in ("仅在写稿使用", "通知各方", "核对依据"):
+                self.assertIn(term, raw)
+            self.assertNotIn("很长的来文", raw)
+            self.assertIn("会议正文", tool("wb_context", target="A1"))
+            self.assertIn("历史底数", tool("wb_context", target="R1"))
+            self.assertIn("核对依据", tool("wb_get_task", task_id=task["id"]))
+            self.assertNotIn("raw_notice_text", tool("wb_list_tasks"))
+            self.assertNotIn("raw_notice_text", tool("wb_search", query="核对"))
+            self.assertIn("raw_notice_text", tool("wb_list_tasks", full=True))
+            self.assertIn("仅在写稿使用", tool("wb_mem_brief", scene="draft"))
+            self.assertNotIn("仅在写稿使用", tool("wb_mem_brief", scene="task"))
+            self.assertTrue(json.loads(tool("wb_add_archive", notes_md="随手保存", quick=True,
+                                            task_id=1))["archive"]["is_quick"])
+        self.request("GET", "/api/agent/context?target=bad", status=400)
+        self.request("GET", "/api/agent/context?target=T54", status=404)
+        self.request("GET", "/api/memories/brief?scene=bad", status=400)

@@ -79,9 +79,9 @@ def hold_first(page, pattern, method):
 
 
 def record_flows(page, base):
-    box = page.locator("#recInlineMdTextarea")
-    tree = page.locator(".record-tree-item")
-    canvas = page.locator("#recordReaderCanvas")
+    box = page.locator("#shelfText")
+    tree = page.locator(".shelf-item")
+    canvas = page.locator("#shelfReader")
 
     def button(name):
         return page.get_by_role("button", name=name, exact=True)
@@ -92,35 +92,37 @@ def record_flows(page, base):
     def choose(title):
         tree.filter(has_text=title).click()
         expect(canvas.locator("h2")).to_have_text(title)
-        button("就地双栏编辑").click()
+        canvas.locator("[data-s=edit]").click()
 
-    page.locator("#tabBtnRecords").click()
+    page.locator("#tabBtnArchives").click()
     choose("记录甲")
     release = hold_first(page, "**/api/records/*", "PUT")
     box.fill("甲的版本")
     box.press("Control+s")
-    expect(page.locator("#recEditStatus")).to_contain_text("保存中")
+    expect(page.locator("#shelfSaveState")).to_contain_text("保存中")
     tree.filter(has_text="记录乙").click()
-    expect(canvas.locator("h2")).to_have_text("记录甲")
+    expect(page.locator("#shelfTitle")).to_have_value("记录甲")
     release()
     expect(canvas.locator("h2")).to_have_text("记录乙")
-    button("就地双栏编辑").click()
+    canvas.locator("[data-s=edit]").click()
     box.fill("乙的版本")
-    button("保存并退出").click()
+    canvas.locator("[data-s=save]").click()
+    expect(page.locator("#shelfSaveState")).to_have_text("已保存")
+    canvas.locator("[data-s=cancel]").click()
     expect(box).to_have_count(0)
     assert (stored(1)["content_md"], stored(2)["content_md"]) == ("甲的版本", "乙的版本")
 
     choose("记录乙")
     box.fill("乙的未保存修改")
-    page.locator("#recTreeFilterInput").fill("记录甲")
+    page.locator("#shelfQuery").fill("记录甲")
     expect(tree).to_have_count(1)
     expect(box).to_have_value("乙的未保存修改")
     tree.click()
     button("继续编辑").click()
     expect(box).to_have_value("乙的未保存修改")
-    page.locator("#recTreeFilterInput").fill("")
-    expect(tree).to_have_count(2)
-    page.locator(".record-att-tab").last.click()
+    page.locator("#shelfQuery").fill("")
+    expect(tree).to_have_count(3)
+    canvas.locator("[data-s=cancel]").click()
     button("放弃修改").click()
     expect(box).to_have_count(0)
     assert stored(2)["content_md"] == "乙的版本"
@@ -129,10 +131,10 @@ def record_flows(page, base):
     release = hold_first(page, "**/api/records/*", "PUT")
     box.fill("甲一")
     box.press("Control+s")
-    expect(page.locator("#recEditStatus")).to_contain_text("保存中")
+    expect(page.locator("#shelfSaveState")).to_contain_text("保存中")
     box.fill("甲二")
     release()
-    expect(page.locator("#recEditStatus")).to_contain_text("未保存")
+    expect(page.locator("#shelfSaveState")).to_contain_text("未保存")
     assert stored(1)["content_md"] == "甲一"
     tree.filter(has_text="记录乙").click()
     button("保存并继续").click()
@@ -143,8 +145,8 @@ def record_flows(page, base):
     box.fill("本地未保存版本")
     remote = page.request.put(f"{base}/api/records/1", data={"content_md": "其他窗口的新版本"})
     assert remote.status == 200
-    with page.expect_response("**/api/records/1") as result:
-        button("保存并退出").click()
+    with page.expect_response("**/api/records/1?light=1") as result:
+        canvas.locator("[data-s=save]").click()
     assert result.value.status == 409
     expect(box).to_have_value("本地未保存版本")
     assert stored(1)["content_md"] == "其他窗口的新版本"
@@ -153,11 +155,11 @@ def record_flows(page, base):
     expect(box).to_have_count(0)
     assert page.request.put(f"{base}/api/records/999", data={"content_md": "不存在"}).status == 404
     assert page.request.post(f"{base}/api/records/999/files", data={"files": []}).status == 404
-    page.locator("#recTreeFilterInput").fill("无匹配记录")
-    expect(canvas).to_contain_text("没有匹配的记录")
+    page.locator("#shelfQuery").fill("无匹配记录")
+    expect(canvas).to_contain_text("清除筛选")
     expect(canvas.locator("button")).to_have_count(0)
-    page.locator("#recTreeFilterInput").fill("")
-    expect(tree).to_have_count(2)
+    page.locator("#shelfQuery").fill("")
+    expect(tree).to_have_count(3)
     print("PASS: bound record saves, unsaved navigation, conflict and missing IDs")
 
 
@@ -269,16 +271,16 @@ def search_and_keyboard(page):
     page.keyboard.press("Escape")
     expect(box).not_to_be_visible()
 
-    page.locator("#tabBtnRecords").click()
-    page.locator("#btnNewRecord").click()
-    expect(page.locator("#editRecordTitle")).to_be_focused()
+    page.locator("#tabBtnArchives").click()
+    page.locator("#shelfNew").click()
+    expect(page.locator("#quickTitle")).to_be_focused()
     page.keyboard.press("Control+k")
-    expect(page.locator("#editRecordTitle")).to_be_focused()
-    page.locator("#recordModalBackdrop .btn-primary").focus()
+    expect(page.locator("#quickTitle")).to_be_focused()
+    page.locator("#quickBackdrop .btn-primary").focus()
     page.keyboard.press("Tab")
-    assert page.evaluate("document.activeElement.closest('#recordModalBackdrop') !== null")
+    assert page.evaluate("document.activeElement.closest('#quickBackdrop') !== null")
     page.keyboard.press("Escape")
-    expect(page.locator("#btnNewRecord")).to_be_focused()
+    expect(page.locator("#shelfNew")).to_be_focused()
     page.locator("#tabBtnWorkbench").click()
     page.locator('#tabWorkbench button[onclick="openMobileDigestModal()"]').click()
     expect(page.locator("#digestModalBackdrop")).to_be_visible()
@@ -301,44 +303,45 @@ def search_and_keyboard(page):
 
 def remove_attachment_flows(page, workspace):
     drawer = page.locator("#previewDrawer")
-    canvas = page.locator("#recordReaderCanvas")
-    tree = page.locator(".record-tree-item")
+    canvas = page.locator("#shelfReader")
+    tree = page.locator(".shelf-item")
     confirm = page.locator("#customDialogConfirmBtn")
-    page.locator("#tabBtnRecords").click()
+    page.locator("#tabBtnArchives").click()
     tree.filter(has_text="记录甲").click()
     expect(canvas.locator("h2")).to_have_text("记录甲")
-    canvas.locator(".record-att-tab").last.click()
-    canvas.locator(".record-reader-body .btn-danger-ghost").click()
+    canvas.locator(".shelf-file summary").last.click()
+    canvas.locator(".shelf-file [data-s=removeFile]").last.click()
     expect(page.locator("#customDialogCheckbox")).not_to_be_checked()
     confirm.click()
-    expect(tree.filter(has_text="记录甲")).to_contain_text("0附件")
-    expect(canvas.locator(".record-att-tab")).to_have_count(0)
-    expect(canvas.locator(".record-reader-body a")).to_have_count(0)
+    expect(tree.filter(has_text="记录甲")).to_contain_text("文字")
+    expect(canvas.locator(".shelf-file")).to_have_count(0)
+    expect(canvas.locator(".shelf-files a")).to_have_count(0)
     expect(canvas).to_contain_text("其他窗口的新版本")
 
     # A delayed removal must not switch back to the old owner or destroy a draft.
     tree.filter(has_text="记录乙").click()
     expect(canvas.locator("h2")).to_have_text("记录乙")
-    canvas.locator(".record-att-tab").last.click()
-    canvas.locator(".record-reader-body .btn-danger-ghost").click()
+    canvas.locator(".shelf-file summary").last.click()
+    canvas.locator(".shelf-file [data-s=removeFile]").last.click()
     pattern = "**/api/docs/*?delete_disk=0"
     release = hold_first(page, pattern, "DELETE")
     with page.expect_request(pattern):
         confirm.click()
     tree.filter(has_text="记录甲").click()
     expect(canvas.locator("h2")).to_have_text("记录甲")
-    canvas.get_by_role("button", name="就地双栏编辑").click()
-    editor = page.locator("#recInlineMdTextarea")
+    canvas.locator("[data-s=edit]").click()
+    editor = page.locator("#shelfText")
     editor.fill("切换后新写的草稿")
     release()
-    expect(tree.filter(has_text="记录乙")).to_contain_text("0附件")
+    expect(tree.filter(has_text="记录乙")).to_contain_text("文字")
     expect(editor).to_have_value("切换后新写的草稿")
     canvas.get_by_role("button", name="退出编辑").click()
     page.get_by_role("button", name="放弃修改").click()
 
     page.locator("#tabBtnArchives").click()
-    page.locator(".arch-tile").click()
-    detail = page.locator("#archDetailBody")
+    tree.filter(has_text="归档试样").click()
+    detail = canvas
+    expect(detail.locator("h2")).to_have_text("归档试样")
     audio = io.BytesIO()
     with wave.open(audio, "wb") as wav:
         wav.setparams((1, 2, 8000, 0, "NONE", ""))
@@ -346,15 +349,16 @@ def remove_attachment_flows(page, workspace):
     detail.locator('input[type="file"]').set_input_files({
         "name": "追加的录音.wav", "mimeType": "audio/wav", "buffer": audio.getvalue(),
     })
-    expect(page.locator("#drawerSubMeta")).to_contain_text("10 份文件")
-    detail.locator(".archive-audio-row button").click()
+    expect(detail.locator(".shelf-file")).to_have_count(10)
+    audio_row = detail.locator(".shelf-file", has=page.locator("audio"))
+    audio_row.locator("summary").click()
+    audio_row.locator("[data-s=removeFile]").click()
     expect(page.locator("#customDialogMessage")).to_contain_text("追加的录音.wav")
     expect(page.locator("#customDialogCheckbox")).not_to_be_checked()
     confirm.click()
-    expect(detail.locator(".archive-audio-row")).to_have_count(0)
-    expect(page.locator("#drawerSubMeta")).to_contain_text("9 份文件")
-    expect(page.locator(".arch-tile")).to_contain_text("共 9 份")
-    expect(detail.locator(".arch-doc-row")).to_have_count(9)
+    expect(detail.locator("audio")).to_have_count(0)
+    expect(tree.filter(has_text="归档试样").locator("small")).to_have_text("9")
+    expect(detail.locator(".shelf-file")).to_have_count(9)
     assert len(list(workspace.rglob("附件.txt"))) == 2
     assert next(workspace.rglob("追加的录音.wav")).read_bytes() == audio.getvalue()
     page.keyboard.press("Escape")
@@ -363,78 +367,61 @@ def remove_attachment_flows(page, workspace):
 
 
 def archive_keyboard_flows(page):
-    page.mouse.move(0, 0)
-    group = page.locator(".arch-group-head")
-    tile = page.locator(".arch-tile")
-    opener = tile.get_by_role("button", name="查看存档：归档试样")
-    dl = tile.get_by_role("link", name="打包下载：归档试样")
-    pin = tile.locator(".arch-tile-quick button")
-    drawer = page.locator("#previewDrawer")
-    group.press("Space")
-    expect(tile).not_to_be_visible()
-    expect(group).to_have_attribute("aria-expanded", "false")
-    expect(group).to_be_focused()
-    group.press("Enter")
-    expect(tile).to_be_visible()
-    page.keyboard.press("Tab")
-    expect(opener).to_be_focused()
-    page.keyboard.press("Tab")
-    expect(dl).to_be_focused()
-    with page.expect_download() as bundle:
-        page.keyboard.press("Enter")
-    assert bundle.value.failure() is None
-    expect(drawer).not_to_be_visible()
-    page.keyboard.press("Tab")
-    expect(pin).to_be_focused()
-    page.keyboard.press("Enter")
-    expect(pin).to_have_attribute("aria-label", "取消置顶：归档试样")
-    expect(pin).to_be_focused()
-    expect(drawer).not_to_be_visible()
-    page.keyboard.press("Space")
-    expect(pin).to_have_attribute("aria-label", "置顶：归档试样")
-    expect(drawer).not_to_be_visible()
-    opener.press("Enter")
-    expect(drawer).to_be_visible()
+    reader = page.locator("#shelfReader")
+    tile = page.locator(".shelf-item").filter(has_text="归档试样")
+    tile.press("Enter")
+    expect(reader.locator("h2")).to_have_text("归档试样")
+    with page.expect_download() as dl:
+        reader.locator(".shelf-files .shelf-section a").press("Enter")
+    assert dl.value.suggested_filename.endswith(".zip")
+    pin = reader.locator("[data-s=pin]")
+    pin.press("Space")
+    expect(pin).to_have_attribute("aria-pressed", "true")
+    expect(tile.locator(".shelf-item-title svg")).to_have_count(1)
+    pin.press("Enter")
+    expect(pin).to_have_attribute("aria-pressed", "false")
     with page.expect_file_chooser() as picker:
-        drawer.get_by_role("button", name="+ 追加文件").press("Enter")
+        reader.locator("input[type=file]").press("Enter")
     picker.value.set_files({
         "name": "演示图片.png", "mimeType": "image/png",
         "buffer": base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwC"
                                    "AAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="),
     })
-    thumb = drawer.get_by_role("button", name="放大查看：演示图片.png")
+    thumb = reader.locator("[data-s=photo]")
     thumb.press("Space")
     expect(page.locator("#imageLightboxBackdrop")).to_be_visible()
     page.keyboard.press("Escape")
     expect(thumb).to_be_focused()
+    thumb.press("Enter")
+    page.keyboard.press("ArrowRight")
     page.keyboard.press("Escape")
-    expect(drawer).not_to_be_visible()
-    expect(opener).to_be_focused()
-    print("PASS: keyboard archive group, download, pin, append, lightbox, nested focus return")
+    expect(thumb).to_be_focused()
+    print("PASS: keyboard shelf, download, pin, append, lightbox, focus return")
 
 
 def archive_chooser_batch(page):
-    title = "一次选择多份资料"
-    names = ["资料一.txt", "资料二.txt"]
-    if not page.locator("#archTitleInput").is_visible():
-        page.locator("#btnToggleArchIntake").click()
-    page.locator("#archTitleInput").fill(title)
+    title = "批量选择材料"
+    page.locator("#shelfNew").click()
+    page.locator("#quickTitle").fill(title)
     with page.expect_file_chooser() as picker:
-        page.locator("#archiveIntakeBox label").filter(has=page.locator("#archFilesInput")).click()
-    picker.value.set_files([
-        {"name": n, "mimeType": "text/plain", "buffer": n.encode()} for n in names
-    ])
-    expect(page.locator("#archPendingFilesBar .file-pill")).to_have_count(2)
+        page.locator("#quickInput").click()
+    picker.value.set_files([{"name": f"样本{i}.txt", "mimeType": "text/plain", "buffer": b"ok"}
+                            for i in range(2)])
+    expect(page.locator("#quickFiles>div")).to_have_count(2)
     with page.expect_response(lambda r: r.url.endswith("/api/archives") and r.request.method == "POST") as result:
-        page.get_by_role("button", name="存资料", exact=True).click()
-    assert result.value.ok, result.value.text()
+        page.locator("#quickSubmit").click()
     saved = result.value.json()["archive"]
-    assert saved["title"] == title and sorted(f["filename"] for f in saved["files"]) == sorted(names), saved
-    page.locator("#archiveTarget").select_option(str(saved["id"]))
-    page.locator("#archNotesInput").fill("追加的纪要")
-    with page.expect_response(lambda r: r.url.endswith("/archives/%d/files" % saved["id"])) as extra:
-        page.locator("#archiveSubmit").click()
+    assert saved["title"] == title and len(saved["files"]) == 2
+    reader = page.locator("#shelfReader")
+    expect(reader.locator("h2")).to_have_text(title)
+    expect(page.locator("#quickFiles>div")).to_have_count(0)
+    reader.locator("[data-s=edit]").click()
+    page.locator("#shelfText").fill("追加的纪要")
+    with page.expect_response(lambda r: r.url.endswith("/archives/%d" % saved["id"]) and r.request.method == "PUT") as extra:
+        reader.locator("[data-s=save]").click()
     assert extra.value.ok and "追加的纪要" in extra.value.json()["archive"]["notes_md"]
+    reader.locator("[data-s=cancel]").click()
+    expect(reader.locator(".shelf-text")).to_contain_text("追加的纪要")
     print("PASS: multi-file archive, reset and append to selected bundle")
 
 

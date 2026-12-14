@@ -5,14 +5,14 @@ const $ = id => document.getElementById(id);
 const esc = escapeHtml;
 const sections = {
   active:['在办事项','inbox','Workbench'], schedule:['日程安排','calendar','Schedule'],
-  archives:['资料存档','clip','Archives'], records:['重要事项记录','edit','Records'],
-  library:['公文与材料库','files','Library'], archived:['已办结事项','done','Archived'],
+  archives:['资料库','book','Archives'],
+  library:['全部文件','files','Library'], archived:['已办结事项','done','Archived'],
   categories:['业务分类','folder','Categories'], recurring:['定期报送','clock','Recurring'],
   summary:['统计与总结','chart','Summary'], quick:['随手存','save','Quick'],
   all:['全部事项','list','All'], memories:['记忆与规则','book','Memories']
 };
 const views = {queue:'清单',card:'卡片',table:'台账',files:'附件速查'};
-const creates = {intake:'收文登记',schedule:'新建日程',quick:'随手存',archives:'存资料',records:'重要事项记录'};
+const creates = {intake:'收文登记',schedule:'新建日程',quick:'随手存',archives:'存资料'};
 const tools = {day:'日期',refresh:'刷新',zoom:'大字阅读',theme:'护眼模式',quick:'随手存',sync:'同步资料',root:'本地资料库'};
 const keys = Object.keys(sections);
 const choices = {
@@ -32,7 +32,14 @@ const defaults = {
 };
 const storage='gw_workspace_prefs_36';
 function normalize(value){
-  const v=value||{}, p={...defaults,names:{}};
+  const v={...value}, p={...defaults,names:{}};
+  // 合并旧入口，同时迁移启动页、常用操作及排在前面的导航位置。
+  if(Array.isArray(v.order)&&v.order.includes('records')){
+    v.order=v.order.map(k=>k==='records'?'archives':k);
+    if(Array.isArray(v.hidden)&&!v.hidden.includes('records'))v.hidden=v.hidden.filter(k=>k!=='archives');
+    if(v.names?.records&&!v.names.archives)v.names={...v.names,archives:v.names.records};
+  }
+  for(const key of ['start','primary'])if(v[key]==='records')v[key]='archives';
   for(const [key,opts] of Object.entries(choices)){
     if(Object.prototype.hasOwnProperty.call(opts,v[key]))p[key]=String(v[key]);
   }

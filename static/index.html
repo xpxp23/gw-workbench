@@ -1287,7 +1287,7 @@
       flex-direction: column;
     }
     .record-filter-note { padding: 16px; color: var(--text-secondary); font-size: 13px; line-height: 1.7; }
-    #tabBtnRecords.has-unsaved::after { content: "●"; color: #ffc66d; }
+    #tabBtnArchives.has-unsaved::after { content: "●"; color: #ffc66d; }
     .record-reader-header {
       padding: 14px 20px;
       border-bottom: 1px solid var(--border);
@@ -3117,6 +3117,7 @@
   </style>
   <link rel="stylesheet" href="/desk.css">
   <link rel="stylesheet" href="/workspace.css">
+  <link rel="stylesheet" href="/shelf.css">
 </head>
 <body>
   <svg id="gwIconSprite" xmlns="http://www.w3.org/2000/svg" style="display:none;">
@@ -3211,7 +3212,7 @@
             <button class="scope-btn active" id="scopeFullBtn" onclick="setSearchScope('full')">全文</button>
           </div>
           <button class="btn btn-primary btn-sm" onclick="runUserSearch()">检索</button>
-          <button class="btn btn-purple btn-sm" onclick="runAiSemanticSearch()" title="AI 语义问答检索">
+          <button class="btn btn-purple btn-sm" data-model-action hidden onclick="runAiSemanticSearch()" title="AI 语义问答检索">
             <svg class="ico ico-sm"><use href="#ico-spark"/></svg> AI 问答
           </button>
           <button class="btn btn-xs" id="clearSearchBtn" style="display:none;" onclick="clearSearch()">
@@ -3409,121 +3410,45 @@
     </section>
 
     <!-- ==================== TAB 2 (新增): 资料存档 (按标题/次存入会议记录、培训课件、下沉照片等) ==================== -->
-    <section id="tabArchives" style="display:none;">
-      <div class="section-title"><h1>资料存档</h1><button class="btn btn-primary" id="archiveQuickNew" onclick="QuickStore.open()">＋ 随手存</button></div>
-      <div class="library-layout">
-        <aside class="cat-sidebar">
-          <div style="display:flex;align-items:center;justify-content:space-between;">
-            <strong style="font-size:13.5px;">资料存档分类</strong>
-            <button class="btn btn-xs btn-teal" onclick="createScopeCategoryPrompt('archive')" id="btnNewArchCat">+ 新建分类</button>
+    <section id="tabArchives" aria-label="资料库" style="display:none;">
+      <div id="shelfLayout">
+        <div class="shelf-browser">
+          <div class="shelf-tools">
+            <div class="shelf-line">
+              <h1>资料库</h1><span id="shelfCount" aria-live="polite"></span>
+              <button class="btn btn-primary" id="shelfNew" data-s="new">＋ 存资料</button>
+            </div>
+            <div class="shelf-line shelf-search">
+              <label><svg class="ico" aria-hidden="true"><use href="#ico-search"/></svg>
+                <input type="search" placeholder="搜索标题、正文和附件" id="shelfQuery" aria-label="搜索资料" maxlength="256" autocomplete="off">
+              </label>
+              <button class="btn" id="shelfFilters" data-s="filter" aria-controls="shelfOptions" aria-expanded="false">筛选</button>
+            </div>
+            <div id="shelfScopes" role="group" aria-label="资料范围">
+              <button data-s="scope" data-v="all">全部</button><button data-s="scope" data-v="pin">常用</button>
+              <button data-s="scope" data-v="recent">最近看过</button><button data-s="scope" data-v="quick">随手存</button>
+            </div>
+            <div id="shelfOptions" hidden>
+              <label>包含<select id="shelfKind" class="form-control">
+                <option value="">不限类型</option><option value="image">照片</option><option value="audio">录音</option>
+                <option value="video">视频</option><option value="doc">文档</option><option value="text">纯文字</option>
+              </select></label>
+              <label>月份<select id="shelfMonth" class="form-control"></select></label>
+              <label>分类<select id="shelfCategory" class="form-control"></select></label>
+              <label>排序<select id="shelfSort" class="form-control"><option value="date">资料日期</option><option value="updated">最近修改</option><option value="name">标题</option></select></label>
+              <button class="btn btn-xs" data-s="organize" id="shelfManage">管理目录</button>
+              <button class="btn btn-xs" data-s="reset">清除筛选</button>
+            </div>
+            <div id="shelfChips"></div>
           </div>
-          <ul class="cat-list" id="archiveCategoryList"></ul>
-        </aside>
-
-        <div class="arch-main-col">
-          <div id="quickWelcome" hidden tabindex="0" onclick="QuickStore.open()" onkeydown="if(event.key==='Enter')QuickStore.open()"
-               ondragover="event.preventDefault()" ondrop="event.preventDefault();QuickStore.open(event.dataTransfer.files)">拖入文件或点这里随手存 · 按日期收纳，随时可整理为正式存档</div>
-          <!-- 按次极速存入归档包面板（默认折叠为单行快投条，拖文件或点击自动展开） -->
-          <div class="archive-intake-box is-collapsed" id="archiveIntakeBox"
-               ondragover="event.preventDefault(); this.classList.remove('is-collapsed'); this.style.background='var(--teal-soft)';"
-               ondragleave="this.style.background='var(--surface)';"
-               ondrop="handleArchiveIntakeDrop(event)"
-               onpaste="this.classList.remove('is-collapsed'); handleArchiveIntakePaste(event)">
-            <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;cursor:pointer;" onclick="toggleArchiveIntakeBox()">
-              <div style="font-weight:700;color:var(--teal);font-size:13.5px;display:flex;align-items:center;gap:6px;">
-                <svg class="ico ico-sm"><use href="#ico-plus"/></svg>
-                <span>存资料 · 拖入文件，选择新建或追加</span>
-              </div>
-              <div style="display:flex;gap:6px;align-items:center;" onclick="event.stopPropagation()">
-                <button class="btn btn-xs" onclick="toggleArchiveIntakeBox(true); fillArchiveTodayPrefix()">填入今日前缀</button>
-                <button class="btn btn-xs btn-teal" id="btnToggleArchIntake" onclick="toggleArchiveIntakeBox()">展开新建</button>
-              </div>
-            </div>
-            <div class="arch-intake-body" style="margin-top:9px;">
-              <select id="archiveTarget" class="form-control" aria-label="新建或追加资料" style="margin-bottom:10px" onchange="updateArchiveTarget()">
-                <option value="">新建资料包</option>
-              </select>
-              <div style="display:grid;grid-template-columns: 1.5fr 1fr 145px auto;gap:8px;align-items:center;flex-wrap:wrap;">
-                <input type="text" id="archTitleInput" class="form-control" placeholder="输入存档标题，如：11.17会议记录 / 11.18xx事项下沉照片..." />
-                <select id="archCatSelect" class="form-control"></select>
-                <input type="date" id="archDateInput" class="form-control" />
-                <button class="btn btn-teal" id="archiveSubmit" onclick="submitNewArchiveBundle()">存资料</button>
-              </div>
-              <div style="display:grid;grid-template-columns: 1fr auto;gap:8px;margin-top:8px;align-items:start;">
-                <textarea id="archNotesInput" class="form-control" rows="2" placeholder="可选：随手写几句会议核心纪要、培训要点或现场下沉情况说明（支持直接粘贴文字或 Ctrl+V 粘贴照片）..."></textarea>
-                <div style="display:flex;flex-direction:column;gap:5px;">
-                  <label class="btn btn-sm" style="cursor:pointer;justify-content:center;">
-                    选择多份文件 (录音/照片/PPT/文档)
-                    <input type="file" id="archFilesInput" multiple style="display:none;" onchange="handleArchiveFilesSelect(this.files); this.value='';" />
-                  </label>
-                  <input type="text" id="archTagsInput" class="form-control" style="font-size:12px;padding:4px 8px;" placeholder="可选标签（空格分隔）" />
-                </div>
-              </div>
-              <div class="pending-files-bar" id="archPendingFilesBar"></div>
-            </div>
-          </div>
-
-          <!-- 资料存档过滤与检索工具条 -->
-          <div class="filter-bar" style="background:var(--surface);padding:9px 14px;border-radius:var(--radius);border:1px solid var(--border);">
-            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-              <strong id="archCurrentCatTitle" style="font-size:14px;">全部资料存档包</strong>
-              <span class="badge badge-teal" id="archFilteredCountBadge">0 包</span>
-            </div>
-            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-              <input type="text" id="archSearchInput" class="form-control" style="width:240px;padding:4px 10px;font-size:12.5px;"
-                     placeholder="过滤存档标题、纪要、课件或照片名..." oninput="debouncedRenderArchives()" />
-              <div class="scope-group" style="display:inline-flex;">
-                <button class="scope-btn" id="archViewGroupBtn" onclick="setArchiveView('group')" title="按月份分组，适合包很多时翻阅">按月分组</button>
-                <button class="scope-btn" id="archViewFlatBtn" onclick="setArchiveView('flat')" title="不分组，按时间倒序平铺">平铺</button>
-              </div>
-              <div class="scope-group" style="display:inline-flex;">
-                <button class="scope-btn" id="archModeCardBtn" onclick="setArchiveMode('card')" title="卡片视图：带摘要和缩略图">卡片</button>
-                <button class="scope-btn" id="archModeDenseBtn" onclick="setArchiveMode('dense')" title="紧凑视图：一行一包，一屏能看几十包">≡ 紧凑</button>
-              </div>
-            </div>
-          </div>
-
-          <div id="archivesTimelineContainer"></div>
+          <div id="shelfList" aria-label="资料列表"></div>
         </div>
+        <article id="shelfReader" aria-label="资料内容"></article>
       </div>
     </section>
 
-    <!-- ==================== TAB 3 (新增): 重要事项记录 (左树 + 右侧零跳转直读画布) ==================== -->
-    <section id="tabRecords" style="display:none;">
-      <div class="section-title"><h1>重要事项记录</h1><button class="btn btn-primary" onclick="openRecordModal(null)" id="btnNewRecord">＋ 新建记录</button></div>
-      <div class="records-split-layout">
-        <!-- 左侧：分类管理 + 重要事项快速切换树 -->
-        <aside class="records-nav-panel" aria-label="记录目录">
-          <div class="record-filters">
-            <div class="record-query">
-              <input type="search" id="recTreeFilterInput" class="form-control" aria-label="搜索记录"
-                     placeholder="搜索标题、正文或附件" oninput="if(!event.isComposing)debouncedRenderRecords()" oncompositionend="debouncedRenderRecords()" />
-              <button class="btn btn-xs" onclick="createScopeCategoryPrompt('record')" id="btnNewRecCat" title="新建记录分类">＋ 分类</button>
-            </div>
-            <div class="record-query">
-              <select class="form-control" id="recordCategory" aria-label="记录分类" onchange="STATE.recCategoryFilter=this.value;renderRecordsModule()"></select>
-              <select class="form-control" id="recordOrder" aria-label="记录范围" onchange="renderRecordsModule()">
-                <option value="">全部记录</option><option value="pinned">已置顶</option><option value="recent">最近查看</option>
-              </select>
-            </div>
-            <div class="record-query"><span id="recordCount" aria-live="polite"></span>
-              <button class="btn btn-xs" id="recordReset" onclick="clearRecordFilters()" hidden>重置</button></div>
-          </div>
-          <div id="recordsTreeList" onkeydown="moveRecordFocus(event)"></div>
-        </aside>
-
-        <!-- 右侧：全宽零跳转直读画布 (Instant Reader Canvas) -->
-        <div class="record-reader-canvas" id="recordReaderCanvas">
-          <div style="padding:48px;text-align:center;color:var(--text-muted);">
-            请在左侧点击任意重要事项记录（如《高密汛情基本情况》、《地震应急预案》）直接阅读内容。
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- ==================== TAB 4: 公文与材料库（分类归纳中心） ==================== -->
     <section id="tabLibrary" style="display:none;">
-      <div class="section-title"><h1>公文与材料库</h1>
+      <div class="section-title"><h1>全部文件</h1>
         <div class="pill-group">
           <input type="text" id="libQuickFilterInput" class="form-control" style="width:200px" placeholder="文件名、归属或文号" aria-label="筛选材料库" oninput="if(!event.isComposing)debouncedRenderLibrary()" oncompositionend="debouncedRenderLibrary()" />
           <div id="libEditActions" style="display:inline-flex;gap:6px;flex-wrap:wrap;">
@@ -3554,8 +3479,7 @@
               <button class="filter-pill" onclick="setLibRoleFilter('draft', this)">我写的材料</button>
               <button class="filter-pill" onclick="setLibRoleFilter('incoming', this)">来文原件</button>
               <button class="filter-pill" onclick="setLibRoleFilter('reported', this)">已报送版本</button>
-              <button class="filter-pill" onclick="setLibRoleFilter('archive', this)">资料存档文件</button>
-              <button class="filter-pill" onclick="setLibRoleFilter('record', this)">重要事项原件</button>
+              <button class="filter-pill" onclick="setLibRoleFilter('shelf', this)">资料库文件</button>
               <button class="filter-pill" onclick="setLibRoleFilter('historical', this)">历史公文归档</button>
             </div>
           </div>
@@ -3646,7 +3570,7 @@
           <button class="btn" onclick="copySummaryText()">复制汇总</button>
           <button class="btn" onclick="exportPeriod('csv')">导出明细 CSV</button>
           <button class="btn" onclick="exportPeriod('md')">导出汇总 Markdown</button>
-          <button class="btn" onclick="generatePeriodicSummary(true)">用已配置的 AI 整理初稿</button>
+          <button class="btn" data-model-action hidden onclick="generatePeriodicSummary(true)">用已配置的 AI 整理初稿</button>
         </div>
         <div id="summaryResultArea" class="preview-rendered-box" style="white-space:pre-wrap" hidden></div>
         <details class="period-help"><summary>全库台账（独立于以上筛选范围）</summary>
@@ -3664,13 +3588,33 @@
           <div>
             <h2 style="margin:0;font-size:17px;">常用信息与模板 <span id="memRevBadge" class="badge badge-normal" style="font-size:11.5px;margin-left:6px;">rev=1</span></h2>
             <div style="font-size:12.5px;color:var(--text-muted);margin-top:4px;">
-              管理常用信息和模板。待核对的建议经批准后才会用于起草。
+              场景和触发词决定哪些规则会被调用。P1 优先放入简报，待核对的建议需先批准。
             </div>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <button class="btn btn-sm" onclick="copyAgentMemoryBrief()" title="复制发给 Agent 的极简常驻记忆简报">复制 Agent 简报</button>
             <button class="btn btn-sm btn-primary edit-only" onclick="openMemoryModal()">+ 新增记忆/红头</button>
           </div>
+        </div>
+        <div class="brief-lab">
+          <div class="brief-controls">
+            <strong>Agent 简报</strong>
+            <select id="briefScene" aria-label="模拟操作场景" class="form-control" onchange="refreshBrief()">
+              <option value="task">收文建档</option><option value="draft">起草排版</option>
+              <option value="edit">改写原件</option><option value="feedback">意见反馈</option>
+              <option value="archive">存资料</option><option value="report">工作汇总</option>
+              <option value="search">资料问答</option><option value="mobile">手机摘要</option>
+              <option value="global">通用规则</option><option value="all">核对所有启用项</option>
+            </select>
+            <input type="search" id="briefQuery" class="form-control" maxlength="256" placeholder="输入操作关键词试一试" aria-label="模拟操作关键词">
+            <select id="briefBudget" aria-label="简报字数上限" class="form-control" onchange="refreshBrief()">
+              <option value="400">400 字</option><option value="800" selected>800 字</option>
+              <option value="1600">1600 字</option><option value="4000">4000 字</option>
+            </select>
+            <button class="btn btn-sm" id="briefCopy" onclick="copyAgentMemoryBrief()" disabled>复制简报</button>
+          </div>
+          <details id="briefDetails"><summary id="briefStats" aria-live="polite">生成预览中…</summary>
+            <div id="briefReasons"></div><pre id="briefText"></pre>
+          </details>
         </div>
         <div class="mem-toolbar">
           <div class="filter-pills" id="memKindFilter">
@@ -3766,8 +3710,12 @@
       <div class="drawer-split-container" id="drawerSplitContainer">
         <!-- 左栏：对照参考区（支持来文要求 / 重要事项底数 / 资料存档纪要 / ⭐常用范文） -->
         <div class="split-left-pane" id="drawerSplitLeftPane">
+          <div style="padding:8px 10px 0;display:flex;gap:8px;align-items:center">
+            <input type="search" class="form-control" id="splitFind" aria-label="查找对照资料" placeholder="查资料标题、附件名或本件来文" style="min-width:0">
+            <small id="splitCount" aria-live="polite" style="white-space:nowrap"></small>
+          </div>
           <div style="padding:8px 10px;border-bottom:1px solid var(--border);background:var(--surface);display:flex;gap:6px;align-items:center;justify-content:space-between;">
-            <select id="splitRefSelect" class="form-control" style="flex:1;padding:4px 8px;font-size:12px;" onchange="loadSplitReferenceContent(this.value)"></select>
+            <select id="splitRefSelect" class="form-control" aria-label="选择对照内容" style="flex:1;min-width:0;padding:4px 8px;font-size:14px;"></select>
             <button class="btn btn-xs btn-primary" onclick="insertSelectedReferenceToEditor()" title="在下方左栏选中任意句子或段落后，点击即可插入右侧草稿光标处">
               插入选中段落至右栏
             </button>
@@ -3824,22 +3772,59 @@
     </div>
   </aside>
 
-  <!-- 全屏高清图片灯箱 (Lightbox，用于资料存档下沉照片浏览) -->
   <div class="modal-backdrop" id="quickBackdrop">
     <form id="quickForm" class="modal">
-      <div class="modal-header"><span>随手存</span><button type="button" id="quickCancel" class="btn" aria-label="收起并保留输入">×</button></div>
+      <div class="modal-header"><span id="quickHeading">存资料</span><button type="button" id="quickCancel" class="btn" aria-label="收起并保留输入">×</button></div>
+      <input id="quickTitle" class="form-control" placeholder="标题可留空，自动用文件名或首行文字" aria-label="资料标题">
+      <textarea id="quickText" class="form-control" rows="4" placeholder="写内容或粘贴文字，也可以只放文件…" aria-label="文字或备注"></textarea>
       <label class="quick-drop">
-        拖入文件、粘贴截图或点击选择
+        点击选文件，或直接拖入文件、粘贴截图
         <input type="file" multiple id="quickInput" />
       </label>
       <div id="quickFiles"></div>
-      <textarea id="quickText" class="form-control" rows="4" placeholder="粘贴文字，或随手写几句…" aria-label="文字或备注" autofocus></textarea>
-      <input id="quickTitle" class="form-control" placeholder="标题可留空，默认使用文件名或首行文字" aria-label="随手存标题">
-      <input id="quickTags" class="form-control" placeholder="标签可留空，多个用空格分隔" aria-label="随手存标签">
-      <small>保存至资料存档，沿用资料库共享范围。无提醒，不计入工作汇总。</small>
+      <div class="quick-options">
+        <input type="date" id="quickDate" class="form-control" aria-label="资料日期">
+        <label><input type="checkbox" id="quickPin"> 加入常用</label>
+        <label><input type="checkbox" id="quickRegular" checked> 计入汇总</label>
+      </div>
+      <details id="quickExtras"><summary>关联事项、分类与标签</summary>
+        <select class="form-control" id="quickTask" aria-label="关联事项"></select>
+        <div class="shelf-pair"><input id="quickCat" list="shelfFolders" class="form-control" placeholder="分类可留空" aria-label="资料分类">
+        <input id="quickTags" class="form-control" placeholder="标签用空格分隔" aria-label="资料标签"></div>
+      </details>
+      <small id="quickHint"></small>
       <div id="quickError" role="alert"></div>
       <div class="pref-footer"><button id="quickClear" type="button" class="btn">清空输入</button><small>Ctrl + Enter</small><button id="quickSubmit" class="btn btn-primary">保存</button></div>
     </form>
+  </div>
+  <datalist id="shelfFolders"></datalist>
+  <div class="modal-backdrop" id="shelfFoldersBackdrop">
+    <div class="modal">
+      <div class="modal-header"><span>资料目录</span><button type="button" class="btn" aria-label="关闭目录管理" onclick="tryCloseModalByBackdrop('shelfFoldersBackdrop')">×</button></div>
+      <p>分类可以留空。这里按磁盘上的存放位置管理目录，只能删除空目录。</p>
+      <div id="shelfFolderRows"></div>
+      <button class="btn" onclick="createScopeCategoryPrompt('archive')">＋ 新建目录</button>
+    </div>
+  </div>
+  <div class="modal-backdrop" id="shelfCopyBackdrop" style="z-index:370">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="shelfCopyHeading">
+      <div class="modal-header"><span id="shelfCopyHeading">复制到在办事项</span><button type="button" class="btn" aria-label="关闭" onclick="hideBackdrop('shelfCopyBackdrop')">×</button></div>
+      <strong id="shelfCopyFile"></strong>
+      <input class="form-control" id="shelfCopyQuery" type="search" placeholder="输入事项名、文号、单位或 #编号" aria-label="查找在办事项" autofocus>
+      <select class="form-control" size="7" id="shelfCopyTasks" aria-label="选择接收材料的事项"></select>
+      <div class="pref-footer"><small id="shelfCopyHint"></small><button type="button" id="shelfCopyConfirm" class="btn btn-primary">复制到材料栏</button></div>
+    </div>
+  </div>
+  <div class="modal-backdrop" id="handoffBackdrop" style="z-index:370;">
+    <div class="modal">
+      <div class="modal-header"><span>复制给本地 Agent</span><button type="button" class="btn" aria-label="关闭" onclick="hideBackdrop('handoffBackdrop')">×</button></div>
+      <strong id="handoffTarget"></strong>
+      <div class="handoff-modes" id="handoffModes" role="group" aria-label="处理目的"></div>
+      <p id="handoffInfo"></p>
+      <textarea class="form-control" id="handoffText" rows="6" aria-label="发给 Agent 的文字，可编辑"></textarea>
+      <div class="pref-footer"><small>只复制到剪贴板，粘贴给 Agent 后再执行。</small>
+        <button class="btn btn-primary" id="handoffCopy" autofocus>复制指令</button></div>
+    </div>
   </div>
   <div class="modal-backdrop" id="prefsBackdrop">
     <div class="modal">
@@ -3866,96 +3851,6 @@
         <button class="btn btn-sm" onclick="stepLightbox(1)">下一张 ▶</button>
         <a id="lightboxDownloadBtn" class="btn btn-sm btn-primary" href="#" target="_blank">⬇下载原图</a>
         <button class="btn btn-sm" onclick="closeImageLightbox()">关闭 (Esc)</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- 弹窗：编辑资料存档包 (Archive Bundle Modal) -->
-  <div class="modal-backdrop" id="archiveModalBackdrop">
-    <div class="modal">
-      <div class="modal-header">
-        <span id="archiveModalTitle">编辑资料存档包</span>
-        <button class="btn btn-sm" onclick="tryCloseModalByBackdrop('archiveModalBackdrop')" title="关闭" aria-label="关闭"><svg class="ico ico-sm"><use href="#ico-x"/></svg></button>
-      </div>
-      <input type="hidden" id="editArchiveId" />
-      <div class="form-grid">
-        <div class="form-group full">
-          <label for="editArchiveTitle">存档标题</label>
-          <input type="text" id="editArchiveTitle" class="form-control" />
-        </div>
-        <div class="form-group">
-          <label>所属存档分类</label>
-          <select id="editArchiveCat" class="form-control"></select>
-        </div>
-        <div class="form-group">
-          <label>存档日期</label>
-          <input type="date" id="editArchiveDate" class="form-control" />
-        </div>
-        <div class="form-group full">
-          <label>归纳标签（多个用空格或逗号分隔）</label>
-          <input type="text" id="editArchiveTags" class="form-control" placeholder="如：防汛会商 培训课件 下沉照片" />
-        </div>
-        <div class="form-group full">
-          <label for="editArchiveNotes">说明或纪要</label>
-          <textarea id="editArchiveNotes" class="form-control" rows="4"></textarea>
-        </div>
-        <div class="form-group">
-          <label for="linkTask">关联办理事项</label><select class="form-control" id="linkTask"></select>
-        </div>
-        <div class="form-group">
-          <label for="linkRecord">关联重要记录</label><select class="form-control" id="linkRecord"></select>
-        </div>
-        <div class="form-group full">
-          <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
-            <input type="checkbox" id="editArchivePinned" /> 置顶该资料存档包
-          </label>
-        </div>
-      </div>
-      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px;">
-        <button class="btn" onclick="tryCloseModalByBackdrop('archiveModalBackdrop')">取消</button>
-        <button class="btn btn-primary" id="archiveEditSubmit" onclick="saveArchiveModal()">保存修改</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- 弹窗：新建/编辑重要事项记录 (Important Record Modal) -->
-  <div class="modal-backdrop" id="recordModalBackdrop">
-    <div class="modal" style="width:min(780px, 96vw);">
-      <div class="modal-header">
-        <span id="recordModalTitle">新建 / 编辑重要事项记录</span>
-        <button class="btn btn-sm" onclick="tryCloseModalByBackdrop('recordModalBackdrop')" title="关闭" aria-label="关闭"><svg class="ico ico-sm"><use href="#ico-x"/></svg></button>
-      </div>
-      <input type="hidden" id="editRecordId" />
-      <div class="form-grid">
-        <div class="form-group">
-          <label>重要事项标题 *（如：高密汛情基本情况 / 地震应急预案）</label>
-          <input type="text" id="editRecordTitle" class="form-control" placeholder="输入标题..." />
-        </div>
-        <div class="form-group">
-          <label>所属自定义分类</label>
-          <select id="editRecordCat" class="form-control"></select>
-        </div>
-        <div class="form-group">
-          <label>检索标签（空格分隔）</label>
-          <input type="text" id="editRecordTags" class="form-control" placeholder="如：汛情底数 水库 应急预案" />
-        </div>
-        <div class="form-group" style="justify-content:flex-end;">
-          <label style="display:flex;align-items:center;gap:6px;cursor:pointer;padding-bottom:8px;">
-            <input type="checkbox" id="editRecordPinned" /> 设为置顶常备速查
-          </label>
-        </div>
-        <div class="form-group full">
-          <label>直观展示的正文内容（支持 Markdown 标题、要点与表格；点开条目即刻呈现）</label>
-          <textarea id="editRecordContent" class="form-control" rows="10" placeholder="在此输入核心情况底数、应急处置流程或直接粘贴表格..."></textarea>
-        </div>
-        <div class="form-group full">
-          <label>挂载关联文档原件（可选：支持 Word .docx / PDF .pdf / Excel .xlsx，挂载后在直读画布内直接渲染表格与文档！）</label>
-          <input type="file" id="editRecordFilesInput" multiple class="form-control" />
-        </div>
-      </div>
-      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px;">
-        <button class="btn" onclick="tryCloseModalByBackdrop('recordModalBackdrop')">取消</button>
-        <button class="btn btn-primary" onclick="saveRecordModal()">保存重要事项记录</button>
       </div>
     </div>
   </div>
@@ -4147,8 +4042,8 @@
             <option value="draft">我写的材料</option>
             <option value="template">⭐ 常用范文/模板</option>
             <option value="incoming">上级来文原件</option>
-            <option value="archive">资料存档文件</option>
-            <option value="record">重要事项文件</option>
+            <option value="archive">资料库文件</option>
+            <option value="record">资料库文件（历史记录）</option>
             <option value="historical">历史公文归档</option>
           </select>
         </div>
@@ -4485,7 +4380,7 @@
         <div class="form-group">
           <label>优先级</label>
           <select id="memEditPriority" class="form-control">
-            <option value="1">P1 · 核心必读 / 红线</option>
+            <option value="1">P1 · 场景内优先</option>
             <option value="2" selected>P2 · 常规常用</option>
             <option value="3">P3 · 参考 / 按需检索</option>
           </select>
@@ -4497,7 +4392,12 @@
         <div class="form-group">
           <label>生效范围</label>
           <select id="memEditScope" class="form-control">
-            <option value="global">全局常驻 (global)</option>
+            <option value="global">通用（自动匹配）</option>
+            <option value="always">各场景必读（忽略触发词）</option>
+            <option value="archive">存资料</option>
+            <option value="feedback">意见反馈</option>
+            <option value="edit">改写原件</option>
+            <option value="search">资料问答</option>
             <option value="draft">起草排版 (draft)</option>
             <option value="task">收文建档 (task)</option>
             <option value="report">汇报总结 (report)</option>
@@ -4513,7 +4413,7 @@
           <input type="text" id="memEditKey" class="form-control" placeholder="如：contact.office / redhead.anwei" />
         </div>
         <div class="form-group">
-          <label>触发关键词（逗号分隔，可选）</label>
+          <label>触发词（选填，匹配任一才加入）</label>
           <input type="text" id="memEditTriggers" class="form-control" placeholder="如：邮箱,报送,安委办" />
         </div>
         <div class="form-group full" id="memRedheadMetaWrap" style="display:none;border-top:1px dashed var(--border);padding-top:10px;">
@@ -4639,7 +4539,7 @@
         <div class="shortcut-row"><span>切换清单和附件速查</span><span class="kbd-key">M</span></div>
         <div class="shortcut-row"><span>重命名抽屉当前文件</span><span class="kbd-key">F2</span></div>
         <div class="shortcut-row"><span>保存正在编辑的草稿</span><span class="kbd-key">Ctrl+S</span></div>
-        <div class="shortcut-row"><span>切换 8 大栏目</span><span class="kbd-key">Alt+1 ~ 8</span></div>
+        <div class="shortcut-row"><span>按左侧顺序切换栏目</span><span class="kbd-key">Alt+1 ~ 9</span></div>
           <div class="shortcut-row"><span>快速新建日程（编辑模式）</span><span class="kbd-key">C</span></div>
         <div class="shortcut-row"><span>分层关闭菜单/弹窗/抽屉</span><span class="kbd-key">Esc</span></div>
         <div class="shortcut-row"><span>打开本快捷键速查</span><span class="kbd-key">?</span></div>
@@ -4712,18 +4612,7 @@
       libPage: 1,
       libPageSize: 30,
       omniFiles: [],
-      archCategoryFilter: '',
-      // v3.0.1 资料存档列表：group=按月分组，flat=平铺；card=卡片，dense=紧凑
       quickOnly: false,
-      archView: (function () { try { return localStorage.getItem('gw_arch_view') || 'group'; } catch (e) { return 'group'; } })(),
-      archMode: (function () { try { return localStorage.getItem('gw_arch_mode') || 'card'; } catch (e) { return 'card'; } })(),
-      archCollapsedGroups: {},
-      archDetailId: null,
-      archPendingFiles: [],
-      recCategoryFilter: '',
-      activeRecordId: null,
-      activeRecordDetail: null,
-      activeRecordAttIndex: -1,
       drawerDoc: null,
       drawerTaskId: null,
       drawerMode: 'read',
@@ -4797,7 +4686,7 @@
     // 有未保存改动的弹窗：关闭前先问一句
     const _MODAL_DIRTY_WATCH = {
       taskModalBackdrop: 1, docEditModalBackdrop: 1, memoryModalBackdrop: 1,
-      recordModalBackdrop: 1, archiveModalBackdrop: 1, recurringModalBackdrop: 1, scheduleModalBackdrop: 1
+      recurringModalBackdrop: 1, scheduleModalBackdrop: 1
     };
     const _modalSnapshots = {};
 
@@ -5438,25 +5327,7 @@
       return null;
     }
 
-    async function refreshSingleArchive(archiveId) {
-      if (!archiveId) return null;
-      const res = await apiFetch(`/api/archives/${archiveId}`);
-      if (res && res.archive) {
-        const idx = (STATE.archives || []).findIndex(x => x.id === archiveId);
-        if (idx !== -1) STATE.archives[idx] = res.archive;
-        else (STATE.archives = STATE.archives || []).unshift(res.archive);
-        renderHeaderAndAuth();
-        if (STATE.activeMainTab === 'archives') renderArchives();
-        else DIRTY_TABS.archives=true;
-        if (STATE.archDetailId === archiveId && STATE.drawerIsArchive) {
-          openArchiveDetail(archiveId);
-        }
-        return res.archive;
-      }
-      return null;
-    }
-
-    const DIRTY_TABS = { workbench: true, schedule: true, archives: true, records: true, library: true, recurring: true, memories: true };
+    const DIRTY_TABS = { workbench: true, schedule: true, archives: true, library: true, recurring: true, memories: true };
     let _bootstrapSeq = 0;
     let _LAST_BOOTSTRAP_AT = 0;
 
@@ -5546,8 +5417,7 @@
       const tab = STATE.activeMainTab || 'workbench';
       if (tab === 'workbench' && DIRTY_TABS.workbench) { const view = renderTasks(); renderWorkbenchScheduleBar(); DIRTY_TABS.workbench = false; return view; }
       else if (tab === 'schedule' && DIRTY_TABS.schedule) { DIRTY_TABS.schedule = false; return renderScheduleModule(_schWindowOffset); }
-      else if (tab === 'archives' && DIRTY_TABS.archives) { renderArchives(); DIRTY_TABS.archives = false; }
-      else if (tab === 'records' && DIRTY_TABS.records) { renderRecordsModule(); DIRTY_TABS.records = false; }
+      else if (tab === 'archives' && DIRTY_TABS.archives) { DIRTY_TABS.archives = false; return Shelf.refresh(); }
       else if (tab === 'library' && DIRTY_TABS.library) { DIRTY_TABS.library = false; return renderLibrary(); }
       else if (tab === 'recurring' && DIRTY_TABS.recurring) { renderRecurring(); DIRTY_TABS.recurring = false; }
       else if (tab === 'memories' && DIRTY_TABS.memories) { loadAndRenderMemories(); DIRTY_TABS.memories = false; }
@@ -5578,9 +5448,8 @@
         }
         STATE = { ...STATE, ...data };
         if (!STATE.can_edit && STATE.activeMainTab==='memories') switchMainTab('library');
-        recordBodyQuery = '';
-        bodySearchSeq++;
-        recordBodyMatches.clear();
+        Shelf.indexChanged();
+        if(STATE.minQuickKw)Desk.findTasks();
         _LAST_BOOTSTRAP_AT = Date.now();
         window._LAST_STATE_HASH = data.state_hash || '';
         document.getElementById('loginModalBackdrop').style.display = 'none';
@@ -5694,20 +5563,17 @@
 
     function renderHeaderAndAuth() {
       document.body.classList.toggle('library-reader', !STATE.can_edit && !STATE.is_localhost);
+      for(const control of document.querySelectorAll('[data-model-action]'))control.hidden=!STATE.ai_configured;
       const version = STATE.version ? 'v' + STATE.version : '';
       document.title = '公文工作台' + (version ? ' · ' + version : '');
       const omnibox = document.getElementById('omniboxPanel');
-      const archIntake = document.getElementById('archiveIntakeBox');
       if (STATE.can_edit) {
         document.getElementById('intakePendingNotice').hidden = !omniPending;
-        if (archIntake) archIntake.style.display = 'block';
       } else {
         if (omnibox) omnibox.classList.remove('is-open');
         document.getElementById('taskCreatedNotice').hidden = true;
         document.getElementById('intakePendingNotice').hidden = true;
-        if (archIntake) archIntake.style.display = 'none';
       }
-      for(const id of ['btnNewRecCat','btnNewRecord','archiveQuickNew','btnNewArchCat'])document.getElementById(id).hidden=!STATE.can_edit;
       window.Desk?.sync();
     }
 
@@ -5731,12 +5597,12 @@
 
     function renderLanBanner() {
       const pinnedTasks = (STATE.tasks || []).filter(t => t.is_pinned);
-      const pinnedRecords = (STATE.important_records || []).filter(r => r.is_pinned);
+      const pinnedRecords = Shelf.items().filter(r=>r.is_pinned);
       const pinnedDocs = (STATE.documents || []).filter(d => d.is_pinned);
       const container = document.getElementById('lanPinnedList');
       let html = '';
       pinnedRecords.forEach(r => {
-        html += `<button class="pinned-chip" onclick="openRecordInTab(${r.id})" title="打开重要事项记录">${ico('pin')} 记录 · ${escapeHtml(r.title)}</button>`;
+        html += `<button class="pinned-chip" onclick="Shelf.open('${r.key}')" title="打开常用资料">${ico('pin')} 资料 · ${escapeHtml(r.title)}</button>`;
       });
       pinnedTasks.forEach(t => {
         html += `<button class="pinned-chip" onclick="locateTaskCard(${t.id})" title="定位到该事项">${ico('pin')} 事项 · ${escapeHtml(t.title)}</button>`;
@@ -5773,18 +5639,11 @@
           (STATE.categories || []).map(c => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('');
         if (prev) taskBatchCatSel.value = prev;
       }
-      const archCatOptions = (STATE.archive_categories || []).filter(c=>c!=='随手存').map(c => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('');
-      const archSel = document.getElementById('archCatSelect');
-      const prevCat=archSel.value;
-      archSel.innerHTML=archCatOptions;
-      if([...archSel.options].some(o=>o.value===prevCat))archSel.value=prevCat;
-
-      const recCatOptions = (STATE.record_categories || []).map(c => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('');
-      const recSel = document.getElementById('editRecordCat');
-      if (recSel) recSel.innerHTML = recCatOptions;
     }
 
     function switchMainTab(tab) {
+      if(tab==='records')tab='archives';
+      document.body.classList.toggle('shelf-page',tab==='archives');
       if (tab==='memories' && !STATE.can_edit) return;
       const prev = STATE.activeMainTab;
       if (prev !== tab) {
@@ -5797,7 +5656,6 @@
         workbench: 'Workbench',
         schedule: 'Schedule',
         archives: 'Archives',
-        records: 'Records',
         library: 'Library',
         recurring: 'Recurring',
         summary: 'Summary',
@@ -5815,7 +5673,7 @@
 
     async function toggleEditMode() {
       if (STATE.can_edit && !STATE.is_localhost) {
-        if (_recordEditor && !await leaveRecordEditor()) return;
+        if (!await Shelf.leaveEditor()) return;
         await apiFetch('/api/auth/lock-edit', { method: 'POST', body: '{}' });
         STATE.can_edit = false;
         if (STATE.activeMainTab==='memories') switchMainTab('library');
@@ -6857,7 +6715,9 @@
       if (ext && !files.some(f => matchExtFilter(f.filename, ext))) return false;
       if (!kw) return true;
       const names = files.map(f => `${f.filename} ${f.sub_folder || ''}`).join(' ');
-      return `${t.title} ${t.short_title || ''} ${t.category || ''} ${t.issuing_org || ''} ${t.doc_number || ''} ${names}`.toLowerCase().includes(kw);
+      const dates=/\b\d{4}(?:-|$|\s)/.test(kw)?[t.deadline,t.received_date].join(' '):'';
+      const hay=`#${t.id} ${t.title} ${t.short_title||''} ${(t.category||'').replace(/^\d+_/,'')} ${t.issuing_org||''} ${t.doc_number||''} ${dates} ${names}`.toLowerCase();
+      return !!window.Desk?.lookupHit(t.id)||kw.split(/\s+/).every(word=>/^#\d+$/.test(word)?word==='#'+t.id:hay.includes(word));
     }
 
     function filteredTaskList() {
@@ -7285,7 +7145,7 @@
               ${referenceCardHtml(t)}
             </div>
             <button class="btn btn-xs" onclick="copyAgentDraftingPrompt(${t.id})">
-              复制本地 Agent 撰稿上下文
+              复制给 Agent
             </button>
           </div>
         </article>
@@ -7583,7 +7443,8 @@
         if (fromPreview && STATE.returnToTaskDrawerId === taskId && STATE.drawerDoc?.id === sourceDocId) {
           await returnToTaskDetailDrawer();
         }
-        showToast(res.already_present ? '本事项已有相同的旧稿副本' : '已将参考旧稿复制到本事项「我写的材料」！');
+        showToast(res.already_present ? '事项材料中已有相同文件，未重复复制' : '已复制到事项的材料栏，源文件保留在原处');
+        return true;
       } catch (err) {
         showToast('引用失败，请核对原文件后重试：' + (err.message || err));
       } finally {
@@ -8166,32 +8027,14 @@
       showToast(`⇄ 已切换为【${targetRole === 'incoming' ? '来文原件' : '我写的材料'}】，已锁定：以后改名/重扫都不会再变`);
     }
 
-    // 首包只刷新列表；已展开的结构化预览有独立快照，移除后也要同步。
-    // 按文档 ID 对齐：等待请求时用户可能已改看其他附件，或已进入正文编辑。
     function forgetRemovedAttachments(ids) {
-      const removed = new Set(ids.map(Number));
-      const keep = file => !removed.has(file.id);
-      const r = STATE.activeRecordDetail;
-      if (r && r.id === STATE.activeRecordId && r.files?.some(f => !keep(f))) {
-        const selectedId = r.files[STATE.activeRecordAttIndex]?.id;
-        r.files = r.files.filter(keep);
-        STATE.activeRecordAttIndex = r.files.findIndex(f => f.id === selectedId);
-        if (!_recordEditor) renderActiveRecordCanvas();
-      }
-      if (!STATE.drawerIsArchive) return;
-      const a = STATE.archives.find(item => item.id === STATE.archDetailId);
-      if (!a?.files?.some(f => !keep(f))) return;
-      for (const key of ['files', 'images', 'audios', 'videos', 'other_docs']) {
-        a[key] = (a[key] || []).filter(keep);
-      }
-      renderArchiveDetailContent(a);
+      Shelf.filesRemoved(ids);
     }
 
     async function deleteDocQuick(docId) {
       if (drawerEditor && drawerEditor.docId === docId && !canLeaveEditor()) return;
-      const d = (STATE.documents || []).find(x => x.id === docId) ||
-        STATE.archives.find(a => a.id === STATE.archDetailId)?.files?.find(f => f.id === docId) ||
-        STATE.activeRecordDetail?.files?.find(f => f.id === docId);
+      const d = (STATE.documents || []).find(x => x.id === docId) || Shelf.selected()?.files?.find(f => f.id === docId);
+
       const name = d ? d.filename : `文件 #${docId}`;
       const dlg = await showCustomDialog({
         title: '移除文件确认',
@@ -8242,384 +8085,9 @@
       showToast(subFolder ? `文件已存入【${subFolder}】并建立全文索引！` : '文件已存入事项本地文件夹并建立全文索引！');
     }
 
-    // ==================== TAB 2 (新增): 资料存档 (Archives) 交互实现 ====================
-    function toggleArchiveIntakeBox(forceOpen) {
-      const box = document.getElementById('archiveIntakeBox');
-      if (!box) return;
-      const collapsed = typeof forceOpen === 'boolean' ? !forceOpen : !box.classList.contains('is-collapsed');
-      box.classList.toggle('is-collapsed', collapsed);
-      const btn = document.getElementById('btnToggleArchIntake');
-      if (btn) btn.textContent = collapsed ? '展开新建' : '收起';
-    }
+    function openArchiveDetail(id) { return Shelf.open('a'+id); }
+    function openRecordInTab(id) { return Shelf.open('r'+id); }
 
-    function fillArchiveTodayPrefix() {
-      const now = new Date();
-      const prefix = `${now.getMonth() + 1}.${String(now.getDate()).padStart(2, '0')}`;
-      const inp = document.getElementById('archTitleInput');
-      if (!inp.value.startsWith(prefix)) {
-        inp.value = `${prefix}${inp.value}`;
-      }
-      inp.focus();
-    }
-
-    async function handleArchiveFilesSelect(fileList) {
-      // The chooser is reset immediately, so its FileList cannot be used across awaits.
-      const files = Array.from(fileList || []);
-      const pending = [];
-      for (const f of files) {
-        pending.push({ filename: f.name, content_base64: await fileToBase64(f) });
-      }
-      STATE.archPendingFiles.push(...pending);
-      renderArchivePendingFiles();
-    }
-
-    async function handleArchiveIntakeDrop(ev) {
-      ev.preventDefault();
-      document.getElementById('archiveIntakeBox').style.background = 'var(--surface)';
-      if (ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files.length > 0) {
-        await handleArchiveFilesSelect(ev.dataTransfer.files);
-      }
-    }
-
-    async function handleArchiveIntakePaste(ev) {
-      if (!ev.clipboardData || !ev.clipboardData.files || ev.clipboardData.files.length === 0) return;
-      const ts = new Date().toISOString().replace(/[:T\-]/g, '').slice(0, 14);
-      const files = Array.from(ev.clipboardData.files);
-      const pending = [];
-      for (const f of files) {
-        let name = f.name;
-        if (!name || name === 'image.png') {
-          const ext = (f.type && f.type.split('/')[1]) || 'png';
-          name = `现场照片_${ts}.${ext}`;
-        }
-        pending.push({ filename: name, content_base64: await fileToBase64(f) });
-      }
-      STATE.archPendingFiles.push(...pending);
-      renderArchivePendingFiles();
-      showToast('已粘贴图片至待存档列表');
-    }
-
-    function renderArchivePendingFiles() {
-      const bar = document.getElementById('archPendingFilesBar');
-      bar.innerHTML = STATE.archPendingFiles.map((f, idx) => `
-        <span class="file-pill">
-          ${escapeHtml(f.filename)}
-          <span style="cursor:pointer;display:inline-flex;align-items:center;" title="移除待传文件" onclick="STATE.archPendingFiles.splice(${idx},1);renderArchivePendingFiles();">${ico('x')}</span>
-        </span>
-      `).join('');
-    }
-
-    function updateArchiveTarget() {
-      const append = !!intakeEl('archiveTarget').value;
-      for (const id of ['archTitleInput','archCatSelect','archDateInput','archTagsInput']) intakeEl(id).disabled = append;
-      intakeEl('archiveSubmit').textContent = append ? '追加到所选包' : '存资料';
-    }
-
-    async function submitNewArchiveBundle() {
-      const submit = intakeEl('archiveSubmit');
-      if (submit.disabled) return;
-      submit.disabled = true;
-      try { await saveArchiveBundle(); } finally { submit.disabled = false; }
-    }
-
-    async function saveArchiveBundle() {
-      let title = document.getElementById('archTitleInput').value.trim();
-      const cat = document.getElementById('archCatSelect').value;
-      const archDate = document.getElementById('archDateInput').value || localDateStr();
-      const notes = document.getElementById('archNotesInput').value.trim();
-      const rawTags = document.getElementById('archTagsInput').value.trim();
-      const tags = rawTags ? rawTags.split(/[\s,，、]+/).filter(Boolean) : [];
-
-      const target = intakeEl('archiveTarget');
-      if (target.value) {
-        if (!STATE.archPendingFiles.length && !notes) return showToast('请先选择文件或填写要追加的说明');
-        const dest = target.value, files = STATE.archPendingFiles.slice();
-        await apiFetch('/api/archives/'+dest+'/files', {method:'POST',body:JSON.stringify({files,notes_append:notes})});
-        STATE.archPendingFiles = STATE.archPendingFiles.filter(x=>!files.includes(x));
-        if (intakeEl('archNotesInput').value.trim()===notes) intakeEl('archNotesInput').value='';
-        renderArchivePendingFiles();
-        await refreshSingleArchive(Number(dest));
-        showToast('已追加至所选资料包');
-        return;
-      }
-      if (!title && STATE.archPendingFiles.length === 0 && !notes) {
-        showToast('请输入存档标题（如 11.17会议记录）或拖入要存档的文件');
-        return;
-      }
-      if (!title) {
-        const now = new Date();
-        title = `${now.getMonth()+1}.${now.getDate()}_${STATE.archPendingFiles[0]?.filename || '资料存档'}`;
-      }
-
-      showToast('正在按次打包存入本地【资料存档】目录并建立索引...');
-      await apiFetch('/api/archives', {
-        method: 'POST',
-        body: JSON.stringify({
-          title,
-          category: cat,
-          archive_date: archDate,
-          notes_md: notes,
-          tags,
-          files: STATE.archPendingFiles
-        })
-      });
-
-      document.getElementById('archTitleInput').value = '';
-      document.getElementById('archNotesInput').value = '';
-      document.getElementById('archTagsInput').value = '';
-      STATE.archPendingFiles = [];
-      renderArchivePendingFiles();
-      await loadBootstrap();
-      showToast(`已成功存入资料存档包《${title}》！`);
-    }
-
-    function selectArchiveCategory(cat) {
-      STATE.quickOnly=false;
-      STATE.archCategoryFilter = cat;
-      const sel = document.getElementById('archCatSelect');
-      if (cat && sel) sel.value = cat;
-      renderArchives();
-    }
-
-    // 目录、全库检索仍可直达深处条目，首屏只创建一批 DOM 节点。
-    const visibleRange = {archives: {}, records: {}};
-    function pageSliceFor(kind, rows, scope, targetId) {
-      const view=visibleRange[kind];
-      if(view.scope!==scope){view.scope=scope;view.limit=80;}
-      const index=rows.findIndex(row=>row.id===targetId);
-      if(index>=view.limit)view.limit=Math.ceil((index+1)/80)*80;
-      return rows.slice(0,view.limit);
-    }
-    function appendMoreButton(kind, container, count) {
-      const view=visibleRange[kind];
-      if(view.limit>=count)return;
-      const more=document.createElement('button');
-      more.className='btn btn-sm';
-      more.textContent='再显示 '+Math.min(80,count-view.limit)+' 条 · 共 '+count+' 条';
-      more.onclick=()=>{
-        view.limit+=80;
-        if(kind==='archives')renderArchives();else renderRecordsModule();
-      };
-      container.appendChild(more);
-    }
-    function renderArchives() {
-      const catListEl = document.getElementById('archiveCategoryList');
-      const allArchives = STATE.archives || [];
-      const quick = STATE.quickOnly;
-      const regular = allArchives.filter(a=>!a.is_quick);
-      const archCats = (STATE.archive_categories || []).filter(c=>c!=='随手存'||regular.some(a=>a.category===c));
-      document.getElementById('archiveQuickNew').hidden=!STATE.can_edit;
-      document.getElementById('btnNewArchCat').hidden=!STATE.can_edit;
-      document.getElementById('quickWelcome').hidden=!STATE.can_edit||!quick;
-      document.getElementById('archiveIntakeBox').hidden=quick;
-      document.getElementById('archViewGroupBtn').textContent=quick?'按日分组':'按月分组';
-      Desk.drawNav();
-
-      let catHtml = `
-        <li class="cat-item ${!quick && STATE.archCategoryFilter === '' ? 'active' : ''}" onclick="selectArchiveCategory('')">
-          <span>全部资料存档</span>
-          <span class="badge badge-routine">${allArchives.length}</span>
-        </li>
-        <li><button type="button" id="quickOnly" class="cat-item ${quick?'active':''}" aria-pressed="${quick}" onclick="Desk.navigate('quick')">
-          <span>随手存</span><span class="badge badge-routine">${allArchives.length-regular.length}</span></button>
-        </li>
-      `;
-      archCats.forEach(cat => {
-        const count = regular.filter(a => a.category === cat).length;
-        catHtml += `
-          <li class="cat-item ${STATE.archCategoryFilter === cat ? 'active' : ''}"
-              onclick="selectArchiveCategory('${escapeJsAttr(cat)}')"
-              ondragover="event.preventDefault(); this.classList.add('drag-target');"
-              ondragleave="this.classList.remove('drag-target');"
-              ondrop="handleDropArchiveToCategory(event, '${escapeJsAttr(cat)}')">
-            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(cat)}</span>
-            <div style="display:flex;align-items:center;gap:4px;">
-              ${STATE.can_edit ? `
-                <span class="cat-ops" onclick="event.stopPropagation();">
-                  <button class="btn btn-xs" style="padding:1px 5px;" onclick="renameScopeCategoryPrompt('archive', '${escapeJsAttr(cat)}')" title="重命名分类" aria-label="重命名分类">${ico('edit')}</button>
-                  ${categoryDeleteButton("archive", cat)}
-                </span>
-              ` : ''}
-              <span class="badge badge-routine">${count}</span>
-            </div>
-          </li>
-        `;
-      });
-      if (catListEl) catListEl.innerHTML = catHtml;
-
-      const target = intakeEl('archiveTarget'), dest = target.value;
-      target.innerHTML = '<option value="">新建资料包</option>' + allArchives.map(a=>
-        `<option value="${a.id}">追加 · ${escapeHtml(a.archive_date)} · ${escapeHtml(a.title)} · #${a.id}</option>`).join('');
-      if (dest && !allArchives.some(a=>String(a.id)===dest)) {
-        target.add(new Option('目标资料包已移除，请重新选择',dest));
-      }
-      target.value = dest;
-      updateArchiveTarget();
-      const dateInp = document.getElementById('archDateInput');
-      if (dateInp && !dateInp.value) dateInp.value = localDateStr();
-
-      const kw = (document.getElementById('archSearchInput')?.value || '').trim().toLowerCase();
-      const filtered = allArchives.filter(a => {
-        if (quick && !a.is_quick) return false;
-        if (STATE.archCategoryFilter && (a.is_quick || a.category !== STATE.archCategoryFilter)) return false;
-        if (kw) {
-          const hay = `${a.title} ${a.archive_date} ${a.category} ${a.notes_md} ${(a.tags || []).join(' ')} ${(a.files || []).map(f => f.filename).join(' ')}`.toLowerCase();
-          if (!hay.includes(kw)) return false;
-        }
-        return true;
-      });
-
-      if (!localStorage.getItem('gw_arch_mode')) {
-        STATE.archMode=filtered.some(a=>a.images?.length) ? 'card' : 'dense';
-      }
-      document.getElementById('archCurrentCatTitle').textContent = quick ? '随手存' : STATE.archCategoryFilter || '全部资料存档';
-      document.getElementById('archFilteredCountBadge').textContent = `${filtered.length} 包`;
-
-      const container = document.getElementById('archivesTimelineContainer');
-      syncArchiveToolbar();
-      if (filtered.length === 0) {
-        container.innerHTML = `<div style="background:var(--surface);padding:34px;text-align:center;border-radius:10px;border:1px solid var(--border);color:var(--text-muted);">${kw?'没有匹配的资料，请尝试其他关键词。':quick?'还没有随手保存的资料。':'此处还没有资料。'}</div>`;
-        return;
-      }
-
-      // 置顶、追加附件等会重建卡片。保留当前控件，也更新抽屉关闭时的返回目标。
-      const focused = document.activeElement;
-      const opener = _layerReturnFocus.get(_drawerLayer);
-      const visibleArchives=pageSliceFor('archives',filtered,JSON.stringify([quick,STATE.archCategoryFilter,kw]),STATE.archDetailId);
-      container.innerHTML = STATE.archView === 'group'
-        ? renderArchiveGroupsHtml(visibleArchives, kw)
-        : `<div class="arch-grid ${STATE.archMode === 'dense' ? 'dense' : ''}">${visibleArchives.map(a => archTileHtml(a, kw)).join('')}</div>`;
-      appendMoreButton('archives',container,filtered.length);
-      for (const target of [focused, opener]) {
-        const tile = target?.closest('.arch-tile');
-        if (!tile) continue;
-        const selector = target.matches('a') ? 'a' : (target.closest('.arch-tile-quick') ? '.arch-tile-quick button' : '.arch-tile-open');
-        const next = document.getElementById(tile.id)?.querySelector(selector);
-        if (!next) continue;
-        if (target === opener) _layerReturnFocus.set(_drawerLayer, next);
-        if (target === focused) next.focus({ preventScroll: true });
-      }
-    }
-
-    // 视图/分组按钮的选中态（每次重绘后同步，避免和 STATE 不一致）
-    function syncArchiveToolbar() {
-      const set = (id, on) => { const el = document.getElementById(id); if (el) el.classList.toggle('active', !!on); };
-      set('archViewGroupBtn', STATE.archView === 'group');
-      set('archViewFlatBtn', STATE.archView !== 'group');
-      set('archModeCardBtn', STATE.archMode !== 'dense');
-      set('archModeDenseBtn', STATE.archMode === 'dense');
-    }
-
-    function setArchiveView(v) {
-      STATE.archView = v || 'group';
-      try { localStorage.setItem('gw_arch_view', STATE.archView); } catch (e) {}
-      renderArchives();
-    }
-
-    function setArchiveMode(m) {
-      STATE.archMode = m || 'card';
-      try { localStorage.setItem('gw_arch_mode', STATE.archMode); } catch (e) {}
-      renderArchives();
-    }
-
-    function toggleArchiveGroup(key, button) {
-      STATE.archCollapsedGroups = STATE.archCollapsedGroups || {};
-      const closed = !STATE.archCollapsedGroups[key];
-      STATE.archCollapsedGroups[key] = closed;
-      button.setAttribute('aria-expanded', String(!closed));
-      button.classList.toggle('collapsed', closed);
-      button.nextElementSibling.classList.toggle('collapsed', closed);
-    }
-
-    // 按月份分组（年月倒序），组内保持原有时间倒序
-    function renderArchiveGroupsHtml(list, kw) {
-      const groups = new Map();
-      list.forEach(a => {
-        const d = String(a.archive_date || '');
-        const key = d.slice(0, STATE.quickOnly?10:7) || '未标日期';
-        if (!groups.has(key)) groups.set(key, []);
-        groups.get(key).push(a);
-      });
-      const keys = [...groups.keys()].sort((x, y) => y.localeCompare(x));
-      const collapsed = STATE.archCollapsedGroups || {};
-      return keys.map(k => {
-        const items = groups.get(k);
-        const label = /^\d{4}-\d{2}$/.test(k) ? `${k.slice(0, 4)} 年 ${parseInt(k.slice(5, 7), 10)} 月` : k;
-        const isCol = !!collapsed[k];
-        return `
-          <button type="button" class="arch-group-head ${isCol ? 'collapsed' : ''}" aria-expanded="${!isCol}" onclick="toggleArchiveGroup('${escapeJsAttr(k)}', this)" title="折叠/展开本组">
-            <span class="g-caret">▼</span>
-            <span class="g-label">${escapeHtml(label)}</span>
-            <span class="g-count">${items.length} 包</span>
-            <span class="g-line"></span>
-          </button>
-          <div class="arch-group-body ${isCol ? 'collapsed' : ''}">
-            <div class="arch-grid ${STATE.archMode === 'dense' ? 'dense' : ''}">
-              ${items.map(a => archTileHtml(a, kw)).join('')}
-            </div>
-          </div>
-        `;
-      }).join('');
-    }
-
-    // 单个归档包卡片：只放"扫读"信息，全文与全部附件收进详情抽屉
-    function archTileHtml(a, kw) {
-      const imgs = a.images || [];
-      const auds = a.audios || [];
-      const vids = a.videos || [];
-      const docs = a.other_docs || [];
-      const total = (a.files || []).length;
-      const notes = String(a.notes_md || '').replace(/^<!--[\s\S]*?-->/g, '').replace(/[#>*`]/g, ' ').replace(/\s+/g, ' ').trim();
-
-      const cover = imgs.length
-        ? `<img src="${escapeHtml(imgs[0].media_url)}" alt="" loading="lazy" />`
-        : `<div class="arch-cover-empty">${ico(auds.length ? 'music' : (vids.length ? 'video' : (docs.length ? 'file' : 'box')), 'ico-lg')}</div>`;
-
-      const chips = [];
-      if (total) chips.push(`<span class="arch-chip t-teal">共 ${total} 份</span>`);
-      const typeParts = [];
-      if (imgs.length) typeParts.push(`图 ${imgs.length}`);
-      if (auds.length) typeParts.push(`音 ${auds.length}`);
-      if (vids.length) typeParts.push(`视 ${vids.length}`);
-      if (docs.length) typeParts.push(`文 ${docs.length}`);
-      if (typeParts.length) chips.push(`<span class="arch-chip">${typeParts.join(' · ')}</span>`);
-      // 优先展示纪要与日期，字数无需常驻。
-      if (total === 0 && !notes) chips.push(`<span class="arch-chip" style="color:var(--warning);">空包</span>`);
-
-      const isActive = STATE.archDetailId === a.id;
-      return `
-        <article class="arch-tile ${a.is_pinned ? 'pinned' : ''} ${isActive ? 'is-active' : ''}" id="archive_card_${a.id}"
-          draggable="${STATE.can_edit ? 'true' : 'false'}"
-          ondragstart="event.dataTransfer.setData('text/archive-id', '${a.id}')"
-          ondragover="if(STATE.can_edit){event.preventDefault();event.stopPropagation();this.style.outline='2px dashed var(--teal)';}"
-          ondragleave="this.style.outline='none';"
-          ondrop="this.style.outline='none';if(STATE.can_edit && event.dataTransfer.files && event.dataTransfer.files.length>0){event.preventDefault();event.stopPropagation();uploadAppendArchiveFiles(${a.id}, event.dataTransfer.files);}">
-          <button type="button" class="arch-tile-open" onclick="openArchiveDetail(${a.id})"
-            title="${escapeHtml(a.title)}${typeParts.length ? ' · ' + typeParts.join(' · ') : ''}${STATE.can_edit ? '（可拖至左侧分类）' : ''}"
-            aria-label="查看存档：${escapeHtml(a.title)}，${escapeHtml(a.archive_date)}，共 ${total} 份文件"></button>
-          <div class="arch-tile-top">
-            <div class="arch-cover">${cover}</div>
-            <div class="arch-tile-main">
-              <div class="arch-tile-title">${a.is_pinned ? '<span class="badge badge-warning" style="margin-right:4px;font-size:10.5px;">置顶</span>' : ''}${escapeHtml(a.title)}</div>
-              <div class="arch-tile-meta">
-                <span>${escapeHtml(a.archive_date)}</span>
-                <span>· ${escapeHtml((a.category || '').replace(/^\d+_/, ''))}</span>
-              </div>
-            </div>
-          </div>
-          ${notes ? `<div class="arch-tile-notes">${highlightKeywordsHtml(notes, kw ? [kw] : [])}</div>` : ''}
-          <div class="arch-chips">
-            ${chips.join('')}
-            <div class="arch-tile-quick">
-              <a class="btn btn-xs" href="/api/archives/${a.id}/zip" title="打包下载本存档包" aria-label="打包下载：${escapeHtml(a.title)}">${ico('download')}</a>
-              ${STATE.can_edit ? `<button class="btn btn-xs" onclick="toggleArchivePin(${a.id}, ${!a.is_pinned})" title="${a.is_pinned ? '取消置顶' : '置顶'}" aria-label="${a.is_pinned ? '取消置顶' : '置顶'}：${escapeHtml(a.title)}">${ico('pin')}</button>` : ''}
-            </div>
-          </div>
-        </article>
-      `;
-    }
-
-    // 抽屉有两种排版：文档模式（双栏改稿/预览）与归档包详情模式（v3.0.1）
     function setDrawerMode(mode) {
       if (STATE.drawerMode === 'task') stashTaskNotes();
       document.getElementById('btnQuotePreview').style.display = 'none';
@@ -8781,7 +8249,7 @@
               ` : ''}
               ${STATE.is_localhost ? `<button class="btn btn-sm" onclick="openTaskLocalFolder(${t.id})">打开目录</button>` : ''}
               <a class="btn btn-sm" href="/api/tasks/${t.id}/zip">打包下载</a>
-              <button class="btn btn-sm" onclick="copyAgentDraftingPrompt(${t.id})">复制 Agent 上下文</button>
+              <button class="btn btn-sm" onclick="copyAgentDraftingPrompt(${t.id})">复制给 Agent</button>
             </div>
           </details>
         </div>
@@ -8878,211 +8346,6 @@
     }
 
     // 打开单包详情：完整纪要 + 音频 + 照片九宫格 + 文档清单，全部操作按钮集中在这里
-    function openArchiveDetail(archiveId) {
-      ++_docPreviewReqSeq;
-      const a = (STATE.archives || []).find(x => x.id === archiveId);
-      if (!a) return;
-      if (!canLeaveEditor()) return;
-      resetDrawerEditor();
-      STATE.archDetailId = archiveId;
-      STATE.drawerDoc = null;
-      STATE.drawerTaskId = null;
-
-      renderArchiveDetailContent(a);
-
-      // 详情抽屉里不显示文档专属的按钮
-      ['btnDrawerFormatGw', 'btnDrawerFormatRedhead', 'btnDrawerOpenWps', 'btnDrawerDelete', 'btnDrawerOpenDir', 'drawerTabEditBtn'].forEach(id => {
-        const el = document.getElementById(id); if (el) el.style.display = 'none';
-      });
-      const dl = document.getElementById('drawerDownloadLink');
-      if (dl) { dl.href = `/api/archives/${a.id}/zip`; dl.textContent = '打包下载'; dl.style.display = 'inline-flex'; }
-      toggleSplitDraftingStudio(false);
-      switchDrawerMode('read');
-      setDrawerMode('archive');
-      document.getElementById('drawerBackdrop').style.display = 'block';
-      document.getElementById('previewDrawer').style.display = 'flex';
-      document.querySelector('.arch-tile.is-active')?.classList.remove('is-active');
-      document.getElementById(`archive_card_${archiveId}`)?.classList.add('is-active');
-    }
-
-    function renderArchiveDetailContent(a) {
-      const imgs = a.images || [];
-      const auds = a.audios || [];
-      const vids = a.videos || [];
-      const docs = a.other_docs || [];
-
-      const audioHtml = auds.map(aud => `
-        <div class="archive-audio-row">
-          <span style="font-size:12.5px;font-weight:600;color:var(--text-secondary);">${escapeHtml(aud.filename)}</span>
-          <audio controls preload="metadata" src="${escapeHtml(aud.media_url)}"></audio>
-          <a class="btn btn-xs" href="/api/docs/${aud.id}/download">⬇下载</a>
-          ${STATE.can_edit ? `<button class="btn btn-xs btn-danger-ghost" onclick="deleteDocQuick(${aud.id})" aria-label="移除录音 ${escapeHtml(aud.filename)}">×</button>` : ''}
-        </div>
-      `).join('');
-
-      const photoHtml = imgs.length ? `
-        <div class="arch-sec-title">现场照片与截图 <span style="font-weight:400;color:var(--text-muted);">（${imgs.length} 张，点击放大翻看）</span></div>
-        <div class="archive-photo-grid">
-          ${imgs.map((img, iIdx) => `
-            <button type="button" class="archive-photo-thumb" onclick="openArchiveGalleryLightbox(${a.id}, ${iIdx})" aria-label="放大查看：${escapeHtml(img.filename)}">
-              <img src="${escapeHtml(img.media_url)}" alt="" loading="lazy" />
-              <span class="archive-photo-caption" title="${escapeHtml(img.filename)}">${escapeHtml(img.filename)}</span>
-            </button>
-          `).join('')}
-        </div>` : '';
-
-      const docHtml = docs.length ? `
-        <div class="arch-sec-title">课件、纪要与文档附件 <span style="font-weight:400;color:var(--text-muted);">（${docs.length} 份）</span></div>
-        ${docs.map(d => `
-          <div class="arch-doc-row">
-            <span class="file-name-link nm" style="font-weight:600;" onclick="openDocPreview(${d.id})">${escapeHtml(d.filename)}</span>
-            <span style="font-size:11px;color:var(--text-muted);flex-shrink:0;">${escapeHtml(d.file_type || '')}</span>
-            <button class="btn btn-xs" onclick="openDocPreview(${d.id})" aria-label="预览：${escapeHtml(d.filename)}">预览</button>
-            ${STATE.is_localhost ? `<button class="btn btn-xs" onclick="openLocalPath('file', ${d.id})" aria-label="WPS 打开：${escapeHtml(d.filename)}">WPS</button>` : ''}
-            <a class="btn btn-xs" href="/api/docs/${d.id}/download" aria-label="下载：${escapeHtml(d.filename)}">下载</a>
-          </div>
-        `).join('')}` : '';
-
-      const videoHtml = vids.length ? `
-        <div class="arch-sec-title">视频 <span style="font-weight:400;color:var(--text-muted);">（${vids.length} 段）</span></div>
-        ${vids.map(v => `
-          <div class="arch-doc-row">
-            <span class="nm file-name-link" onclick="openDocPreview(${v.id})">${escapeHtml(v.filename)}</span>
-            <button class="btn btn-xs" onclick="openDocPreview(${v.id})" aria-label="预览：${escapeHtml(v.filename)}">预览</button>
-            <a class="btn btn-xs" href="/api/docs/${v.id}/download" aria-label="下载：${escapeHtml(v.filename)}">下载</a>
-          </div>
-        `).join('')}` : '';
-
-      const body = document.getElementById('archDetailBody');
-      if (body) {
-        body.innerHTML = `
-          <div class="arch-detail-head">
-            <div style="flex:1;min-width:0;">
-              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:5px;">
-                <span class="badge badge-teal">${escapeHtml(a.archive_date)}</span>
-                <span class="badge badge-routine">${escapeHtml(a.category)}</span>
-                ${a.is_pinned ? '<span class="badge badge-warning">置顶</span>' : ''}
-                ${(a.tags || []).map(tg => `<span class="badge badge-routine">#${escapeHtml(tg)}</span>`).join('')}
-              </div>
-              <div class="arch-detail-title">${copyLabel(a.title,'资料标题')}</div>
-              <div style="font-size:11.5px;color:var(--text-muted);margin-top:4px;word-break:break-all;">
-                本地目录：<code>${escapeHtml(a.folder_rel_path)}</code> · 共 ${(a.files || []).length} 份文件
-              </div>
-            </div>
-          </div>
-
-          <div class="arch-detail-acts">
-            ${QuickStore.targets(a)}
-            ${STATE.can_edit ? `
-              <button class="btn btn-xs btn-teal" type="button" onclick="document.getElementById('archAppendFileInput').click()" title="向本归档包继续追加录音、照片、PPT或文档">+ 追加文件</button>
-              <input type="file" id="archAppendFileInput" multiple hidden onchange="uploadAppendArchiveFiles(${a.id}, this.files); this.value='';" />
-              <button class="btn btn-xs" onclick="openEditArchiveModal(${a.id})">${a.is_quick?'整理 / 转正式存档':'编辑与关联'}</button>
-              <button class="btn btn-xs" onclick="toggleArchivePin(${a.id}, ${!a.is_pinned})">${a.is_pinned ? '取消置顶' : '置顶'}</button>
-            ` : ''}
-            ${STATE.is_localhost ? `<button class="btn btn-xs" onclick="openLocalPath('folder', null, '${escapeJsAttr(a.folder_rel_path)}')">打开目录</button>` : ''}
-            <a class="btn btn-xs" href="/api/archives/${a.id}/zip">打包下载(.zip)</a>
-            ${STATE.can_edit ? `<button class="btn btn-xs btn-danger-ghost" onclick="deleteArchiveBundle(${a.id})">删除本包</button>` : ''}
-          </div>
-
-          ${a.notes_md ? `<div class="arch-sec-title">会议纪要 / 说明</div>
-            <div class="preview-rendered-box" style="padding:12px 16px;font-size:13.5px;">${renderSimpleMarkdown(a.notes_md, [])}</div>` : ''}
-          ${audioHtml}
-          ${photoHtml}
-          ${docHtml}
-          ${videoHtml}
-          ${(!a.notes_md && !auds.length && !imgs.length && !docs.length && !vids.length) ? '<div style="color:var(--text-muted);font-size:13px;">本包还没有内容，点上方【+ 追加文件】或直接把文件拖到卡片上。</div>' : ''}
-        `;
-      }
-
-      const titleEl = document.getElementById('drawerTitle');
-      if (titleEl) titleEl.textContent = `${a.title}`;
-      const subEl = document.getElementById('drawerSubMeta');
-      if (subEl) subEl.textContent = `资料存档 · ${a.archive_date} · ${a.category} · ${(a.files || []).length} 份文件`;
-    }
-
-    async function uploadAppendArchiveFiles(archiveId, fileList) {
-      if (!fileList || fileList.length === 0) return;
-      showToast('正在向该归档包流式追加文件...');
-      await uploadFilesFormData(`/api/archives/${archiveId}/files`, fileList);
-      await refreshSingleArchive(archiveId);
-      showToast('文件已追加进该资料存档包！');
-    }
-
-    async function handleDropArchiveToCategory(ev, targetCat) {
-      ev.preventDefault();
-      ev.currentTarget.classList.remove('drag-target');
-      const aid = parseInt(ev.dataTransfer.getData('text/archive-id'));
-      if (!aid || !targetCat) return;
-      await apiFetch(`/api/archives/${aid}`, {
-        method: 'PUT',
-        body: JSON.stringify({ category: targetCat })
-      });
-      await loadBootstrap();
-      showToast(`已将资料存档包移入【${targetCat}】！`);
-    }
-
-    function openEditArchiveModal(archiveId) {
-      const a = (STATE.archives || []).find(x => x.id === archiveId);
-      if (!a) return;
-      document.getElementById('editArchiveId').value = a.id;
-      document.getElementById('editArchiveTitle').value = a.title || '';
-      QuickStore.edit(a);
-      document.getElementById('editArchiveDate').value = a.archive_date || '';
-      document.getElementById('editArchiveTags').value = (a.tags || []).join(' ');
-      document.getElementById('editArchiveNotes').value = a.notes_md || '';
-      document.getElementById('editArchivePinned').checked = !!a.is_pinned;
-      document.getElementById('archiveModalBackdrop').style.display = 'flex';
-      markModalClean('archiveModalBackdrop');
-    }
-
-    async function saveArchiveModal() {
-      const btn=document.getElementById('archiveEditSubmit');
-      if(btn.disabled)return;
-      btn.disabled=true;
-      try { await updateArchiveDetails(); }
-      catch(err){showToast(err.message||'保存未确认，请核对资料存档');}
-      finally{btn.disabled=false;}
-    }
-
-    async function updateArchiveDetails() {
-      const aid = document.getElementById('editArchiveId').value;
-      const rawTags = document.getElementById('editArchiveTags').value.trim();
-      const tags = rawTags ? rawTags.split(/[\s,，、]+/).filter(Boolean) : [];
-      await apiFetch(`/api/archives/${aid}`, {
-        method: 'PUT',
-        body: JSON.stringify({
-          title: document.getElementById('editArchiveTitle').value.trim(),
-          category: document.getElementById('editArchiveCat').value,
-          linked_task_id: Number(document.getElementById('linkTask').value)||null,
-          linked_record_id: Number(document.getElementById('linkRecord').value)||null,
-          archive_date: document.getElementById('editArchiveDate').value,
-          tags,
-          notes_md: document.getElementById('editArchiveNotes').value,
-          is_pinned: document.getElementById('editArchivePinned').checked
-        })
-      });
-      document.getElementById('archiveModalBackdrop').style.display = 'none';
-      const a=await refreshSingleArchive(parseInt(aid));
-      if(STATE.quickOnly&&!a.is_quick){
-        STATE.quickOnly=false;
-        STATE.archCategoryFilter=a.category;
-        document.getElementById('archSearchInput').value='';
-        renderArchives();
-      }
-      DIRTY_TABS.workbench=DIRTY_TABS.records=DIRTY_TABS.archives=true;
-      if(STATE.activeMainTab==='workbench')renderTasks();
-      if(STATE.activeMainTab==='records')renderRecordsModule();
-      showToast('资料已更新');
-    }
-
-    async function toggleArchivePin(archiveId, isPinned) {
-      await apiFetch(`/api/archives/${archiveId}`, {
-        method: 'PUT',
-        body: JSON.stringify({ is_pinned: isPinned })
-      });
-      await refreshSingleArchive(archiveId);
-    }
-
     function reportBundleRemoval(scope, id, deletedFromDisk) {
       if (deletedFromDisk) {
         showToast('已删除记录和本地目录');
@@ -9093,36 +8356,6 @@
         await loadBootstrap();
         showToast('已恢复记录及关联原件');
       });
-    }
-
-    async function deleteArchiveBundle(archiveId) {
-      const a = (STATE.archives || []).find(x => x.id === archiveId);
-      const dlg = await showCustomDialog({
-        title: '删除资料存档包',
-        message: `从工作台移除《${a ? a.title : archiveId}》？默认保留本地纪要和原件，不会自动重新导入。`,
-        checkLabel: '同时从本机硬盘删除该归档文件夹及其内部所有文件',
-        checkDefault: false,
-        danger: true
-      });
-      if (!dlg || !dlg.confirmed) return;
-      await apiFetch(`/api/archives/${archiveId}?delete_disk=${dlg.checked ? '1' : '0'}`, { method: 'DELETE' });
-      if (STATE.archDetailId === archiveId) { STATE.archDetailId = null; await attemptClosePreviewDrawer(); }
-      await loadBootstrap();
-      reportBundleRemoval('archives', archiveId, dlg.checked);
-    }
-
-    // ==================== 全屏照片灯箱 (Lightbox) ====================
-    function openArchiveGalleryLightbox(archiveId, startIndex = 0) {
-      const a = (STATE.archives || []).find(x => x.id === archiveId);
-      if (!a || !a.images || a.images.length === 0) return;
-      STATE.lightboxList = a.images.map(img => ({
-        url: img.media_url,
-        title: `${a.title} — ${img.filename}`,
-        dl: `/api/docs/${img.id}/download`
-      }));
-      STATE.lightboxIndex = startIndex;
-      renderLightboxSlide();
-      document.getElementById('imageLightboxBackdrop').style.display = 'flex';
     }
 
     function openSingleImageLightbox(url, title, dlUrl) {
@@ -9150,190 +8383,6 @@
       document.getElementById('imageLightboxBackdrop').style.display = 'none';
     }
 
-    // ==================== TAB 3 (新增): 重要事项记录 (左树 + 右直读画布) 交互实现 ====================
-    const recentRecords = new Map();
-    function recordHistory() {
-      const key = taskNoteKey(0);
-      if (!recentRecords.has(key)) recentRecords.set(key, []);
-      return recentRecords.get(key);
-    }
-    function openRecordInTab(recordId) {
-      intakeEl('recordOrder').value = '';
-      // 全库检索、置顶直达不应被上一次的树筛选重定向到别的记录。
-      STATE.recCategoryFilter = '';
-      document.getElementById('recTreeFilterInput').value = '';
-      if (!_recordEditor) STATE.activeRecordId = recordId;
-      switchMainTab('records');
-      selectImportantRecord(recordId);
-    }
-
-    let recordBodyQuery = '', recordBodyMatches = new Set(), bodySearchSeq = 0;
-    function renderRecordsModule() {
-      const allRecs = STATE.important_records || [];
-      const recCats = STATE.record_categories || [];
-      const kw = (document.getElementById('recTreeFilterInput')?.value || '').trim().toLowerCase();
-
-      if (recordBodyQuery !== kw) {
-        recordBodyQuery = kw;
-        recordBodyMatches = new Set();
-        const seq = ++bodySearchSeq;
-        if (kw) {
-          (async () => {
-            let before = 0;
-            const ids = new Set();
-            do {
-              const res = await apiFetch('/api/records?ids_only=1&before='+before+'&q='+encodeURIComponent(kw));
-              if (seq !== bodySearchSeq) return;
-              res.ids.forEach(id => ids.add(id));
-              before = res.next;
-            } while (before);
-            recordBodyMatches = ids;
-            renderRecordsModule();
-          })().catch(() => {
-            if (seq === bodySearchSeq) {
-              recordBodyQuery = '';
-              showToast('正文检索失败，当前仅显示标题与附件匹配项');
-            }
-          });
-        }
-      }
-      const categories = new Set([...recCats,...allRecs.map(r=>r.category).filter(Boolean)]);
-      if (!categories.has(STATE.recCategoryFilter)) STATE.recCategoryFilter='';
-      const selector = intakeEl('recordCategory');
-      selector.innerHTML = '<option value="">全部分类</option>'+Array.from(categories,c=>
-        `<option value="${escapeHtml(c)}">${escapeHtml(c.replace(/^\d+_/,''))}</option>`).join('');
-      selector.value = STATE.recCategoryFilter;
-      const order = intakeEl('recordOrder').value, recent = recordHistory();
-      const filtered = allRecs.filter(r => {
-        if (order === 'pinned' && !r.is_pinned || order === 'recent' && !recent.includes(r.id)) return false;
-        if (STATE.recCategoryFilter && r.category !== STATE.recCategoryFilter) return false;
-        if (kw) {
-          const hay = `${r.title} ${r.category} ${r.content_md || ''} ${(r.tags || []).join(' ')} ${(r.files || []).map(f => f.filename).join(' ')}`.toLowerCase();
-          if (!hay.includes(kw) && !recordBodyMatches.has(r.id)) return false;
-        }
-        return true;
-      });
-
-      if (order === 'recent') filtered.sort((a,b)=>recent.indexOf(a.id)-recent.indexOf(b.id));
-      const treeEl = document.getElementById('recordsTreeList');
-      intakeEl('recordCount').textContent = '共 '+filtered.length+' 条记录';
-      intakeEl('recordReset').hidden = !(kw || order || STATE.recCategoryFilter);
-      const hiddenEditor = _recordEditor && !filtered.some(r => r.id === _recordEditor.id);
-      const notice = hiddenEditor
-        ? '<div class="record-filter-note">正在编辑的事项不在筛选范围内，右侧修改已保留。</div>' : '';
-      if (filtered.length === 0) {
-        const msg = allRecs.length ? '没有匹配的记录。' : '还没有重要事项记录。';
-        const reset = allRecs.length
-          ? '<button class="btn btn-xs" onclick="clearRecordFilters()">清除筛选</button>'
-          : (STATE.can_edit ? '<button class="btn btn-xs" onclick="openRecordModal()">新建事项</button>' : '');
-        treeEl.innerHTML = notice + `<div class="record-filter-note">${msg} ${reset}</div>`;
-        if (!_recordEditor) {
-          ++_recordReqSeq;
-          STATE.activeRecordId = STATE.activeRecordDetail = null;
-          document.getElementById('recordReaderCanvas').innerHTML = `<div class="record-filter-note">${msg}</div>`;
-        }
-        return;
-      }
-
-      if (!_recordEditor && !filtered.some(r => r.id === STATE.activeRecordId)) {
-        selectImportantRecord(filtered[0].id, false);
-      }
-
-      const visibleRecords=pageSliceFor('records',filtered,JSON.stringify([STATE.recCategoryFilter,kw,order]),STATE.activeRecordId);
-      treeEl.innerHTML = notice + visibleRecords.map(r => `
-        <button type="button" class="record-tree-item ${STATE.activeRecordId === r.id ? 'active' : ''}"
-             aria-pressed="${STATE.activeRecordId === r.id}" onclick="selectImportantRecord(${r.id}, true)">
-          <strong>${r.is_pinned ? ico('pin','ico-sm')+' ' : ''}${escapeHtml(r.title)}</strong>
-          <span class="record-meta">
-            <span>${escapeHtml((r.category||'未分类').replace(/^\d+_/,''))}</span>
-            <time>${escapeHtml((r.updated_at || '').slice(0,10))}</time>
-            <span>${ico('clip')} ${(r.files || []).length}附件</span>
-          </span>
-        </button>
-      `).join('');
-      appendMoreButton('records',treeEl,filtered.length);
-    }
-
-    let _recordReqSeq = 0;
-    let _recordEditor = null;
-
-    function moveRecordFocus(ev) {
-      if (!ev.target.matches('.record-tree-item') || !['ArrowDown','ArrowUp','Home','End'].includes(ev.key)) return;
-      ev.preventDefault();
-      const rows = Array.from(ev.currentTarget.querySelectorAll('.record-tree-item'));
-      const next = ev.key==='Home' ? 0 : ev.key==='End' ? rows.length-1 : rows.indexOf(ev.target)+(ev.key==='ArrowDown'?1:-1);
-      rows[next]?.click();
-    }
-
-    function clearRecordFilters() {
-      intakeEl('recordOrder').value = '';
-      STATE.recCategoryFilter = '';
-      document.getElementById('recTreeFilterInput').value = '';
-      renderRecordsModule();
-    }
-
-    async function selectImportantRecord(recordId, updateTreeHighlight = true) {
-      if (_recordEditor) {
-        if (_recordEditor.id === recordId) { _recordEditor.input.focus(); return; }
-        if (!await leaveRecordEditor()) return;
-      }
-      const mySeq = ++_recordReqSeq;
-      STATE.activeRecordId = recordId;
-      STATE.activeRecordDetail = null;
-      STATE.activeRecordAttIndex = -1;
-      if (updateTreeHighlight) {
-        renderRecordsModule();
-        const active = document.querySelector('#recordsTreeList .active');
-        active?.focus({preventScroll:true});
-        active?.scrollIntoView({block:'nearest'});
-      }
-      if (mySeq !== _recordReqSeq) return;
-      const canvas = document.getElementById('recordReaderCanvas');
-      canvas.innerHTML = `<div class="record-filter-note">正在加载正文…</div>`;
-      try {
-        const res = await apiFetch(`/api/records/${recordId}`);
-        if (mySeq !== _recordReqSeq || recordId !== STATE.activeRecordId) return;
-        if (res.record?.id !== recordId) throw new Error('记录与所选事项不一致，请重试');
-        STATE.activeRecordDetail = res.record;
-        recentRecords.set(taskNoteKey(0), [recordId,...recordHistory().filter(id=>id!==recordId)].slice(0,20));
-        renderActiveRecordCanvas();
-      } catch (err) {
-        if (mySeq !== _recordReqSeq) return;
-        canvas.innerHTML = `<div class="record-filter-note">加载失败：${escapeHtml(err.message)} <button class="btn btn-xs" onclick="selectImportantRecord(${recordId})">重试</button></div>`;
-      }
-    }
-
-    function ownsRecordEditor(ed) {
-      return ed && ed === _recordEditor && ed.id === STATE.activeRecordId &&
-        ed.id === STATE.activeRecordDetail?.id && ed.input === document.getElementById('recInlineMdTextarea');
-    }
-
-    function recordEditStatus(ed, message) {
-      if (!ownsRecordEditor(ed)) return;
-      const dirty = ed.saved !== ed.input.value;
-      document.getElementById('recEditStatus').textContent =
-        message || (ed.pending ? '保存中…' : (dirty ? '有未保存的修改' : '已保存'));
-      document.getElementById('tabBtnRecords').classList.toggle('has-unsaved', dirty || !!ed.pending);
-    }
-
-    function startRecordEdit() {
-      const r = STATE.activeRecordDetail;
-      if (_recordEditor || !STATE.can_edit || !r || r.id !== STATE.activeRecordId) return;
-      STATE.recInlineEdit = true;
-      STATE.activeRecordAttIndex = -1;
-      renderActiveRecordCanvas();
-      const input = document.getElementById('recInlineMdTextarea');
-      input.value = r.content_md || ''; // textarea 的 HTML 初始换行不能被解析器吞掉
-      const ed = _recordEditor = { id: r.id, title: r.title, revision: r.revision, input,
-        saved: input.value, pending: null, queued: null, leaving: false };
-      const preview = debounceFn(() => {
-        if (ownsRecordEditor(ed)) document.getElementById('recInlineMdPreview').innerHTML = renderSimpleMarkdown(input.value);
-      }, 120);
-      input.addEventListener('input', () => { recordEditStatus(ed); preview(); });
-      input.focus();
-    }
-
-    // 每次提交取独立快照，同一会话只允许一个写请求；重复 Ctrl+S 只保留最后一次显式提交。
     function lineChanges(oldText, newText) {
       const left = String(oldText||'').split(/\r?\n/), right = String(newText||'').split(/\r?\n/);
       const result = [];
@@ -9346,391 +8395,9 @@
       return result.join('\n') || '所比较的文本一致';
     }
 
-    async function compareRecordText() {
-      const ed=_recordEditor;
-      if(!ownsRecordEditor(ed))return;
-      const res=await apiFetch('/api/records/'+ed.id);
-      if(ownsRecordEditor(ed)) intakeEl('recordDiff').textContent='− 当前库内　+ 本次输入\n'+lineChanges(res.record.content_md,ed.input.value);
-    }
-
-    async function copyRecordText() {
-      const ed=_recordEditor;
-      if(!ownsRecordEditor(ed)||ed.copying)return;
-      const choice=await showCustomDialog({title:'另存正文',message:'归入原分类，附件仍在原记录。',inputDefault:ed.title+'（副本）'});
-      if(!choice?.confirmed||!choice.value.trim()||!ownsRecordEditor(ed))return;
-      ed.copying=true;
-      try {
-        const res=await apiFetch('/api/records',{method:'POST',body:JSON.stringify({
-          title:choice.value.trim(),category:STATE.activeRecordDetail.category,content_md:ed.input.value
-        })});
-        STATE.important_records.unshift(res.record);
-        renderRecordsModule();
-        showToast('已另存正文，原记录未覆盖');
-      } finally {ed.copying=false;}
-    }
-
-    async function saveRecordInlineEdit() {
-      const ed = _recordEditor;
-      if (!ownsRecordEditor(ed) || !STATE.can_edit) {
-        showToast('当前记录已变更，未提交。请先复制保留正文。');
-        return false;
-      }
-      ed.queued = ed.input.value;
-      if (ed.pending) return ed.pending;
-      ed.pending = (async () => {
-        try {
-          while (ed.queued !== null && ownsRecordEditor(ed)) {
-            const content = ed.queued;
-            ed.queued = null;
-            if (content === ed.saved) continue;
-            recordEditStatus(ed, '保存中…');
-            const res = await apiFetch(`/api/records/${ed.id}`, {
-              method: 'PUT', body: JSON.stringify({ content_md: content, expected_revision: ed.revision })
-            });
-            if (!ownsRecordEditor(ed)) return false;
-            if (res.record?.id !== ed.id) throw new Error('返回的记录不一致，请重新核对');
-            intakeEl('recordConflict').hidden = true;
-            recordBodyQuery = '';
-            ed.saved = content;
-            ed.revision = res.record.revision;
-            STATE.activeRecordDetail = res.record;
-            const idx = STATE.important_records.findIndex(x => x.id === ed.id);
-            if (idx !== -1) STATE.important_records[idx] = { ...STATE.important_records[idx], ...res.record };
-          }
-          if (!ownsRecordEditor(ed)) return false;
-          const clean = ed.input.value === ed.saved;
-          showToast(clean ? `已保存《${ed.title}》` : '已保存上一版，仍有新修改');
-          return clean;
-        } catch (err) {
-          ed.queued = null;
-          if (err.status===409 && ownsRecordEditor(ed)) {
-            const conflict = intakeEl('recordConflict');
-            conflict.hidden=false;
-            conflict.innerHTML = '另一份内容已更新，当前输入已保留。<button class="btn btn-xs" onclick="compareRecordText()">查看差异</button> <button class="btn btn-xs" onclick="copyRecordText()">另存记录</button><div id="recordDiff"></div>';
-          }
-          showToast(`保存失败：${err.message}`, 6000);
-          return false;
-        }
-      })();
-      try { return await ed.pending; }
-      finally { ed.pending = null; recordEditStatus(ed); }
-    }
-
-    async function leaveRecordEditor(saveAndClose = false) {
-      const ed = _recordEditor;
-      if (!ed) return true;
-      if (!ownsRecordEditor(ed) || ed.leaving) return false;
-      ed.leaving = true;
-      try {
-        if (ed.pending) {
-          showToast(`正在保存《${ed.title}》，完成后再切换`);
-          if (!await ed.pending || !ownsRecordEditor(ed)) return false;
-        }
-        if (ed.input.value !== ed.saved) {
-          if (!saveAndClose) {
-            const choice = await showCustomDialog({
-              title: '正文尚未保存',
-              message: `离开《${ed.title}》前，是否保存本次修改？`,
-              allowDiscard: true
-            });
-            if (!choice || !ownsRecordEditor(ed)) return false;
-            saveAndClose = !!choice.confirmed;
-            if (!saveAndClose && !choice.discard) return false;
-          }
-          if (saveAndClose && !await saveRecordInlineEdit()) return false;
-        }
-        if (!ownsRecordEditor(ed) || ed.pending) return false;
-        _recordEditor = null;
-        STATE.recInlineEdit = false;
-        document.getElementById('tabBtnRecords').classList.remove('has-unsaved');
-        renderActiveRecordCanvas();
-        return true;
-      } finally {
-        ed.leaving = false;
-        if (ownsRecordEditor(ed)) ed.input.focus();
-      }
-    }
-
-    async function finishRecordEdit(save) {
-      if (await leaveRecordEditor(save)) renderRecordsModule();
-    }
-
-    async function selectRecordAttachment(index) {
-      if (index === STATE.activeRecordAttIndex) return;
-      if (_recordEditor && !await leaveRecordEditor()) return;
-      STATE.activeRecordAttIndex = index;
-      renderActiveRecordCanvas();
-    }
-
-    window.addEventListener('beforeunload', ev => {
-      if (_recordEditor && (_recordEditor.pending || _recordEditor.input.value !== _recordEditor.saved)) {
-        ev.preventDefault();
-        ev.returnValue = '';
-      }
-    });
-
-    function renderActiveRecordCanvas() {
-      const r = STATE.activeRecordDetail;
-      const canvas = document.getElementById('recordReaderCanvas');
-      if (_recordEditor || !r || r.id !== STATE.activeRecordId) return;
-      const files = r.files || [];
-      const kw = (document.getElementById('recTreeFilterInput')?.value || '').trim();
-      const kws = kw ? [kw] : [];
-
-      let tabsHtml = `
-        <button class="record-att-tab ${STATE.activeRecordAttIndex === -1 ? 'active' : ''}"
-                onclick="selectRecordAttachment(-1)">
-          核心正文与摘要
-        </button>
-      `;
-      files.forEach((f, idx) => {
-        tabsHtml += `
-          <button class="record-att-tab ${STATE.activeRecordAttIndex === idx ? 'active' : ''}"
-                  onclick="selectRecordAttachment(${idx})">
-            ${escapeHtml(f.filename)} (${escapeHtml(f.file_type || '')})
-          </button>
-        `;
-      });
-
-      let bodyContentHtml = '';
-      if (STATE.activeRecordAttIndex === -1) {
-        if (STATE.recInlineEdit && STATE.can_edit) {
-          bodyContentHtml = `
-            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:8px;">
-              <span id="recEditStatus" role="status" style="font-size:12.5px;color:var(--text-secondary);">已保存</span>
-              <div style="display:flex;flex-wrap:wrap;gap:6px;">
-                <button class="btn btn-xs" onclick="finishRecordEdit(false)">退出编辑</button>
-                <button class="btn btn-xs" onclick="saveRecordInlineEdit()">保存正文 (Ctrl+S)</button>
-                <button class="btn btn-xs btn-primary" onclick="finishRecordEdit(true)">保存并退出</button>
-              </div>
-            </div>
-            <div id="recordConflict" class="record-filter-note" hidden></div>
-            <div class="rec-inline-editor">
-              <textarea id="recInlineMdTextarea" aria-label="重要事项正文"
-                onkeydown="if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='s'){event.preventDefault();saveRecordInlineEdit();}"></textarea>
-              <div class="rec-inline-preview" id="recInlineMdPreview">${renderSimpleMarkdown(r.content_md || '')}</div>
-            </div>
-          `;
-        } else {
-          bodyContentHtml = `
-            <div class="preview-rendered-box" style="background:var(--surface);border:none;padding:4px 0;">
-              ${r.content_md ? renderSimpleMarkdown(r.content_md, kws) : '<p style="color:var(--text-muted);">（暂无手写正文，请点击上方附件页签按需查看挂载原件）</p>'}
-            </div>
-          `;
-          // 按 Tab 按需渲染：正文页只显示轻量附件入口卡片，不再一次性平铺大 Excel/PDF
-          if (files.length > 0) {
-            bodyContentHtml += `
-              <div style="margin-top:16px;padding-top:12px;border-top:1px dashed var(--border);">
-                <div style="font-size:12.5px;font-weight:700;color:var(--text-secondary);margin-bottom:8px;">关联原件 (${files.length} 份 · 点击上方页签或下方卡片按需直读)</div>
-                <div style="display:flex;flex-wrap:wrap;gap:8px;">
-                  ${files.map((f, fIdx) => `
-                    <div style="display:inline-flex;align-items:center;gap:8px;padding:7px 11px;border-radius:8px;border:1px solid var(--border);background:var(--surface-alt);cursor:pointer;"
-                         onclick="selectRecordAttachment(${fIdx})">
-                      ${fileKindTag(f.filename)}
-                      <span style="font-size:13px;font-weight:600;color:var(--text);">${escapeHtml(f.filename)}</span>
-                      <a class="btn btn-xs" href="/api/docs/${f.id}/download" onclick="event.stopPropagation()">下载</a>
-                    </div>
-                  `).join('')}
-                </div>
-              </div>
-            `;
-          }
-        }
-      } else {
-        const activeFile = files[STATE.activeRecordAttIndex];
-        if (activeFile) {
-          bodyContentHtml = `
-            <div>
-              <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px;padding:8px 12px;background:var(--primary-soft);border-radius:7px;">
-                <span style="font-size:12.5px;color:var(--primary);font-weight:600;">${escapeHtml(activeFile.filename)} · ${escapeHtml(activeFile.updated_at || '')}</span>
-                <div style="display:flex;gap:6px;">
-                  ${STATE.is_localhost ? `<button class="btn btn-xs btn-primary" onclick="openLocalPath('file', ${activeFile.id})">本机 WPS 打开</button>` : ''}
-                  <a class="btn btn-xs" href="/api/docs/${activeFile.id}/download">⬇下载此文件</a>
-                  ${STATE.can_edit ? `<button class="btn btn-xs btn-danger-ghost" onclick="deleteDocQuick(${activeFile.id})">删除</button>` : ''}
-                </div>
-              </div>
-              ${renderStructuredPreviewHtml(activeFile, kws, `rec_tab_${r.id}_${STATE.activeRecordAttIndex}`)}
-            </div>
-          `;
-        }
-      }
-
-      canvas.innerHTML = `
-        <div class="record-reader-header">
-          <div>
-            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-              <span class="badge badge-normal">${escapeHtml(r.category)}</span>
-              ${r.is_pinned ? '<span class="badge badge-warning">常备置顶</span>' : ''}
-              <h2>${copyLabel(r.title,'记录名称')}</h2>
-              ${(r.tags || []).map(t => `<span class="badge badge-routine">#${escapeHtml(t)}</span>`).join('')}
-            </div>
-            <div style="font-size:12px;color:var(--text-muted);margin-top:4px;">
-              更新于 ${escapeHtml(r.updated_at)} · 来源 ${escapeHtml(files[0]?.filename || '手写记录')}
-            </div>
-          </div>
-
-          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-            ${STATE.can_edit && !STATE.recInlineEdit ? `
-              <button class="btn btn-xs btn-primary" onclick="startRecordEdit()">就地双栏编辑</button>
-              <button class="btn btn-xs" onclick="openRecordModal(${r.id})">属性</button>
-              <label class="btn btn-xs btn-success" style="cursor:pointer;" title="直接挂载 Word / PDF / Excel 底数文件">
-                +挂载原件
-                <input type="file" multiple style="display:none;" onchange="uploadAppendRecordFiles(${r.id}, this.files); this.value='';" />
-              </label>
-              <button class="btn btn-xs" onclick="toggleRecordPin(${r.id}, ${!r.is_pinned})">${r.is_pinned ? '取消置顶' : '置顶'}</button>
-            ` : ''}
-            ${STATE.is_localhost ? `<button class="btn btn-xs" onclick="openLocalPath('folder', null, '${escapeJsAttr(r.folder_rel_path)}')">打开目录</button>` : ''}
-            <button class="btn btn-xs" onclick="copyText(_recordEditor ? _recordEditor.input.value : STATE.activeRecordDetail?.content_md || '', '已复制重要事项正文！')">复制正文</button>
-            ${STATE.can_edit && !STATE.recInlineEdit ? `<button class="btn btn-xs btn-danger-ghost" onclick="deleteImportantRecord(${r.id})" title="删除该重要事项" aria-label="删除">${ico('trash')}</button>` : ''}
-          </div>
-        </div>
-
-        <div class="record-reader-body">
-          ${QuickStore.links('linked_record_id',r.id)}
-          ${files.length > 0 ? `<div class="record-att-tabs">${tabsHtml}</div>` : ''}
-          ${bodyContentHtml}
-        </div>
-      `;
-    }
-
-    async function openRecordModal(recordId = null) {
-      if (_recordEditor && !await leaveRecordEditor()) return;
-      const editId = document.getElementById('editRecordId');
-      delete editId.dataset.revision;
-      if (recordId) {
-        const r = STATE.activeRecordDetail && STATE.activeRecordDetail.id === recordId
-          ? STATE.activeRecordDetail
-          : (await apiFetch(`/api/records/${recordId}`)).record;
-        if (!r) return;
-        document.getElementById('recordModalTitle').textContent = `编辑重要事项记录 #${r.id}`;
-        editId.value = r.id;
-        if (r.revision) editId.dataset.revision = r.revision;
-        document.getElementById('editRecordTitle').value = r.title || '';
-        document.getElementById('editRecordCat').value = r.category || '';
-        document.getElementById('editRecordTags').value = (r.tags || []).join(' ');
-        document.getElementById('editRecordPinned').checked = !!r.is_pinned;
-        document.getElementById('editRecordContent').value = r.content_md || '';
-      } else {
-        document.getElementById('recordModalTitle').textContent = '新建重要事项记录（底数 / 预案 / 常备知识）';
-        document.getElementById('editRecordId').value = '';
-        document.getElementById('editRecordTitle').value = '';
-        document.getElementById('editRecordCat').value = STATE.recCategoryFilter || (STATE.record_categories || [])[0] || '01_汛情与防灾底数';
-        document.getElementById('editRecordTags').value = '';
-        document.getElementById('editRecordPinned').checked = true;
-        document.getElementById('editRecordContent').value = '';
-      }
-      document.getElementById('editRecordFilesInput').value = '';
-      document.getElementById('recordModalBackdrop').style.display = 'flex';
-      markModalClean('recordModalBackdrop');
-    }
-
-    async function saveRecordModal() {
-      const controls = document.getElementById('recordModalBackdrop')
-        .querySelectorAll('input:enabled,select:enabled,textarea:enabled,button:enabled');
-      if (!controls.length) return;
-      controls.forEach(el => { el.disabled = true; });
-      try { await submitRecordModal(); }
-      catch (err) { showToast('保存失败：' + err.message, 6000); }
-      finally { controls.forEach(el => { el.disabled = false; }); }
-    }
-
-    async function submitRecordModal() {
-      const rid = document.getElementById('editRecordId').value;
-      const title = document.getElementById('editRecordTitle').value.trim();
-      const cat = document.getElementById('editRecordCat').value;
-      const rawTags = document.getElementById('editRecordTags').value.trim();
-      const tags = rawTags ? rawTags.split(/[\s,，、]+/).filter(Boolean) : [];
-      const content = document.getElementById('editRecordContent').value;
-      const isPinned = document.getElementById('editRecordPinned').checked;
-      const fileInp = document.getElementById('editRecordFilesInput');
-
-      if (!title && (!fileInp.files || fileInp.files.length === 0)) {
-        showToast('请填写重要事项标题或选择一份文件');
-        return;
-      }
-
-      const files = [];
-      if (fileInp.files && fileInp.files.length > 0) {
-        for (const f of fileInp.files) {
-          files.push({
-            filename: f.name,
-            content_base64: await fileToBase64(f)
-          });
-        }
-      }
-
-      const payload = { title, category: cat, tags, content_md: content, is_pinned: isPinned, files };
-      let res;
-      if (rid) {
-        payload.expected_revision = document.getElementById('editRecordId').dataset.revision;
-        res = await apiFetch(`/api/records/${rid}`, { method: 'PUT', body: JSON.stringify(payload) });
-      } else {
-        res = await apiFetch('/api/records', { method: 'POST', body: JSON.stringify(payload) });
-      }
-      const _rfi = document.getElementById('editRecordFilesInput'); if (_rfi) _rfi.value = '';
-      document.getElementById('recordModalBackdrop').style.display = 'none';
-      if (res.record && res.record.id) {
-        document.getElementById('recordOrder').value='';
-        ++_recordReqSeq;
-        STATE.recCategoryFilter = '';
-        document.getElementById('recTreeFilterInput').value = '';
-        STATE.activeRecordId = res.record.id;
-        STATE.activeRecordAttIndex = -1;
-        STATE.activeRecordDetail = res.record;
-        renderActiveRecordCanvas();
-      }
-      await loadBootstrap();
-      if(!rid&&STATE.activeMainTab!=='records') switchMainTab('records');
-      showToast('重要事项记录已保存');
-    }
-
-    async function uploadAppendRecordFiles(recordId, fileList) {
-      if (!fileList || fileList.length === 0) return;
-      showToast('正在流式上传并解析原件结构...');
-      const res = await uploadFilesFormData(`/api/records/${recordId}/files`, fileList);
-      if (!_recordEditor && recordId === STATE.activeRecordId && res?.record?.id === recordId) {
-        STATE.activeRecordDetail = res.record;
-        renderActiveRecordCanvas();
-      }
-      await loadBootstrap();
-      showToast('原件已挂载并生成直读视图！');
-    }
-
-    async function toggleRecordPin(recordId, isPinned) {
-      const res = await apiFetch(`/api/records/${recordId}`, {
-        method: 'PUT',
-        body: JSON.stringify({ is_pinned: isPinned })
-      });
-      if (!_recordEditor && recordId === STATE.activeRecordId && res.record?.id === recordId) {
-        STATE.activeRecordDetail = res.record;
-        renderActiveRecordCanvas();
-      }
-      await loadBootstrap();
-    }
-
-    async function deleteImportantRecord(recordId) {
-      const r = (STATE.important_records || []).find(x => x.id === recordId);
-      const dlg = await showCustomDialog({
-        title: '删除重要事项记录',
-        message: `从工作台移除《${r ? r.title : recordId}》？默认保留本地正文和原件，不会自动重新导入。`,
-        checkLabel: '同时从本机硬盘删除该重要事项文件夹及内部附件',
-        checkDefault: false,
-        danger: true
-      });
-      if (!dlg || !dlg.confirmed) return;
-      await apiFetch(`/api/records/${recordId}?delete_disk=${dlg.checked ? '1' : '0'}`, { method: 'DELETE' });
-      if (!_recordEditor && STATE.activeRecordId === recordId) {
-        ++_recordReqSeq;
-        STATE.activeRecordId = STATE.activeRecordDetail = null;
-      }
-      await loadBootstrap();
-      reportBundleRemoval('records', recordId, dlg.checked);
-    }
-
-    // ==================== 通用分类新建/重命名/删除（支持 task / archive / record 三域） ====================
     async function createScopeCategoryPrompt(scope = 'task') {
-      const scopeLabel = { task: '业务待办与公文库', archive: '资料存档', record: '重要事项记录' }[scope] || '分类';
-      const placeholderMap = { task: '例如：06_森林防灭火专项', archive: '例如：06_领导调研影像', record: '例如：06_危险源与避难场所底数' };
+      const scopeLabel = { task: '业务待办与公文库', archive: '资料库', record: '资料库' }[scope] || '分类';
+      const placeholderMap = { task: '例如：06_森林防灭火专项', archive: '输入目录名', record: '输入目录名' };
       const dlg = await showCustomDialog({
         title: `新建【${scopeLabel}】分类目录`,
         message: `请输入新分类名称（将在本地硬盘对应分区下真实创建物理文件夹）：`,
@@ -9758,8 +8425,6 @@
         body: JSON.stringify({ scope, old_name: oldName, new_name: dlg.value.trim() })
       });
       if (scope === 'task' && STATE.libCategoryFilter === oldName) STATE.libCategoryFilter = dlg.value.trim();
-      if (scope === 'archive' && STATE.archCategoryFilter === oldName) STATE.archCategoryFilter = dlg.value.trim();
-      if (scope === 'record' && STATE.recCategoryFilter === oldName) STATE.recCategoryFilter = dlg.value.trim();
       await loadBootstrap();
       showToast(`已将分类【${oldName}】更新为【${dlg.value.trim()}】！`);
     }
@@ -9779,8 +8444,6 @@
       try {
         await apiFetch(`/api/categories?scope=${encodeURIComponent(scope)}&name=${encodeURIComponent(catName)}`, { method: 'DELETE' });
         if (scope === 'task' && STATE.libCategoryFilter === catName) STATE.libCategoryFilter = '';
-        if (scope === 'archive' && STATE.archCategoryFilter === catName) STATE.archCategoryFilter = '';
-        if (scope === 'record' && STATE.recCategoryFilter === catName) STATE.recCategoryFilter = '';
         await loadBootstrap();
         showToast(`已删除空分类目录【${catName}】`);
       } catch (err) {
@@ -9974,8 +8637,8 @@
         draft: '<span class="badge badge-archived">我写的材料</span>',
         template: '<span class="badge badge-warning">⭐ 常用范文/模板</span>',
         incoming: '<span class="badge badge-normal">上级来文原件</span>',
-        archive: '<span class="badge badge-teal">资料存档文件</span>',
-        record: '<span class="badge badge-normal">重要事项文件</span>',
+        archive: '<span class="badge badge-teal">资料库文件</span>',
+        record: '<span class="badge badge-normal">资料库文件</span>',
         historical: '<span class="badge badge-routine">历史公文归档</span>'
       };
 
@@ -10024,7 +8687,7 @@
                       <button class="btn" onclick="renameDocByIdPrompt(${d.id})">重命名</button>
                       <button class="btn" onclick="quickFormatDocToGw(${d.id})">导出国标 .docx</button>
                       <button class="btn" onclick="openDocEditModal(${d.id})">分类与标签</button>
-                      <button class="btn" onclick="convertDocToTask(${d.id})" title="用 AI 解析该公文并生成待办">转为待办</button>
+                      <button class="btn" onclick="convertDocToTask(${d.id})" title="提取公文信息并生成待办">转为待办</button>
                     ` : ''}
                   </div>
                 </details>` : ''}
@@ -10361,7 +9024,7 @@
     }
 
     async function convertDocToTask(docId) {
-      showToast('正在用 AI 解析该公文并生成工作台待办事项...');
+      showToast('正在提取公文信息，生成待办…');
       await apiFetch(`/api/docs/${docId}/to-task`, { method: 'POST', body: '{}' });
       await loadBootstrap();
       switchMainTab('workbench');
@@ -10519,8 +9182,7 @@
         tab: STATE.activeMainTab, page: _taskPage, filterKey: _taskFilterKey,
         desk:window.Desk?.position(), scroll: window.scrollY, top: document.getElementById('searchResultsBox').scrollTop,
         row: Array.from(document.querySelectorAll('#searchMatchedContent .search-res-item')).indexOf(hit),
-        arch: {quick:STATE.quickOnly, category:STATE.archCategoryFilter, query:document.getElementById('archSearchInput').value,
-          collapsed:{...STATE.archCollapsedGroups}, detail:STATE.archDetailId},
+        arch: Shelf.snapshot(),
         sch: {category:document.getElementById('schCatFilter').value, view:STATE.schViewMode,
           range:STATE.schRange, located:_schLocatedId, offset:_schWindowOffset}
       };
@@ -10530,7 +9192,7 @@
       _returnBar.hidden = false;
       _returnBar.style.top = document.querySelector('.topbar').offsetHeight + 'px';
       document.getElementById('returnSearchBtn').focus({preventScroll:true});
-      if (kind === 'archive') return locateArchiveCard(id);
+      if(kind==='record'||kind==='archive')return Shelf.open((kind==='record'?'r':'a')+id);
       if (kind === 'schedule') return locateScheduleItem(id, true);
 
       // 只让此次定位穿过筛选：分类、快筛、页码偏好、折叠记录都不写回。
@@ -10562,13 +9224,8 @@
           window.Desk?.restore(visit.desk);
         }
         DIRTY_TABS.workbench = true;
-      } else if (visit.kind === 'archive') {
-        STATE.quickOnly=visit.arch.quick;
-        STATE.archCategoryFilter = visit.arch.category;
-        STATE.archCollapsedGroups = visit.arch.collapsed;
-        STATE.archDetailId = visit.arch.detail;
-        document.getElementById('archSearchInput').value = visit.arch.query;
-        DIRTY_TABS.archives = true;
+      } else if (['record','archive'].includes(visit.kind)) {
+        Shelf.restore(visit.arch);
       } else if (visit.kind === 'schedule') {
         STATE.schViewMode = visit.sch.view;
         STATE.schRange = visit.sch.range;
@@ -10781,13 +9438,12 @@
         ['tasks', `待办 (${tasks.length})`],
         ['docs', `文件 (${docs.length})`],
         ['schedules', `日程 (${(schedules || []).length})`],
-        ['archives', `存档 (${archives.length})`],
-        ['records', `重要事项 (${records.length})`]
+        ['archives', `资料库 (${archives.length+records.length})`]
       ];
       let html = `
         <div class="search-palette-head">
           <div class="search-palette-tabs">
-            ${tabDef.filter(([k]) => k === 'all' || (k === 'tasks' && tasks.length) || (k === 'docs' && docs.length) || (k === 'schedules' && schedules.length) || (k === 'archives' && archives.length) || (k === 'records' && records.length)).map(([k, lbl]) => `
+            ${tabDef.filter(([k]) => k === 'all' || (k === 'tasks' && tasks.length) || (k === 'docs' && docs.length) || (k === 'schedules' && schedules.length) || (k === 'archives' && (archives.length || records.length))).map(([k, lbl]) => `
               <button class="search-tab-pill ${tab === k ? 'active' : ''}" onclick="setSearchPaletteTab('${k}')">${lbl}</button>
             `).join('')}
           </div>
@@ -10836,29 +9492,14 @@
         `, 5);
       }
 
-      if ((tab === 'all' || tab === 'records') && records.length > 0) {
-        html += _renderSearchGroupSlice(records, 'records', r => `
-          <div class="search-res-item" onclick="openRecordInTab(${r.id});closeSearchPaletteOnly();" style="background:var(--primary-soft);border:1px solid rgba(59,130,246,0.3);padding:8px 12px;border-radius:8px;display:flex;justify-content:space-between;align-items:center;gap:10px;">
-            <div style="min-width:0;">
-              <strong>[重要事项记录] ${highlightKeywordsHtml(r.title, kws)}</strong>
-              <span class="badge badge-routine" style="margin-left:6px;">${escapeHtml(r.category)}</span>
-              <div style="font-size:12px;color:var(--text-secondary);margin-top:2px;">${highlightKeywordsHtml(r.match_snippet || (r.content_md || '').slice(0, 140), kws)}</div>
-            </div>
-            <button class="btn btn-xs btn-primary" onclick="event.stopPropagation();openRecordInTab(${r.id});closeSearchPaletteOnly();">直读</button>
-          </div>
-        `, 5);
-      }
-
-      if ((tab === 'all' || tab === 'archives') && archives.length > 0) {
-        html += _renderSearchGroupSlice(archives, 'archives', a => `
-          <div class="search-res-item" onclick="visitSearchResult('archive', ${a.id}, this);" style="background:var(--teal-soft);border:1px solid rgba(13,148,136,0.3);padding:8px 12px;border-radius:8px;display:flex;justify-content:space-between;align-items:center;gap:10px;">
-            <div style="min-width:0;">
-              <strong>[${a.is_quick?'随手存':'资料存档包'}] ${highlightKeywordsHtml(a.title, kws)}</strong>
-              <span class="badge badge-teal" style="margin-left:6px;">${escapeHtml(a.archive_date)}</span>
-              <span class="badge badge-routine">${escapeHtml(a.category)} (${typeof a.file_count === 'number' ? a.file_count : (a.files || []).length}份附件)</span>
-              <div style="font-size:12px;color:var(--text-secondary);margin-top:2px;">${highlightKeywordsHtml(a.match_snippet || (a.notes_md || '').slice(0, 140), kws)}</div>
-            </div>
-            <button class="btn btn-xs btn-teal" onclick="event.stopPropagation();visitSearchResult('archive', ${a.id}, this);">定位</button>
+      if ((tab === 'all' || tab === 'archives') && (archives.length || records.length)) {
+        const materials=[...archives.map(a=>({...a,kind:'archive'})),...records.map(r=>({...r,kind:'record'}))];
+        html += _renderSearchGroupSlice(materials, 'archives', a => `
+          <div class="search-res-item shelf-result" onclick="visitSearchResult('${a.kind}', ${a.id}, this)">
+            <div><span class="badge badge-normal">资料库</span> <strong>${highlightKeywordsHtml(a.title, kws)}</strong>
+            <small>${escapeHtml(a.archive_date||String(a.created_at||'').slice(0,10))}</small>
+            <div>${highlightKeywordsHtml(a.match_snippet || (a.notes_md || a.content_md || '').slice(0,140), kws)}</div></div>
+            <button class="btn btn-xs">打开资料</button>
           </div>
         `, 5);
       }
@@ -10937,32 +9578,6 @@
         const el = document.getElementById(`task_card_${taskId}`);
         if (el) {
           el.classList.remove('is-folded');
-          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          el.classList.remove('pulse-locate');
-          void el.offsetWidth;
-          el.classList.add('pulse-locate');
-        }
-      }, 80);
-    }
-
-    function locateArchiveCard(archiveId) {
-      switchMainTab('archives');
-      STATE.archCategoryFilter = '';
-      const sInp = document.getElementById('archSearchInput');
-      if (sInp) sInp.value = '';
-      const target = (STATE.archives || []).find(x => x.id === archiveId);
-      STATE.quickOnly=!!target?.is_quick;
-      if (target && STATE.archView === 'group') {
-        const key = String(target.archive_date || '').slice(0, STATE.quickOnly?10:7) || '未标日期';
-        if (STATE.archCollapsedGroups && STATE.archCollapsedGroups[key]) {
-          STATE.archCollapsedGroups[key] = false;
-        }
-      }
-      STATE.archDetailId = archiveId;
-      renderArchives();
-      setTimeout(() => {
-        const el = document.getElementById(`archive_card_${archiveId}`);
-        if (el) {
           el.scrollIntoView({ behavior: 'smooth', block: 'center' });
           el.classList.remove('pulse-locate');
           void el.offsetWidth;
@@ -11167,33 +9782,60 @@
     function populateSplitRefSelector(taskId) {
       const sel = document.getElementById('splitRefSelect');
       const t = (STATE.tasks || []).find(x => x.id === taskId);
-      let opts = [];
-      if (t) {
-        opts.push(`<option value="task_raw_${t.id}">[本件要求与通知原文] ${escapeHtml(t.title)}</option>`);
-        (t.incoming_files || []).forEach(f => {
-          opts.push(`<option value="doc_${f.id}">[本件来文原件] ${escapeHtml(f.filename)}</option>`);
-        });
-        (STATE.taskRefsCache[t.id] || t.reference_docs || []).forEach(r => {
-          opts.push(`<option value="doc_${r.id}">[关联参考旧稿] ${escapeHtml(r.filename)}</option>`);
-        });
+      const input=document.getElementById('splitFind'), count=document.getElementById('splitCount');
+      const entries=new Map();
+      function add(key,label,extra=''){
+        if(!entries.has(key))entries.set(key,{key,label,search:(label+' '+extra).toLowerCase()});
       }
-      (STATE.important_records || []).forEach(rec => {
-        opts.push(`<option value="rec_${rec.id}">[重要事项底数/预案] ${escapeHtml(rec.title)}</option>`);
-      });
-      (STATE.archives || []).slice(0, 15).forEach(arch => {
-        opts.push(`<option value="arch_${arch.id}">[资料存档纪要] ${escapeHtml(arch.title)} (${escapeHtml(arch.archive_date)})</option>`);
-      });
-      (STATE.documents || []).filter(d => d.is_starred || d.doc_role === 'template' || d.doc_role === 'draft').slice(0, 20).forEach(d => {
-        const val = `doc_${d.id}`;
-        if (!opts.some(o => o.includes(`value="${val}"`))) {
-          opts.push(`<option value="${val}">${d.is_starred ? '⭐ [常用范文]' : '[历史材料]'} ${escapeHtml(d.filename)}</option>`);
+      if(t){
+        add('task_raw_'+t.id,'[本件要求与通知原文] '+t.title);
+        for(const d of t.incoming_files||[])add('doc_'+d.id,'[本件来文原件] '+d.filename);
+        for(const d of STATE.taskRefsCache[t.id]||t.reference_docs||[])add('doc_'+d.id,'[关联参考旧稿] '+d.filename);
+      }
+      const rank=a=>t&&a.linked_task_id===t.id?0:a.is_pinned?1:2;
+      const materials=Shelf.items().slice().sort((a,b)=>rank(a)-rank(b)||b.date.localeCompare(a.date));
+      for(const a of materials){
+        const mark=['关联资料','常用','资料'][rank(a)];
+        add((a.record?'rec_':'arch_')+a.id,'['+mark+'] '+a.title+' · '+a.date,(a.tags||[]).join(' '));
+      }
+      for(const d of STATE.documents||[]){
+        if(d.is_starred||d.doc_role==='template'||d.doc_role==='draft')add('doc_'+d.id,(d.is_starred?'[常用范文] ':'[历史材料] ')+d.filename);
+      }
+      for(const a of materials)for(const d of a.files){
+        if(kindOfReference(d))add('doc_'+d.id,'[附件] '+d.filename+' · '+a.title);
+      }
+      function kindOfReference(d){return !['image','audio','video'].includes(d.media_kind);}
+      clearTimeout(splitFindTimer);
+      function display(){
+        clearTimeout(splitFindTimer);
+        loadSplitReferenceContent(sel.value).catch(err=>showToast(err.message));
+      }
+      function filter(){
+        const words=input.value.trim().toLowerCase().split(/\s+/);
+        const found=[...entries.values()].filter(x=>words.every(w=>x.search.includes(w)));
+        count.textContent=found.length>100?'前 100 / '+found.length:found.length+' 项';
+        sel.replaceChildren(...found.slice(0,100).map(x=>new Option(x.label,x.key)));
+        if(!found.length)sel.add(new Option('没有匹配的对照资料',''));
+        display();
+      }
+      sel.onchange=display;
+      input.value='';
+      input.oninput=e=>{
+        clearTimeout(splitFindTimer);
+        if(e.isComposing)return;
+        _splitRefReqSeq++;
+        splitFindTimer=setTimeout(filter,180);
+      };
+      input.onkeydown=e=>{
+        if(e.isComposing||e.keyCode===229)return;
+        if(e.key==='Enter'||e.key==='ArrowDown'){
+          e.preventDefault();filter();sel.focus();
         }
-      });
-      sel.innerHTML = opts.join('') || `<option value="">暂无参考文档</option>`;
-      if (sel.value) loadSplitReferenceContent(sel.value);
+      };
+      filter();
     }
 
-    let _splitRefReqSeq = 0;
+    let _splitRefReqSeq = 0, splitFindTimer;
     async function loadSplitReferenceContent(val) {
       const mySeq = ++_splitRefReqSeq;
       const box = document.getElementById('splitLeftContentBox');
@@ -11214,17 +9856,18 @@
         }
       } else if (val.startsWith('rec_')) {
         const rid = parseInt(val.replace('rec_', ''));
-        box.textContent = '正在加载重要事项底数...';
-        const res = await apiFetch(`/api/records/${rid}`);
+        box.textContent = '正在加载资料...';
+        const res = await apiFetch(`/api/records/${rid}?light=1`);
         if (mySeq !== _splitRefReqSeq) return;
         const rec = res.record;
-        const attTexts = (rec.files || []).map(f => `\n--- 附件《${f.filename}》提取内容 ---\n${f.extracted_text || ''}`).join('\n');
-        box.textContent = `【重要事项】${rec.title}（${rec.category}）\n\n${rec.content_md || ''}${attTexts}`;
+        const names=(rec.files||[]).map(f=>'- '+f.filename).join('\n');
+        box.textContent=`【资料】${rec.title}\n\n${rec.content_md||''}${names?'\n\n【包含文件】\n'+names:''}`;
       } else if (val.startsWith('arch_')) {
         const aid = parseInt(val.replace('arch_', ''));
-        const arch = (STATE.archives || []).find(x => x.id === aid);
+        const arch = (await apiFetch('/api/archives/'+aid)).archive;
+        if (mySeq !== _splitRefReqSeq) return;
         if (arch) {
-          box.textContent = `【资料存档】${arch.title}（日期：${arch.archive_date}，分类：${arch.category}）\n\n【纪要与备注】\n${arch.notes_md || '（无）'}\n\n【包含文件】\n${(arch.files||[]).map(f => '- ' + f.filename).join('\n')}`;
+          box.textContent = `【资料】${arch.title}（日期：${arch.archive_date}，分类：${arch.category}）\n\n【纪要与备注】\n${arch.notes_md || '（无）'}\n\n【包含文件】\n${(arch.files||[]).map(f => '- ' + f.filename).join('\n')}`;
         }
       } else if (val.startsWith('doc_')) {
         const did = parseInt(val.replace('doc_', ''));
@@ -11794,23 +10437,46 @@
       copyText(p, '已复制本机物理路径！');
     }
 
-    async function copyAgentDraftingPrompt(taskId) {
-      const t = await requireTaskDetail(taskId);
-      if (!t) return;
-      const refs = (t.reference_docs || []).map(r => `- 参考旧稿《${r.filename}》 (本地路径: ${STATE.workspace_root}/${r.rel_path})`).join('\n');
-      const chk = (t.checklist || []).map((c, i) => `${i+1}. ${c.text}`).join('\n');
-      const promptText = [
-        `请帮我处理工作台事项 #${t.id}《${t.title}》并起草相关材料：`,
-        `- 事项本地专属文件夹：${t.folder_abs_path}`,
-        `- 来文单位与字号：${t.issuing_org || '无'} ${t.doc_number || ''}`,
-        `- 截止日期：${t.deadline || '常规'}`,
-        `- 核心要求摘要：${t.summary || ''}`,
-        `- 具体待办细项：\n${chk}`,
-        refs ? `- 库内关联参考旧稿：\n${refs}` : '',
-        `\n【写入纪律】：可先通过 python3 wb.py record list 或 python3 wb.py archive list 查阅重要事项底数与会议记录；不要把办理要点、说明书骨架另存成文件塞进“我写的材料”。`,
-        `\n【操作指令】：请直接调用 python3 wb.py draft ${t.id} --filename "材料初稿.md" --content "..." --to-docx 保存材料并自动生成符合 GB/T 9704 国标格式的 .docx 正式公文，然后调用 python3 wb.py progress ${t.id} "已完成初稿撰写与国标排版" 更新进展。`
-      ].filter(Boolean).join('\n');
-      copyText(promptText, '已复制本地 Agent 撰稿指令（含国标 .docx 自动排版命令）！');
+    // 只复制目标和用途，正文、文件编号与匹配规则由本机 Agent 一次读取。
+    function openAgentHandoff(key,title){
+      if(!STATE.can_edit||!/^[TAR]\d+$/.test(key))return;
+      const task=key[0]==='T';
+      const modes=[
+        ['read','只读核对',task?'核对核心要求、截止日期和未完成的细项，列出需要我确认的内容。':'提炼要点，标出依据及仍需确认的内容。'],
+        ['draft','起草材料','依据可核实的内容起草一份材料，注明待核实处，先在对话里给我看。'],
+        ['edit','修改建议','阅读指定原件，先列出建议修改的内容。未指定具体文件时请向我确认。']
+      ];
+      if(task)modes.push(['feedback','意见反馈','按本事项的反馈归档规则处理我随后提供的反馈。只归档，不改要求或细项。']);
+      const panel=intakeEl('handoffBackdrop'),tabs=intakeEl('handoffModes'),text=intakeEl('handoffText');
+      const script=STATE.agent_script||'wb.py';
+      const quoted=script.includes('\\')?'"'+script+'"':"'"+script.replace(/'/g,"'\\''")+"'";
+      const commands=new Map();
+      let chosen='';
+      intakeEl('handoffTarget').textContent=key+' · '+title;
+      function choose(scene){
+        if(chosen)commands.set(chosen,text.value);
+        chosen=scene;
+        const request=modes.find(x=>x[0]===scene)[2];
+        const command=`python3 ${quoted} context ${key} --scene ${scene}`;
+        const guard=scene==='feedback'?'若缺少反馈内容或无法确定单位，请先询问。':'只读，不写文件，不更新工作台。';
+        text.value=commands.get(scene)??`请处理公文工作台 ${key}《${title}》。${request}${guard}\n用 wb_context(target="${key}", scene="${scene}") 或以下命令读取一次即可，按需再读指定附件。\n${command}`;
+        intakeEl('handoffInfo').textContent=scene==='read'?'只取这条内容和文件编号，跳过记忆。':'同时读取本次适用规则，保留操作范围。';
+        for(const b of tabs.children)b.setAttribute('aria-pressed',String(b.dataset.scene===scene));
+      }
+      tabs.replaceChildren();
+      for(const [scene,name] of modes){
+        const b=document.createElement('button');
+        b.className='btn btn-sm';b.dataset.scene=scene;b.textContent=name;b.onclick=()=>choose(scene);tabs.append(b);
+      }
+      choose('read');
+      intakeEl('handoffCopy').onclick=async()=>{
+        if(await copyText(text.value,'已复制指令，可粘贴给本地 Agent'))hideBackdrop('handoffBackdrop');
+      };
+      panel.style.display='flex';
+    }
+    function copyAgentDraftingPrompt(taskId) {
+      const task=STATE.tasks.find(t=>t.id===taskId);
+      if(task)openAgentHandoff('T'+task.id,task.title);
     }
 
     // ==================== 事项弹窗编辑 ====================
@@ -12496,8 +11162,6 @@
       copyText(STATE.lan_url, `已复制局域网访问链接 (${STATE.lan_url})，可直接发给同事`);
     }
 
-    const debouncedRenderArchives = debounceFn(() => renderArchives(), 220);
-    const debouncedRenderRecords = debounceFn(() => renderRecordsModule(), 220);
     const debouncedRenderLibrary = debounceFn(() => { STATE.libPage = 1; renderLibrary(); }, 220);
     const debouncedFilterSheet = debounceFn((prefix, val) => filterSpreadsheetGrid(prefix, val), 220);
     const debouncedWordCount = debounceFn(() => updateEditorWordCount(), 220);
@@ -12645,9 +11309,14 @@
         if (ev.key==='Tab') trapLayerTab(ev, document.getElementById('omniboxPanel'));
         return;
       }
-      if (mod && ev.key.toLowerCase() === 's' && _recordEditor && STATE.activeMainTab === 'records') {
+      if(mod && ev.key.toLowerCase()==='f' && (Desk.active()||STATE.activeMainTab==='archives')&&!inInput){
         ev.preventDefault();
-        saveRecordInlineEdit();
+        const input=intakeEl(Desk.active()?'queueQuery':'shelfQuery');
+        input.focus();input.select();return;
+      }
+      if (mod && ev.key.toLowerCase() === 's' && Shelf.editing() && STATE.activeMainTab === 'archives') {
+        ev.preventDefault();
+        Shelf.save();
         return;
       }
 
@@ -12686,11 +11355,11 @@
       }
 
       if (ev.altKey && !ev.ctrlKey && !ev.metaKey && !inInput && !_hasModalOpen) {
-        const tabOrder = ['workbench', 'schedule', 'archives', 'records', 'library', 'recurring', 'summary', 'memories'];
-        const num = parseInt(ev.key);
-        if (num >= 1 && num <= 8) {
+        const tabs = [...document.querySelectorAll('button[id^="tabBtn"][data-a="view"]:not([hidden])')];
+        const num = Number(ev.key);
+        if (num >= 1 && num <= 9 && tabs[num - 1]) {
           ev.preventDefault();
-          switchMainTab(tabOrder[num - 1]);
+          tabs[num - 1].click();
           return;
         }
       }
@@ -12705,7 +11374,7 @@
       if (target?.closest('#desk,.modal-backdrop') || (STATE.browseMode === 'minimal' && !omniOpen)) return true;
       if (target && target.closest && (
         target.closest('.arch-tile') ||
-        target.closest('#archiveIntakeBox') ||
+        target.closest('#tabArchives') ||
         target.closest('#taskModalBackdrop') ||
         target.closest('.task-card') ||
         target.closest('.min-card') ||
@@ -12761,7 +11430,7 @@
         ev.target.closest('.arch-tile') ||
         ev.target.closest('#omniboxPanel') ||
         ev.target.closest('#taskModalBackdrop') ||
-        ev.target.closest('#archiveIntakeBox')
+        ev.target.closest('#tabArchives')
       )) {
         return;
       }
@@ -12836,6 +11505,7 @@
         if (revEl) revEl.textContent = `rev=${STATE.memory_revision} · 生效 ${res.active_count || 0}/${STATE.memories.length}`;
         updateMemoriesNavBadge();
         renderMemoriesTab();
+        await refreshBrief();
       } catch (err) {
         const g = document.getElementById('memoriesGrid');
         if (g) g.innerHTML = `<div style="color:var(--danger);font-size:13px;">加载记忆库失败：${escapeHtml(err.message || '')}</div>`;
@@ -12864,7 +11534,7 @@
         return true;
       });
       if (!list.length) {
-        grid.innerHTML = '<div style="grid-column:1/-1;padding:28px;text-align:center;color:var(--text-muted);font-size:13.5px;">暂无匹配的业务记忆条目。点击右上角「+ 新增记忆/红头」记录你的邮箱、电话、常用红头、发文对象或注意事项，Agent 即可透明调用并按你口头指令实时更新。</div>';
+        grid.innerHTML = '<div style="grid-column:1/-1;padding:28px;text-align:center;color:var(--text-muted);font-size:13.5px;">未找到符合条件的规则。可以换个关键词，或在右上角新增记忆。</div>';
         return;
       }
       grid.innerHTML = list.map(m => {
@@ -12882,9 +11552,10 @@
               ${STATE.can_edit ? `<button class="btn btn-xs" onclick="toggleMemoryItem(${m.id})">${m.enabled ? '停用' : '启用'}</button>` : ''}
             </div>
             <div class="mem-card-rule">${escapeHtml(m.rule_text)}</div>
+            ${m.triggers?.length?`<div class="mem-triggers">触发词　${escapeHtml(m.triggers.join(' · '))}</div>`:''}
             ${rhInfo}
             <div class="mem-card-meta">
-              <span title="${escapeHtml(m.mem_key)}">${escapeHtml(m.kind_label || m.kind)}</span>
+              <span>${copyLabel(m.mem_key,'规则键名')}</span>
               <span>适用范围 ${escapeHtml(m.scope_label || m.scope)}</span>
               <span>调用 ${m.hit_count || 0} 次</span>
               <span>来源 ${escapeHtml(m.source || 'user_ui')}</span>
@@ -12910,7 +11581,7 @@
       document.getElementById('memoryModalTitle').textContent = m ? '编辑业务记忆 / 红头规则' : '新增业务记忆 / 红头规则';
       document.getElementById('memEditId').value = m ? String(m.id) : '';
       document.getElementById('memEditKind').value = m ? m.kind : (STATE.memoryKindFilter && STATE.memoryKindFilter !== 'pending' ? STATE.memoryKindFilter : 'contact');
-      document.getElementById('memEditPriority').value = m ? String(m.priority || 2) : '1';
+      document.getElementById('memEditPriority').value = m ? String(m.priority || 2) : '2';
       document.getElementById('memEditTitle').value = m ? m.title : '';
       document.getElementById('memEditScope').value = m ? m.scope : 'global';
       document.getElementById('memEditRule').value = m ? m.rule_text : '';
@@ -12982,7 +11653,7 @@
     async function approveMemoryItem(id) {
       await apiFetch(`/api/memories/${id}/approve`, { method: 'POST', body: '{}' });
       await loadAndRenderMemories();
-      showToast('已批准并全局生效');
+      showToast('已批准，将按设置的场景调用');
     }
 
     async function deleteMemoryItem(id) {
@@ -12993,9 +11664,43 @@
       showToast('已删除该条记忆');
     }
 
-    async function copyAgentMemoryBrief() {
-      const res = await apiFetch('/api/memories/brief');
-      copyText(res.text || '', '已复制 Agent 常驻记忆简报！');
+    let briefSeq=0, briefTimer;
+    function resetBrief(){
+      briefSeq++;
+      clearTimeout(briefTimer);
+      intakeEl('briefCopy').disabled=true;
+      intakeEl('briefStats').textContent='生成预览中…';
+      intakeEl('briefText').textContent='';
+      intakeEl('briefReasons').replaceChildren();
+    }
+    async function refreshBrief(){
+      resetBrief();
+      const seq=briefSeq, scene=intakeEl('briefScene').value;
+      const params=new URLSearchParams({scene,query:intakeEl('briefQuery').value,preview:1,
+        max_items:scene==='all'?100:8,max_chars:intakeEl('briefBudget').value});
+      try{
+        const res=await apiFetch('/api/memories/brief?'+params);
+        if(seq!==briefSeq)return;
+        const stats=intakeEl('briefStats');
+        stats.textContent=`本次使用 ${res.count} / ${res.available} 条　${Array.from(res.text).length} 字　${res.omitted?'另有 '+res.omitted+' 条超出预算，请提高上限或精简规则':'展开查看内容与原因'}`;
+        stats.classList.toggle('over-budget',!!res.omitted);
+        intakeEl('briefText').textContent=res.text;
+        for(const m of res.memories){
+          const b=document.createElement('button');
+          b.className='btn btn-xs';b.textContent=m.title+' · '+m.reason;b.title='编辑这条规则';
+          b.onclick=()=>openMemoryModal(m.id);
+          intakeEl('briefReasons').append(b);
+        }
+        intakeEl('briefCopy').disabled=false;
+      }catch(err){if(seq===briefSeq)intakeEl('briefStats').textContent=err.message;}
+    }
+    intakeEl('briefQuery').addEventListener('input',ev=>{
+      resetBrief();
+      if(!ev.isComposing)briefTimer=setTimeout(refreshBrief,220);
+    });
+    intakeEl('briefQuery').addEventListener('compositionend',refreshBrief);
+    function copyAgentMemoryBrief() {
+      return copyText(intakeEl('briefText').textContent,'已复制当前场景的 Agent 简报');
     }
 
     // 移动端/微信待办摘要弹窗与单卡微操作
@@ -13770,6 +12475,7 @@
 
   </script>
   <script src="/preferences.js"></script>
+  <script src="/shelf.js"></script>
   <script src="/quick-store.js"></script>
   <script src="/desk.js"></script>
 </body>
