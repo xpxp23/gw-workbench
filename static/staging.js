@@ -1347,8 +1347,10 @@ window.StagingTray = (() => {
         e.stopPropagation();
         if (rawId) {
           if (/^[1-9][0-9]*$/.test(rawId)) add(Number(rawId));
-        } else if (hasDesktopBridge() || caps.native_tray) {
-          notify('外部文件请拖入原生窗口边缘的文件投放条或原生暂存窗，网页没有上传文件。');
+        } else if (hasDesktopBridge()) {
+          notify('请展开暂存处，点击「+本机文件」选择要加入的外部文件。');
+        } else if (caps.native_tray) {
+          notify('外部文件请拖入原生暂存窗，网页没有上传文件。');
         } else {
           notify('当前网页只能暂存工作台已有文件，未上传这份本机文件。');
         }
@@ -1525,7 +1527,7 @@ window.StagingTray = (() => {
           <button type="button" class="st-icon-btn" data-st="close" title="收起为悬浮胶囊">—</button>
         </div>
       </div>
-      <div class="st-subnote">${desktop ? '桌面窗口 · 可拖出整篮；外部文件经原生投放条或选择器加入' : useNativeTray ? '浏览器 · 外部文件拖入原生暂存窗；原件位置不变' : (local ? '网页暂存 · 当前桌面不提供原生拖出，可用 ZIP 下载' : '局域网网页暂存 · 可打包下载，不能操作服务端桌面')}<br>当前窗口与工作区专用，刷新或切库即清空。</div>
+      <div class="st-subnote">${desktop ? '桌面窗口 · 可拖出整篮；外部文件点「+本机文件」加入' : useNativeTray ? '浏览器 · 外部文件拖入原生暂存窗；原件位置不变' : (local ? '网页暂存 · 当前桌面不提供原生拖出，可用 ZIP 下载' : '局域网网页暂存 · 可打包下载，不能操作服务端桌面')}<br>当前窗口与工作区专用，刷新或切库即清空。</div>
       ${syncStatus}${externalNote}${missingHtml}
       <div class="st-list">${rowsHtml}</div>
       ${printBoxHtml}

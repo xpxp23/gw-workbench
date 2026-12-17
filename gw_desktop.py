@@ -11,7 +11,7 @@ from pathlib import Path
 
 from gw_native import DragGesture, exact_local_paths, http_json as _http_json
 from gw_native import is_trusted_origin as _is_trusted_origin
-from gw_native import local_file_paths, mutate_session, read_session, uri_file_paths
+from gw_native import local_file_paths, mutate_session, read_session
 
 
 def _resolve_doc_paths_strict(port, doc_ids):
@@ -410,17 +410,7 @@ def _run_webkit2_gtk(port, title, ready_file=None):
             self.view.connect("drag-data-get", self._drag_data_get)
             self.view.connect("drag-end", self._drag_end)
 
-            body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-            drop = Gtk.EventBox()
-            caption = Gtk.Label(label="拖本机文件到这里 · 仅暂存")
-            caption.set_margin_top(7)
-            caption.set_margin_bottom(7)
-            drop.add(caption)
-            drop.drag_dest_set(Gtk.DestDefaults.ALL, targets, Gdk.DragAction.COPY)
-            drop.connect("drag-data-received", self._drop_files)
-            body.pack_start(drop, False, False, 0)
-            body.pack_start(self.view, True, True, 0)
-            self.add(body)
+            self.add(self.view)
             self.view.load_uri("http://127.0.0.1:" + str(port) + "/")
 
         def _schedule(self, callback):
@@ -465,12 +455,6 @@ def _run_webkit2_gtk(port, title, ready_file=None):
                 return list(dialog.get_filenames() or []) if dialog.run() == Gtk.ResponseType.OK else []
             finally:
                 dialog.destroy()
-
-        def _drop_files(self, _widget, _ctx, _x, _y, data, _info, _time):
-            if _is_trusted_origin(self.view.get_uri(), port):
-                paths = uri_file_paths(data.get_uris() or [])
-                if not self.transfer.add_paths(paths) and not paths:
-                    self._notify("onNativeDragError", "未加入任何文件，请拖入保存在本机的普通文件")
 
         def _cancel_pending_drag(self, *_):
             # A committed native drag may cross into another application.
@@ -565,7 +549,7 @@ def _run_pyqt_webengine(port, title, ready_file=None):
     from PyQt5.QtGui import QDrag
     from PyQt5.QtWebChannel import QWebChannel
     from PyQt5.QtWebEngineWidgets import QWebEnginePage, QWebEngineScript, QWebEngineView
-    from PyQt5.QtWidgets import QApplication, QFileDialog, QLabel, QVBoxLayout, QWidget
+    from PyQt5.QtWidgets import QApplication, QFileDialog, QVBoxLayout, QWidget
 
     class Scheduler(QObject):
         ready = pyqtSignal(object)
@@ -593,26 +577,6 @@ def _run_pyqt_webengine(port, title, ready_file=None):
         def invokeJson(self, raw):
             if _is_trusted_origin(view.url().toString(), port):
                 transfer.handle(raw)
-
-    class DropStrip(QLabel):
-        def __init__(self):
-            super().__init__("拖本机文件到这里 · 仅暂存")
-            self.setAlignment(Qt.AlignCenter)
-            self.setMinimumHeight(31)
-            self.setAcceptDrops(True)
-
-        def dragEnterEvent(self, event):
-            if transfer.binding and event.mimeData().hasUrls() and event.possibleActions() & Qt.CopyAction:
-                event.setDropAction(Qt.CopyAction)
-                event.accept()
-
-        def dropEvent(self, event):
-            paths = uri_file_paths([url.toString(QUrl.FullyEncoded) for url in event.mimeData().urls()])
-            if event.possibleActions() & Qt.CopyAction and transfer.add_paths(paths):
-                event.setDropAction(Qt.CopyAction)
-                event.accept()
-            else:
-                event.ignore()
 
     class GestureFilter(QObject):
         def eventFilter(self, obj, event):
@@ -678,7 +642,6 @@ def _run_pyqt_webengine(port, title, ready_file=None):
     gesture_filter = GestureFilter(shell)
     app.installEventFilter(gesture_filter)
     view.loadStarted.connect(transfer.reset)
-    layout.addWidget(DropStrip())
     layout.addWidget(view, 1)
 
     channel = QWebChannel(page)
