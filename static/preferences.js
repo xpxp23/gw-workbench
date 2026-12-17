@@ -25,10 +25,10 @@ const choices = {
   sort: SORT_LABELS
 };
 const defaults = {
-  order:keys, hidden:['memories','all'], names:{}, tools:['day','refresh','zoom','theme','quick'],
+  order:keys, hidden:['memories'], names:{}, tools:['day','refresh','zoom','theme','quick'],
   start:'active', view:'queue', primary:'intake', width:'198', split:'40', tone:'jade',
   range:'upcoming', drop:'intake', sort:'deadline_asc', large:false, dense:false, counts:true,
-  cats:true, collapsed:false, calendar:true, short:true, logs:true
+  cats:true, collapsed:false, calendar:true, short:true, logs:true, allUnhiddenV43:true
 };
 const storage='gw_workspace_prefs_36';
 function normalize(value){
@@ -50,6 +50,7 @@ function normalize(value){
   }
   if(Array.isArray(v.order))p.order=Array.from(new Set([...v.order.filter(k=>keys.includes(k)),...keys]));
   if(Array.isArray(v.hidden))p.hidden=keys.filter(k=>v.hidden.includes(k));
+  if(!v.allUnhiddenV43&&p.hidden.includes('all')){p.hidden=p.hidden.filter(k=>k!=='all');p.allUnhiddenV43=true;}
   if(Array.isArray(v.tools))p.tools=Object.keys(tools).filter(k=>v.tools.includes(k));
   for(const k of keys){
     const name=v.names?.[k];
@@ -60,7 +61,12 @@ function normalize(value){
 function load(){
   try{
     const json=localStorage.getItem(storage);
-    if(json)return normalize(JSON.parse(json));
+    if(json){
+      const parsed=JSON.parse(json);
+      const norm=normalize(parsed);
+      if(!parsed.allUnhiddenV43){try{localStorage.setItem(storage,JSON.stringify(norm));}catch(_){}}
+      return norm;
+    }
     return normalize({sort:localStorage.getItem('gw_task_sort'),large:localStorage.getItem('gw_large')==='1',
       dense:localStorage.getItem('gw_dense')==='1'});
   }catch(_){return normalize();}

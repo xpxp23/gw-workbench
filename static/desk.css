@@ -190,7 +190,22 @@
 #desk #list.dense button{display:flex;align-items:center;justify-content:space-between;gap:10px;padding-block:11px;min-height:46px}
 #desk #list.dense .subject{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-weight:500}
 #desk #list.dense .meta{margin-top:0;flex-shrink:0}
-#desk #list.dense .meta>*:not(.due):not(.filetype), #desk #list.dense .attach{display:none}
+#desk #list.dense .meta .cut{display:none}
+#desk #list.dense .meta .cat-pill{font-size:calc(.76 * var(--ds));background:var(--pale);padding:1px 6px;border-radius:4px;max-width:92px}
+#desk #list.dense .attach{font-size:calc(.78 * var(--ds));opacity:.85}
+#desk .group-toggle{margin-left:auto;border:1px solid var(--line);border-radius:6px;padding:2px 8px;font-size:calc(.8 * var(--ds));color:var(--sub);background:transparent;cursor:pointer;white-space:nowrap}
+#desk .group-toggle[aria-pressed=true]{background:var(--pale);color:var(--accent);border-color:var(--accent)}
+#desk .queue-cat-group{margin:0 0 6px}
+#desk .queue-cat-head{display:flex;align-items:center;justify-content:space-between;padding:6px 12px;font-size:calc(.8 * var(--ds));font-weight:600;color:var(--sub);background:var(--pale);border-radius:6px;margin:4px 0 2px}
+#desk .queue-cat-head em{font-style:normal;font-weight:500;opacity:.8;white-space:nowrap}
+#desk #queryState[data-phase="loading"],#desk #queryState[data-phase="degraded"]{font-size:12px;white-space:normal;min-width:0}
+#desk #list button.task-hit-file,#desk #list.dense button.task-hit-file{width:calc(100% - 20px);min-height:30px;margin:0 10px 5px;text-align:start;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:3px 8px;font-size:calc(.8 * var(--ds));color:var(--accent);background:var(--pale);border:0;border-radius:5px}
+#desk .task-hit-file svg{display:inline-block;width:13px;height:13px;vertical-align:middle}
+#desk .desk-editor-notice{flex:none;padding:8px 12px;font-size:13px;color:var(--sub);background:var(--pale);border-bottom:1px solid var(--line)}
+#desk .desk-editor-notice[hidden],#docEditModalBackdrop [hidden]{display:none!important}
+#desk .status-tag{font-size:calc(.74 * var(--ds));padding:1px 5px;border-radius:4px;margin-right:4px;font-weight:500}
+#desk .status-tag.is-open{background:#e7f5ee;color:#1b6b43}
+#desk .status-tag.is-done{background:var(--pale);color:var(--sub)}
 #desk #list.dense .meta .due{font-size:calc(.82 * var(--ds))}
 #desk #list .hasdraft:before{content:'草稿';color:#935211;font-size:calc(.82 * var(--ds));margin-right:6px;font-weight:500}
 

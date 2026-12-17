@@ -1,8 +1,6 @@
 import json
 import os
 import sqlite3
-import sys
-import types
 import unittest
 from contextlib import closing, contextmanager
 from pathlib import Path
@@ -10,6 +8,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import gw_backup
+import gw_runtime
 
 
 class BackupRestoreTests(unittest.TestCase):
@@ -42,7 +41,7 @@ class BackupRestoreTests(unittest.TestCase):
         def instance_lock(path):
             self.locks.append(path)
             yield
-        self.patcher = patch.dict(sys.modules, {"gw_runtime":types.SimpleNamespace(instance_lock=instance_lock)})
+        self.patcher = patch.object(gw_runtime, "instance_lock", instance_lock)
         self.patcher.start()
         self.addCleanup(self.patcher.stop)
 
@@ -123,6 +122,115 @@ class BackupRestoreTests(unittest.TestCase):
             gw_backup.create(self.app, target)
         self.assertFalse(target.exists())
 
+    def test_print_receipts_committed_wal_is_snapshotted_and_restored(self):
+        original = self.app / "data" / "print_jobs.sqlite3"
+        with closing(sqlite3.connect(str(original))) as db:
+            db.executescript("""PRAGMA journal_mode=WAL;
+                PRAGMA wal_autocheckpoint=0;
+                CREATE TABLE batches(id TEXT PRIMARY KEY, workspace TEXT NOT NULL, digest TEXT NOT NULL,
+                    plan TEXT NOT NULL, attempt INTEGER NOT NULL, running INTEGER NOT NULL);
+                CREATE TABLE jobs(batch TEXT NOT NULL, slot INTEGER NOT NULL, attempt INTEGER NOT NULL,
+                    idx INTEGER NOT NULL, set_no INTEGER NOT NULL, state TEXT NOT NULL,
+                    job_id TEXT, detail TEXT, PRIMARY KEY(batch,attempt,slot));
+                INSERT INTO batches VALUES ('test-batch','original-workspace','sample','{}',1,0);
+                INSERT INTO jobs VALUES ('test-batch',0,1,0,1,'sent','TEST-50','synthetic');""")
+            db.commit()
+            self.assertTrue(original.with_name(original.name+"-wal").is_file())
+            target = self.root / "new-snapshot"
+            spec = gw_backup.create(self.app, target)
+            self.assertIn(original.name, spec["data"])
+            self.assertTrue(original.with_name(original.name+"-wal").is_file())
+            self.assertEqual({p.name for p in (target / "data").iterdir()},
+                             {"config.json", "workbench.db", "print_jobs.sqlite3"})
+            restored = self.root / "restored-receipts"
+            gw_backup.restore(target, restored)
+            with closing(sqlite3.connect(str(restored / "data" / original.name))) as received:
+                self.assertEqual(received.execute("PRAGMA quick_check").fetchone(), ("ok",))
+                self.assertEqual(received.execute("SELECT state, job_id FROM jobs").fetchone(), ("sent", "TEST-50"))
+                self.assertEqual(received.execute("SELECT workspace FROM batches").fetchone(), ("original-workspace",))
+            # 文件变动或丢失必须在验证阶段判定；不能恢复一个悄悄缺回执的目录。
+            changed = target / "data" / original.name
+            with closing(sqlite3.connect(str(changed))) as tampered:
+                tampered.execute("UPDATE jobs SET job_id='not-original'")
+                tampered.commit()
+            with self.assertRaisesRegex(ValueError, "打印回执"):
+                gw_backup.verify(target)
+            changed.unlink()
+            with self.assertRaisesRegex(ValueError, "清单"):
+                gw_backup.restore(target, self.root / "invalid-restore")
+            self.assertFalse((self.root / "invalid-restore").exists())
+
+    def test_invalid_receipt_db_rejected_and_absence_stays_backward_compatible(self):
+        old = self.root / "old-manifest-layout"
+        spec = gw_backup.create(self.app, old)
+        self.assertEqual(set(spec["data"]), {"config.json", "workbench.db"})
+        gw_backup.restore(old, self.root / "restored-old")
+        self.assertFalse((self.root / "restored-old" / "data" / "print_jobs.sqlite3").exists())
+        receipt = self.app / "data" / "print_jobs.sqlite3"
+        with closing(sqlite3.connect(str(receipt))) as db:
+            db.execute("CREATE TABLE fake(x)")
+        target = self.root / "invalid-receipts"
+        with self.assertRaisesRegex(ValueError, "回执库缺少"):
+            gw_backup.create(self.app, target)
+        self.assertFalse(target.exists())
+        receipt.write_bytes(b"not sqlite")
+        with self.assertRaises(sqlite3.DatabaseError):
+            gw_backup.create(self.app, target)
+        self.assertFalse(target.exists())
+
+    def test_referenced_folders_required_even_without_attachments(self):
+        self.db.execute("ALTER TABLE tasks ADD COLUMN folder_rel_path TEXT DEFAULT ''")
+        for table in ("archives", "important_records"):
+            self.db.execute(f"CREATE TABLE {table}(id INTEGER PRIMARY KEY, folder_rel_path TEXT)")
+        for table in ("tasks", "archives", "important_records"):
+            with self.subTest(table=table):
+                self.db.execute(f"INSERT INTO {table}(folder_rel_path) VALUES ('缺失的无附件目录')")
+                self.db.commit()
+                target = self.root / ("missing-" + table)
+                with self.assertRaisesRegex(ValueError, "缺少.*目录"):
+                    gw_backup.create(self.app, target)
+                self.assertFalse(target.exists())
+                self.db.execute(f"UPDATE {table} SET folder_rel_path='空目录'")
+                self.db.commit()
+        # 旧版空路径是合法未绑定项；有效的空目录也须可恢复。
+        self.db.execute("INSERT INTO tasks(folder_rel_path) VALUES ('')")
+        self.db.commit()
+        valid = self.root / "valid-folders"
+        gw_backup.create(self.app, valid)
+        gw_backup.restore(valid, self.root / "reconnected")
+        self.assertTrue((self.root / "reconnected" / "workspace_files" / "空目录").is_dir())
+
+    def test_verify_checks_restore_timestamps_for_documents_and_history(self):
+        history = self.app / "data" / "text-history"
+        history.mkdir()
+        (history / "prior.bak").write_bytes(b"previous")
+        backup = self.root / "timestamp-check"
+        gw_backup.create(self.app, backup)
+        manifest = backup / gw_backup.MANIFEST
+        original = manifest.read_text(encoding="utf-8")
+        for tree, key in (("workspace", "资料.txt"), ("text_history", "prior.bak")):
+            for stamp in (None, True, "invalid"):
+                with self.subTest(tree=tree, stamp=stamp):
+                    spec = json.loads(original)
+                    entry = spec[tree]["files"][key]
+                    if stamp is None:
+                        del entry["mtime_ns"]
+                    else:
+                        entry["mtime_ns"] = stamp
+                    manifest.write_text(json.dumps(spec), encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, "修改时间"):
+                        gw_backup.verify(backup)
+                    with self.assertRaisesRegex(ValueError, "修改时间"):
+                        gw_backup.restore(backup, self.root / "failed-restore")
+                    self.assertFalse((self.root / "failed-restore").exists())
+        manifest.write_text(original, encoding="utf-8")
+        # 传输介质可舍入时间。校验按内容判断，恢复则始终使用清单时间。
+        os.utime(backup / "workspace_files" / "资料.txt", (1670000000, 1670000000))
+        target = self.root / "rounded-time"
+        gw_backup.restore(backup, target)
+        restored = target / "workspace_files" / "资料.txt"
+        self.assertLessEqual(abs(restored.stat().st_mtime_ns - self.source.stat().st_mtime_ns), 1000)
+
     def test_bound_workspace_and_process_lock_must_agree(self):
         target = self.root / "backup"
         (self.workspace / ".gw-workspace-id").write_text("unrelated", encoding="utf-8")
@@ -133,7 +241,7 @@ class BackupRestoreTests(unittest.TestCase):
         def blocked(_):
             raise RuntimeError("服务仍在运行")
             yield
-        with patch.dict(sys.modules, {"gw_runtime":types.SimpleNamespace(instance_lock=blocked)}):
+        with patch.object(gw_runtime, "instance_lock", blocked):
             with self.assertRaisesRegex(RuntimeError,"仍在运行"):
                 gw_backup.create(self.app, target)
         self.assertFalse(target.exists())

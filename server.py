@@ -19,6 +19,7 @@ v3.0.0 架构升级与全量缺陷清零特性：
 
 import base64
 import contextlib
+import errno
 import csv
 from email.parser import BytesParser
 from email.policy import default as email_default_policy
@@ -37,11 +38,13 @@ import re
 import shutil
 import socket
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import uuid
 import urllib.parse
 import zipfile
 from datetime import datetime, date, timedelta
@@ -182,6 +185,1456 @@ DB_LOCK = threading.RLock()
 _CONFIG_LOCK = threading.RLock()
 _CONFIG_CACHE: Tuple[float, Optional[Dict[str, Any]]] = (0.0, None)
 _SYNC_STATE_LOCK = threading.Lock()
+_STAGING_LOCK = threading.Lock()
+_STAGING_SESSIONS: Dict[Tuple[str, str], Dict[str, Any]] = {}
+_TRAY_LAUNCHER = gw_runtime.TrayLauncher()
+_PRINT_PREVIEW_CACHE: Dict[str, Dict[str, Any]] = {}
+_DIRECT_PRINT_EXTS = {".pdf", ".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".txt"}
+_OFFICE_VERIFY_EXTS = {".docx", ".doc", ".xlsx", ".xls", ".pptx", ".ppt"}
+_MANUAL_OPEN_EXTS = {".ofd", ".wps", ".et", ".dps"}
+
+
+def _classify_print_mode(filename: str) -> str:
+    ext = Path(filename or "").suffix.lower()
+    if ext in _DIRECT_PRINT_EXTS:
+        return "direct"
+    if ext in _OFFICE_VERIFY_EXTS:
+        return "office_verify"
+    if ext in _MANUAL_OPEN_EXTS:
+        return "manual_open"
+    return "manual_open"
+
+
+def _workspace_id(ws_root: Path) -> str:
+    return hashlib.sha256(str(ws_root.resolve()).encode("utf-8")).hexdigest()[:16]
+
+
+_LOCAL_RASTER_EXTS = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".webp", ".gif"}
+_EXTERNAL_PREVIEW_EXTS = (
+    _LOCAL_RASTER_EXTS | _OFFICE_VERIFY_EXTS | _MANUAL_OPEN_EXTS |
+    {".pdf", ".txt", ".rtf", ".odt", ".ods", ".odp"}
+)
+_LIBRARY_OPEN_EXTS = _EXTERNAL_PREVIEW_EXTS | {".csv", ".md", ".log"} | AUDIO_EXTS | VIDEO_EXTS
+_EXTERNAL_PREVIEW_MAX_BYTES = 128 * 1024 * 1024
+_EXTERNAL_PREVIEW_LIMIT = 24
+_EXTERNAL_PREVIEW_SECONDS = 3600
+_EXTERNAL_PREVIEW_LOCK = threading.RLock()
+_EXTERNAL_PREVIEW_TIMER: Optional[threading.Timer] = None
+_EXTERNAL_PREVIEW_CLAIMS: Dict[Path, Dict[str, Any]] = {}
+_EXTERNAL_PREVIEW_WRITING: Set[Path] = set()
+_EXTERNAL_PREVIEW_SOURCE_LOCKS: Dict[str, Tuple[Any, int]] = {}
+
+
+class _ExternalPreviewCacheMarkerError(ValueError):
+    pass
+
+
+class _LocalOpenChanged(RuntimeError):
+    pass
+
+
+def _is_visible_local_open_path(path: Path, root: Optional[Path] = None) -> bool:
+    parts = path.relative_to(root).parts if root is not None else path.parts
+    return not any(part.lower().startswith((".gw-", ".gw_")) or part.lower() == ".git" for part in parts)
+
+
+def _local_open_stat_key(info: os.stat_result) -> Tuple[int, ...]:
+    if not stat.S_ISREG(info.st_mode):
+        raise OSError("not a regular file")
+    return (int(info.st_dev), int(info.st_ino), int(info.st_size), int(info.st_mtime_ns), int(info.st_ctime_ns))
+
+
+def _external_open_identity(path: Path) -> Tuple[int, ...]:
+    # The registered path is already absolute and canonical. A later link or
+    # redirected directory is a changed source, rather than another openable file.
+    if not path.is_absolute() or os.path.normcase(str(path.resolve(strict=True))) != os.path.normcase(str(path)):
+        raise OSError("external path changed")
+    return _local_open_stat_key(path.lstat())
+
+
+def _windows_preview_directory(path: Path, create: bool) -> bool:
+    """Only allow a private protected DACL with user and SYSTEM full control."""
+    import ctypes as c
+    from ctypes import wintypes as w
+
+    ad = c.WinDLL("advapi32", use_last_error=True)
+    kernel = c.WinDLL("kernel32", use_last_error=True)
+    ptr = c.c_void_p
+    token = w.HANDLE()
+    sid_text = w.LPWSTR()
+    desired, actual, owner = ptr(), ptr(), ptr()
+    kernel.GetCurrentProcess.restype = w.HANDLE
+    kernel.CloseHandle.argtypes = [w.HANDLE]
+    kernel.LocalFree.argtypes = [ptr]
+    ad.OpenProcessToken.argtypes = [w.HANDLE, w.DWORD, c.POINTER(w.HANDLE)]
+    ad.GetTokenInformation.argtypes = [w.HANDLE, c.c_int, ptr, w.DWORD, c.POINTER(w.DWORD)]
+    ad.ConvertSidToStringSidW.argtypes = [ptr, c.POINTER(w.LPWSTR)]
+    ad.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [w.LPCWSTR, w.DWORD, c.POINTER(ptr), ptr]
+    ad.ConvertSecurityDescriptorToStringSecurityDescriptorW.argtypes = [ptr, w.DWORD, w.DWORD, c.POINTER(w.LPWSTR), ptr]
+    ad.GetNamedSecurityInfoW.argtypes = [w.LPCWSTR, c.c_int, w.DWORD, c.POINTER(ptr), ptr, ptr, ptr, c.POINTER(ptr)]
+    ad.GetNamedSecurityInfoW.restype = w.DWORD
+    ad.EqualSid.argtypes = [ptr, ptr]
+
+    class SecurityAttributes(c.Structure):
+        _fields_ = [("length", w.DWORD), ("descriptor", ptr), ("inherit_handle", w.BOOL)]
+
+    kernel.CreateDirectoryW.argtypes = [w.LPCWSTR, c.POINTER(SecurityAttributes)]
+
+    def read_dacl(descriptor):
+        out = w.LPWSTR()
+        if not ad.ConvertSecurityDescriptorToStringSecurityDescriptorW(descriptor, 1, 4, c.byref(out), None):
+            raise OSError("preview DACL unavailable")
+        try:
+            flags, sep, entries = out.value.partition("(")
+            if not flags.startswith("D:") or "P" not in flags[2:]:
+                raise OSError("preview DACL not protected")
+            return sep + entries
+        finally:
+            kernel.LocalFree(c.cast(out, ptr))
+
+    created = False
+    try:
+        if not ad.OpenProcessToken(kernel.GetCurrentProcess(), 8, c.byref(token)):
+            raise OSError("preview user token unavailable")
+        length = w.DWORD()
+        ad.GetTokenInformation(token, 1, None, 0, c.byref(length))
+        if not 0 < length.value < 4096:
+            raise OSError("invalid preview user token")
+        info = c.create_string_buffer(length.value)
+        if not ad.GetTokenInformation(token, 1, info, length, c.byref(length)):
+            raise OSError("preview user token unavailable")
+        sid = c.cast(info, c.POINTER(ptr))[0]
+        if not ad.ConvertSidToStringSidW(sid, c.byref(sid_text)):
+            raise OSError("preview SID unavailable")
+        account = sid_text.value
+        sddl = f"O:{account}D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;{account})"
+        if not ad.ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, 1, c.byref(desired), None):
+            raise OSError("private preview access policy unavailable")
+        if create:
+            attrs = SecurityAttributes(c.sizeof(SecurityAttributes), desired.value, False)
+            created = bool(kernel.CreateDirectoryW(str(path), c.byref(attrs)))
+            if not created and c.get_last_error() != 183:
+                raise OSError(c.get_last_error(), "cannot create private preview directory")
+        if ad.GetNamedSecurityInfoW(str(path), 1, 5, c.byref(owner), None, None, None, c.byref(actual)):
+            raise OSError("cannot verify preview directory ownership")
+        if not owner or not ad.EqualSid(owner, sid) or read_dacl(actual) != read_dacl(desired):
+            raise OSError("preview directory is not private")
+        return created
+    finally:
+        for allocation in (actual, desired, c.cast(sid_text, ptr)):
+            if allocation:
+                kernel.LocalFree(allocation)
+        if token:
+            kernel.CloseHandle(token)
+
+
+def _external_preview_parent(create: bool = False) -> Path:
+    if os.name == "nt":
+        return Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
+    default = Path.home() / ".cache"
+    configured = os.environ.get("XDG_CACHE_HOME")
+    parent = Path(configured) if configured and Path(configured).is_absolute() else default
+    if create and not parent.exists():
+        parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return parent
+
+
+def _external_preview_node(path: Path, directory: bool = False):
+    info = path.lstat()
+    regular = stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode)
+    if (not regular or _is_link_or_reparse(info) or not info.st_ino
+            or (not directory and info.st_nlink != 1)
+            or (hasattr(os, "geteuid") and info.st_uid != os.geteuid())):
+        raise OSError("unverified preview cache object")
+    return info
+
+
+def _external_preview_id(info) -> List[int]:
+    return [int(info.st_dev), int(info.st_ino)]
+
+
+def _read_external_preview_meta(path: Path) -> Dict[str, Any]:
+    expected = _external_preview_node(path)
+    with path.open("rb") as source:
+        if not os.path.samestat(expected, os.fstat(source.fileno())):
+            raise OSError("preview metadata changed")
+        raw = source.read(4097)
+    entry = json.loads(raw) if len(raw) <= 4096 else None
+    if not isinstance(entry, dict):
+        raise ValueError("invalid preview metadata")
+    return entry
+
+
+def _write_external_preview_meta(path: Path, meta: Dict[str, Any], update: bool = False) -> None:
+    target = path.with_name("entry.next") if update else path
+    with target.open("x", encoding="ascii") as stream:
+        json.dump(meta, stream, ensure_ascii=True, separators=(",", ":"))
+        stream.flush()
+        os.fsync(stream.fileno())
+    if update:
+        os.replace(target, path)
+
+
+def _publish_external_preview_owner(path: Path, meta: Dict[str, Any]) -> None:
+    """Publish only a fully written marker; never replace an existing marker."""
+    scratch = path.with_name("owner-" + uuid.uuid4().hex + ".next")
+    ours = None
+    try:
+        with scratch.open("x", encoding="ascii") as stream:
+            ours = os.fstat(stream.fileno())
+            json.dump(meta, stream, ensure_ascii=True, separators=(",", ":"))
+            stream.flush()
+            os.fsync(stream.fileno())
+        if os.name == "nt":
+            scratch.rename(path)  # Atomic on this volume, and fails if path exists.
+        else:
+            os.link(scratch, path)  # Atomic create-if-absent on POSIX.
+    finally:
+        if ours is not None:
+            try:
+                live = scratch.lstat()
+                if not _is_link_or_reparse(live) and os.path.samestat(ours, live):
+                    scratch.unlink()
+            except OSError:
+                pass
+
+
+def _external_preview_root(create: bool = False) -> Tuple[Path, str]:
+    raw_parent = _external_preview_parent(create)
+    if not raw_parent.is_absolute():
+        raise OSError("invalid private cache parent")
+    parent = raw_parent.resolve(strict=True)
+    _external_preview_node(parent, True)
+    install = hashlib.sha256(os.fsencode(os.path.normcase(str(BASE_DIR.resolve())))).hexdigest()[:12]
+    root = parent / ("GW-Preview-" + install)
+    marker = root / "owner.json"
+    created = False
+    try:
+        _external_preview_node(root, True)
+    except FileNotFoundError:
+        if not create:
+            raise
+        if os.name == "nt":
+            created = _windows_preview_directory(root, True)
+        else:
+            try:
+                root.mkdir(mode=0o700)
+                created = True
+            except FileExistsError:
+                pass
+            if created:
+                # Strip inherited SGID/sticky bits on newly created private cache root.
+                os.chmod(root, 0o700)
+    info = _external_preview_node(root, True)
+    if os.name == "nt":
+        _windows_preview_directory(root, False)
+    elif stat.S_IMODE(info.st_mode) & 0o777 != 0o700:
+        raise OSError("preview cache is not private")
+    needs_marker = created
+    if not needs_marker and create and not marker.exists() and not marker.is_symlink():
+        if not any(root.iterdir()):
+            needs_marker = True
+    if needs_marker:
+        try:
+            _publish_external_preview_owner(marker, {"format": "gw-preview-v1", "install": install,
+                                                    "root": _external_preview_id(info), "nonce": uuid.uuid4().hex})
+        except FileExistsError:
+            # A cooperating process may have published its marker first.
+            pass
+        except BaseException:
+            if created:
+                try:
+                    root.rmdir()
+                except OSError:
+                    pass
+            raise
+    marker_help = (
+        f"本机预览缓存标记缺失或损坏。可用【定位原件】直接打开；也可先关闭工作台，"
+        f"将用户缓存目录中的 {root.name} 改名备份，再重开工作台。"
+    )
+    try:
+        details = _read_external_preview_meta(marker)
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise _ExternalPreviewCacheMarkerError(marker_help) from exc
+    nonce = details.get("nonce")
+    if (details.get("format") != "gw-preview-v1" or details.get("install") != install
+            or details.get("root") != _external_preview_id(info)
+            or not isinstance(nonce, str) or not re.fullmatch(r"[0-9a-f]{32}", nonce)):
+        raise _ExternalPreviewCacheMarkerError(marker_help)
+    return root, nonce
+
+
+def _external_preview_name(slot: Path, source: Path) -> str:
+    """Keep a legal full basename, trimming stem only when component or path limits require."""
+    ext = source.suffix
+    if ext.lower() not in _EXTERNAL_PREVIEW_EXTS:
+        raise ValueError("这种外部文件不能直接预览，请定位原件")
+    stem = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "_", source.stem).strip(" .") or "预览"
+    if stem.split(".", 1)[0].upper() in _WINDOWS_RESERVED_NAMES:
+        stem = "_" + stem
+    # Both Windows and the supported Linux mounts get a portable 255-byte basename.
+    component_limit, path_limit = 255, 4096
+    if hasattr(os, "pathconf"):
+        for pname, current in (("PC_NAME_MAX", component_limit), ("PC_PATH_MAX", path_limit)):
+            try:
+                reported = os.pathconf(str(slot.parent), pname)
+                if reported > 0:
+                    if pname == "PC_NAME_MAX":
+                        component_limit = min(current, reported)
+                    else:
+                        path_limit = min(current, reported)
+            except (OSError, ValueError):
+                pass
+    while stem:
+        name = stem + ext
+        full = str(slot / name)
+        path_fits = (len(full.encode("utf-16-le")) // 2 <= 259 if os.name == "nt"
+                     else len(os.fsencode(full)) < path_limit)
+        if len(name.encode("utf-8")) <= component_limit and path_fits:
+            return name
+        stem = stem[:-1].rstrip(" .")
+    raise ValueError("本机预览路径过长，请定位原件后用阅读器打开")
+
+
+def _external_preview_entry(slot: Path, nonce: str) -> Dict[str, Any]:
+    ident = _external_preview_id(_external_preview_node(slot, True))
+    entry = _read_external_preview_meta(slot / "entry.json")
+    name = entry.get("filename")
+    if (entry.get("cache") != nonce or entry.get("slot") != ident
+            or not isinstance(name, str) or not name or Path(name).name != name
+            or any(c in name for c in ("/", "\\", ":", "\x00")) or Path(name).suffix.lower() not in _EXTERNAL_PREVIEW_EXTS
+            or type(entry.get("expires")) is not int or entry.get("kind") not in ("writing", "ready")):
+        raise ValueError("invalid preview slot manifest")
+    if entry["kind"] == "ready":
+        identity, digest, size = entry.get("copy_id"), entry.get("sha256"), entry.get("size")
+        if (not isinstance(identity, list) or len(identity) != 2 or not all(type(i) is int for i in identity)
+                or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
+                or type(size) is not int or not 0 <= size <= _EXTERNAL_PREVIEW_MAX_BYTES):
+            raise ValueError("invalid preview data manifest")
+    return entry
+
+
+def _drop_external_preview_slot(slot: Path, nonce: str) -> bool:
+    """Remove verified direct files only; never remove unknown files or recurse."""
+    try:
+        entry = _external_preview_entry(slot, nonce)
+        allowed = {"entry.json", "entry.next", "copy.part"}
+        if entry["kind"] == "ready":
+            allowed.add(entry["filename"])
+        files = {p.name: p for p in slot.iterdir()}
+        ours = {name: p for name, p in files.items() if name in allowed}
+        identity = {name: _external_preview_node(p) for name, p in ours.items()}
+        if entry["kind"] == "ready" and any(
+            _external_preview_id(identity[name]) != entry["copy_id"]
+            for name in (entry["filename"], "copy.part") if name in ours
+        ):
+            return False
+        for name in [n for n in ours if n != "entry.json"]:
+            if not os.path.samestat(identity[name], _external_preview_node(ours[name])):
+                return False
+            ours[name].unlink()
+        if files.keys() - allowed:
+            return False
+        marker = ours["entry.json"]
+        if not os.path.samestat(identity["entry.json"], _external_preview_node(marker)):
+            return False
+        marker.unlink()
+        slot.rmdir()
+        return True
+    except (OSError, ValueError, RuntimeError):
+        # A Windows viewer may still hold the file open. Leave its marker and retry.
+        return False
+
+
+def _external_preview_inventory(root: Path, nonce: str) -> Tuple[int, List[Tuple[Path, Dict[str, Any]]]]:
+    count, records, now = 0, [], int(time.time())
+    for slot in root.iterdir():
+        if not re.fullmatch(r"p_[0-9a-f]{12}", slot.name):
+            continue
+        count += 1
+        try:
+            entry = _external_preview_entry(slot, nonce)
+        except (OSError, ValueError, RuntimeError):
+            continue
+        if (entry["expires"] <= now and slot not in _EXTERNAL_PREVIEW_WRITING
+                and not any(p.parent == slot for p in _EXTERNAL_PREVIEW_CLAIMS)
+                and _drop_external_preview_slot(slot, nonce)):
+            count -= 1
+        else:
+            records.append((slot, entry))
+    return count, records
+
+
+def _recover_external_previews_on_startup() -> None:
+    with _EXTERNAL_PREVIEW_LOCK:
+        try:
+            root, nonce = _external_preview_root()
+            _, entries = _external_preview_inventory(root, nonce)
+        except (OSError, ValueError, RuntimeError):
+            return
+        if entries:
+            _ensure_external_preview_timer()
+
+
+def _external_preview_timer_tick() -> None:
+    global _EXTERNAL_PREVIEW_TIMER
+    with _EXTERNAL_PREVIEW_LOCK:
+        _EXTERNAL_PREVIEW_TIMER = None
+        _recover_external_previews_on_startup()
+
+
+def _ensure_external_preview_timer() -> None:
+    global _EXTERNAL_PREVIEW_TIMER
+    if _EXTERNAL_PREVIEW_TIMER is None:
+        _EXTERNAL_PREVIEW_TIMER = threading.Timer(60, _external_preview_timer_tick)
+        _EXTERNAL_PREVIEW_TIMER.daemon = True
+        _EXTERNAL_PREVIEW_TIMER.start()
+
+
+def _external_preview_open_stream(path: Path):
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
+    return os.fdopen(os.open(str(path), flags), "rb")
+
+
+def _external_preview_digest(path: Path, expected: Tuple[int, ...]) -> str:
+    digest = hashlib.sha256()
+    with _external_preview_open_stream(path) as src:
+        if _local_open_stat_key(os.fstat(src.fileno())) != expected:
+            raise OSError("preview data changed before reading")
+        remaining = expected[2]
+        while remaining:
+            chunk = src.read(min(remaining, 1024 * 1024))
+            if not chunk:
+                raise OSError("preview data shortened")
+            digest.update(chunk)
+            remaining -= len(chunk)
+        if src.read(1) or _local_open_stat_key(os.fstat(src.fileno())) != expected:
+            raise OSError("preview data changed during read")
+    return digest.hexdigest()
+
+
+def _external_preview_fingerprint(path: Path, entry: Dict[str, Any]) -> Optional[Tuple[int, ...]]:
+    try:
+        info = _external_preview_node(path)
+        before = _local_open_stat_key(info)
+        if _external_preview_id(info) != entry["copy_id"] or before[2] != entry["size"]:
+            return None
+        if _external_preview_digest(path, before) != entry["sha256"]:
+            return None
+        return before if _local_open_stat_key(_external_preview_node(path)) == before else None
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+class _ExternalPreviewClaim(NamedTuple):
+    fingerprint: Tuple[int, ...]
+    nonce: str
+
+
+def _claim_external_preview(path: Path, fingerprint: Tuple[int, ...], nonce: str, fresh: bool) -> _ExternalPreviewClaim:
+    claim = _EXTERNAL_PREVIEW_CLAIMS.setdefault(path, {"users": 0, "discard_on_failure": fresh})
+    claim["users"] += 1
+    return _ExternalPreviewClaim(fingerprint, nonce)
+
+
+def _finish_external_preview(path: Path, claim: _ExternalPreviewClaim, launched: bool) -> None:
+    with _EXTERNAL_PREVIEW_LOCK:
+        record = _EXTERNAL_PREVIEW_CLAIMS.get(path)
+        if record is None:
+            return
+        if launched:
+            record["discard_on_failure"] = False
+        record["users"] -= 1
+        if record["users"] == 0:
+            del _EXTERNAL_PREVIEW_CLAIMS[path]
+            if record["discard_on_failure"]:
+                try:
+                    root, nonce = _external_preview_root()
+                    if path.parent.parent == root and nonce == claim.nonce:
+                        _drop_external_preview_slot(path.parent, nonce)
+                except (OSError, ValueError, RuntimeError):
+                    pass
+
+
+@contextlib.contextmanager
+def _external_preview_source_guard(source_id: str):
+    with _EXTERNAL_PREVIEW_LOCK:
+        gate, users = _EXTERNAL_PREVIEW_SOURCE_LOCKS.get(source_id, (None, 0))
+        if gate is None:
+            gate = threading.Lock()
+        _EXTERNAL_PREVIEW_SOURCE_LOCKS[source_id] = (gate, users + 1)
+    try:
+        with gate:
+            yield
+    finally:
+        with _EXTERNAL_PREVIEW_LOCK:
+            _, users = _EXTERNAL_PREVIEW_SOURCE_LOCKS[source_id]
+            if users == 1:
+                del _EXTERNAL_PREVIEW_SOURCE_LOCKS[source_id]
+            else:
+                _EXTERNAL_PREVIEW_SOURCE_LOCKS[source_id] = (gate, users - 1)
+
+
+def _usable_external_preview_root() -> Tuple[Path, str]:
+    try:
+        return _external_preview_root(create=True)
+    except _ExternalPreviewCacheMarkerError:
+        raise
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise ValueError("无法确认本机私有预览缓存，请定位原件后用对应阅读器打开") from exc
+
+
+def _copy_external_preview_bytes(path: Path, expected: Tuple[int, ...], part: Path) -> Tuple[List[int], str]:
+    digest = hashlib.sha256()
+    with _external_preview_open_stream(path) as src, part.open("xb") as out:
+        if _local_open_stat_key(os.fstat(src.fileno())) != expected:
+            raise OSError("external file changed before copy")
+        remaining = expected[2]
+        while remaining:
+            chunk = src.read(min(1024 * 1024, remaining))
+            if not chunk:
+                raise OSError("external file shortened")
+            out.write(chunk)
+            digest.update(chunk)
+            remaining -= len(chunk)
+        if src.read(1) or _local_open_stat_key(os.fstat(src.fileno())) != expected:
+            raise OSError("external file changed during copy")
+        out.flush()
+        os.fsync(out.fileno())
+        return _external_preview_id(os.fstat(out.fileno())), digest.hexdigest()
+
+
+def _prepare_external_open_copy(path: Path, expected: Tuple[int, ...]) -> Tuple[Path, _ExternalPreviewClaim]:
+    if expected[2] > _EXTERNAL_PREVIEW_MAX_BYTES:
+        raise ValueError("原件超过 128 MB，请定位原件后用对应阅读器打开")
+    source_id = hashlib.sha256(os.fsencode(os.path.normcase(str(path))) +
+                               b"\x00" + repr(expected).encode("ascii")).hexdigest()
+    # A request for this origin/version can reuse the previous request's completed copy.
+    # Unrelated files never wait for this origin's slow hash, disk read, copy or flush.
+    with _external_preview_source_guard(source_id):
+        with _EXTERNAL_PREVIEW_LOCK:
+            root, nonce = _usable_external_preview_root()
+            _, entries = _external_preview_inventory(root, nonce)
+            candidates = [(slot, entry) for slot, entry in entries
+                          if entry["kind"] == "ready" and entry.get("source") == source_id]
+        if _external_open_identity(path) != expected:
+            raise OSError("external file changed before open")
+        if candidates:
+            # Windows st_ctime can be creation time: the source SHA still matters even
+            # if the file's old mtime and size have been restored after an edit.
+            source_digest = _external_preview_digest(path, expected)
+            if _external_open_identity(path) != expected:
+                raise OSError("external path changed during read")
+            for slot, entry in candidates:
+                if source_digest != entry["sha256"]:
+                    continue
+                destination = slot / entry["filename"]
+                fingerprint = _external_preview_fingerprint(destination, entry)
+                if fingerprint is None:
+                    continue
+                with _EXTERNAL_PREVIEW_LOCK:
+                    try:
+                        if _usable_external_preview_root() != (root, nonce):
+                            break
+                        live_entry = _external_preview_entry(slot, nonce)
+                        live_fp = _local_open_stat_key(_external_preview_node(destination))
+                        if (live_entry["kind"] != "ready" or live_entry.get("source") != source_id
+                                or live_entry["filename"] != entry["filename"]
+                                or live_entry["sha256"] != source_digest or live_fp != fingerprint):
+                            continue
+                        _write_external_preview_meta(
+                            slot / "entry.json",
+                            dict(live_entry, expires=int(time.time()) + _EXTERNAL_PREVIEW_SECONDS),
+                            update=True,
+                        )
+                    except (OSError, ValueError, RuntimeError):
+                        continue
+                    _ensure_external_preview_timer()
+                    return destination, _claim_external_preview(destination, fingerprint, nonce, False)
+
+        # Reserve one budgeted slot before releasing the lock. Cleanup skips any
+        # active writer, even past TTL; an interrupted process can be reaped later.
+        with _EXTERNAL_PREVIEW_LOCK:
+            live_root, live_nonce = _usable_external_preview_root()
+            if (live_root, live_nonce) != (root, nonce):
+                raise OSError("external preview cache changed before reservation")
+            occupied, _ = _external_preview_inventory(root, nonce)
+            if occupied >= _EXTERNAL_PREVIEW_LIMIT:
+                raise ValueError("本机预览副本已达 24 份，请等待到期或定位原件后打开")
+            slot = root / ("p_" + uuid.uuid4().hex[:12])
+            filename = _external_preview_name(slot, path)
+            slot.mkdir(mode=0o700)
+            manifest, part, destination = slot / "entry.json", slot / "copy.part", slot / filename
+            entry = {"cache": nonce, "slot": _external_preview_id(_external_preview_node(slot, True)),
+                     "filename": filename, "kind": "writing", "source": source_id,
+                     "expires": int(time.time()) + _EXTERNAL_PREVIEW_SECONDS}
+            try:
+                _write_external_preview_meta(manifest, entry)
+            except BaseException:
+                # The directory is exclusive; only remove it if nothing was published.
+                try:
+                    slot.rmdir()
+                except OSError:
+                    pass
+                raise
+            _EXTERNAL_PREVIEW_WRITING.add(slot)
+
+        ready = False
+        try:
+            copy_id, digest = _copy_external_preview_bytes(path, expected, part)
+            if _external_open_identity(path) != expected:
+                raise OSError("external path changed during copy")
+            with _EXTERNAL_PREVIEW_LOCK:
+                if _usable_external_preview_root() != (root, nonce) or _external_preview_entry(slot, nonce) != entry:
+                    raise OSError("external preview cache changed during copy")
+                part_info = _external_preview_node(part)
+                if _external_preview_id(part_info) != copy_id or part_info.st_size != expected[2]:
+                    raise OSError("external preview copy changed")
+                _write_external_preview_meta(
+                    manifest, dict(entry, kind="ready", copy_id=copy_id, size=expected[2], sha256=digest,
+                                   expires=int(time.time()) + _EXTERNAL_PREVIEW_SECONDS),
+                    update=True,
+                )
+                part.rename(destination)
+                fingerprint = _local_open_stat_key(_external_preview_node(destination))
+                _ensure_external_preview_timer()
+                claim = _claim_external_preview(destination, fingerprint, nonce, True)
+                ready = True
+                return destination, claim
+        finally:
+            with _EXTERNAL_PREVIEW_LOCK:
+                _EXTERNAL_PREVIEW_WRITING.discard(slot)
+                if not ready:
+                    try:
+                        if _external_preview_root() == (root, nonce) and not _drop_external_preview_slot(slot, nonce):
+                            _ensure_external_preview_timer()
+                    except (OSError, ValueError, RuntimeError):
+                        pass
+
+
+_STAGING_MAX_ITEMS = 200
+_STAGING_MAX_SESSIONS = 512
+_STAGING_ZIP_TICKETS: Dict[str, Dict[str, Any]] = {}
+
+
+def _staging_token(value: Any) -> str:
+    return value if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,96}", value) else ""
+
+
+def _staging_capabilities(local: bool) -> Dict[str, Any]:
+    linux = sys.platform.startswith("linux")
+    x11 = bool(os.environ.get("DISPLAY"))
+    wayland = bool(os.environ.get("WAYLAND_DISPLAY"))
+    return {
+        "local": local,
+        "platform": sys.platform if local else "",
+        "native_tray": bool(local and linux and (x11 or wayland) and (BASE_DIR / "gw_tray.py").is_file()),
+        "clipboard_files": bool(local and linux and ((x11 and shutil.which("xclip")) or (wayland and shutil.which("wl-copy")))),
+        "print_available": bool(local and linux and shutil.which("lp")),
+        "zip": True,
+        "max_items": _STAGING_MAX_ITEMS,
+    }
+
+
+def _staging_doc_ids(raw: Any) -> Optional[List[int]]:
+    if not isinstance(raw, list) or not 0 < len(raw) <= _STAGING_MAX_ITEMS:
+        return None
+    if any(type(n) is not int or not 0 < n <= 9007199254740991 for n in raw):
+        return None
+    ids = list(dict.fromkeys(raw))
+    return ids if len(ids) == len(raw) else None
+
+
+def _staging_spec(raw: Any, native: bool) -> Optional[Dict[str, Any]]:
+    if not isinstance(raw, dict):
+        return None
+    kind = raw.get("kind", "doc")
+    if kind == "doc":
+        ids = _staging_doc_ids([raw.get("doc_id")])
+        return {"kind": "doc", "doc_id": ids[0]} if ids else None
+    if kind == "external" and native:
+        path = raw.get("abs_path")
+        if not isinstance(path, str) or not path or len(path) > 4096 or "\x00" in path:
+            return None
+        if not Path(path).is_absolute():
+            return None
+        return {"kind": "external", "abs_path": path}
+    return None
+
+
+def _staging_key(spec: Dict[str, Any]) -> str:
+    return "ext:" + spec["abs_path"] if spec["kind"] == "external" else "doc:" + str(spec["doc_id"])
+
+
+def _staging_snapshot(token: str, workspace: str, root: Path, entry: Dict[str, Any]) -> Dict[str, Any]:
+    specs = entry.get("specs") or []
+    items, missing = _resolve_staging_items(specs, root, allow_external=True) if specs else ([], [])
+    for miss in missing:
+        spec = specs[miss["index"]]
+        miss["key"] = _staging_key(spec)
+        if not miss.get("filename"):
+            miss["filename"] = spec.get("filename") or ("文件 #" + str(spec.get("doc_id") or ""))
+    return {
+        "ok": True, "session_token": token, "workspace_id": workspace,
+        "revision": int(entry.get("revision") or 0), "clear_revision": int(entry.get("clear_revision") or 0),
+        "closed": bool(entry.get("closed")), "keys": [_staging_key(x) for x in specs],
+        "doc_ids": [x["doc_id"] for x in specs if x["kind"] == "doc"],
+        "items": items, "missing": missing,
+    }
+
+
+def _prune_staging_zip_tickets(now_ts: float) -> None:
+    for key, value in list(_STAGING_ZIP_TICKETS.items()):
+        if value["expires"] < now_ts:
+            _STAGING_ZIP_TICKETS.pop(key, None)
+
+
+def _staging_mutation(body: Dict[str, Any], root: Path, native: bool) -> Tuple[Any, Any, Any]:
+    """Validate the full request before touching the basket."""
+    raw = body.get("operations")
+    if raw is None:
+        if body.get("clear") is True:
+            raw = [{"op": "clear"}]
+        else:
+            legacy = body.get("items")
+            if legacy is None and isinstance(body.get("doc_ids"), list):
+                legacy = [{"kind": "doc", "doc_id": x} for x in body["doc_ids"]]
+            if not isinstance(legacy, list) or len(legacy) > _STAGING_MAX_ITEMS:
+                return None, None, "暂存操作格式错误"
+            raw = [{"op": "clear"}] + [{"op": "add", "item": x} for x in legacy]
+    if not isinstance(raw, list) or len(raw) > _STAGING_MAX_ITEMS + 1:
+        return None, None, "一次暂存操作的条目过多或格式错误"
+    validated = []
+    adds = []
+    for op in raw:
+        if not isinstance(op, dict):
+            return None, None, "暂存操作格式错误"
+        name = op.get("op")
+        if name == "clear":
+            validated.append((name, None))
+        elif name == "add":
+            spec = _staging_spec(op.get("item"), native)
+            if spec is None:
+                return None, None, "文件格式无效：网页只能添加库内文件；外部文件需经本机原生窗选取"
+            adds.append(spec)
+            validated.append((name, len(adds) - 1))
+        elif name in ("remove", "move"):
+            key = op.get("key")
+            delta = op.get("delta")
+            if not isinstance(key, str) or not key or len(key) > 4100 or (
+                name == "move" and (type(delta) is not int or delta not in (-1, 1))
+            ):
+                return None, None, "暂存移除或排序参数无效"
+            validated.append((name, (key, delta)))
+        else:
+            return None, None, "不支持的暂存操作"
+    if adds:
+        resolved, missing = _resolve_staging_items(adds, root, allow_external=native)
+        if missing:
+            return None, missing, "未加入本次文件：其中有文件已失效或移走"
+        by_key = {x["key"]: x for x in resolved}
+        normalized_adds = []
+        for spec in adds:
+            if spec["kind"] == "external":
+                try:
+                    spec["abs_path"] = str(Path(spec["abs_path"]).resolve(strict=True))
+                except (OSError, RuntimeError, ValueError):
+                    return None, None, "本机原件在核验期间已移走，请重新拖入"
+            item = by_key.get(_staging_key(spec))
+            if item is None:
+                return None, None, "文件在核验期间已变化，请重新拖入"
+            if spec["kind"] == "external":
+                try:
+                    spec["open_identity"] = _external_open_identity(Path(spec["abs_path"]))
+                except (OSError, RuntimeError, ValueError):
+                    return None, None, "本机原件在核验期间已改动或不是普通文件，请重新拖入"
+            normalized_adds.append({**spec, "filename": item["filename"],
+                                    "physical_path": os.path.normcase(item["abs_path"])})
+        validated = [(name, normalized_adds[v] if name == "add" else v) for name, v in validated]
+    return validated, None, ""
+
+
+def _apply_staging_operations(specs: List[Dict[str, Any]], ops) -> Tuple[List[Dict[str, Any]], bool]:
+    result = list(specs)
+    cleared = False
+    for action, val in ops:
+        if action == "clear":
+            result = []
+            cleared = True
+            continue
+        key = _staging_key(val) if action == "add" else val[0]
+        idx = next((i for i, s in enumerate(result) if _staging_key(s) == key), -1)
+        if action == "add" and idx < 0:
+            physical = val.get("physical_path")
+            alias = next((i for i, item in enumerate(result) if physical and item.get("physical_path") == physical), -1)
+            if alias < 0:
+                result.append(val)
+            elif val["kind"] == "doc" and result[alias]["kind"] == "external":
+                # Prefer an already indexed identity without moving the file or changing its queue position.
+                result[alias] = val
+        elif action == "remove" and idx >= 0:
+            result.pop(idx)
+        elif action == "move" and idx >= 0:
+            dest = idx + val[1]
+            if 0 <= dest < len(result):
+                result.insert(dest, result.pop(idx))
+    return result, cleared
+
+
+def _prune_staging_sessions(now_ts: float) -> None:
+    expired = [k for k, v in _STAGING_SESSIONS.items() if now_ts - float(v.get("ts") or 0) > 43200]
+    for k in expired:
+        _STAGING_SESSIONS.pop(k, None)
+    _prune_staging_zip_tickets(now_ts)
+    exp_prev = [k for k, v in _PRINT_PREVIEW_CACHE.items() if now_ts - float(v.get("ts") or 0) > 3600]
+    for k in exp_prev:
+        ent = _PRINT_PREVIEW_CACHE.pop(k, None)
+        if ent and ent.get("tmp_dir"):
+            shutil.rmtree(ent["tmp_dir"], ignore_errors=True)
+
+
+def _file_fingerprint(path: Path) -> Dict[str, Any]:
+    st = path.stat()
+    sig = _file_content_sig(path)
+    return {
+        "file_size": int(st.st_size),
+        "mtime_ns": int(st.st_mtime_ns),
+        "sha256": sig,
+    }
+
+
+def _resolve_staging_items(
+    specs: List[Dict[str, Any]],
+    ws_root: Path,
+    *,
+    allow_external: bool = False,
+    with_fingerprint: bool = False,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """严格解析有序暂存清单，返回 (valid_items, missing_items)，绝不静默吞掉缺件。"""
+    doc_ids: List[int] = []
+    for sp in specs or []:
+        if isinstance(sp, int) or (isinstance(sp, str) and sp.isdigit()):
+            doc_ids.append(int(sp))
+        elif isinstance(sp, dict) and sp.get("kind", "doc") == "doc" and sp.get("doc_id"):
+            try:
+                doc_ids.append(int(sp["doc_id"]))
+            except (TypeError, ValueError):
+                pass
+    by_id: Dict[int, Any] = {}
+    uniq_ids = list(dict.fromkeys(i for i in doc_ids if i > 0))
+    if uniq_ids:
+        marks = ",".join("?" for _ in uniq_ids)
+        with db_conn() as conn:
+            conn.execute("BEGIN")
+            for r in conn.execute(
+                f"SELECT id, filename, rel_path, file_size, file_type FROM documents WHERE id IN ({marks})",
+                uniq_ids,
+            ).fetchall():
+                by_id[int(r["id"])] = r
+
+    valid: List[Dict[str, Any]] = []
+    missing: List[Dict[str, Any]] = []
+    seen_keys = set()
+
+    for idx, raw in enumerate(specs or []):
+        if isinstance(raw, int) or (isinstance(raw, str) and raw.isdigit()):
+            sp = {"kind": "doc", "doc_id": int(raw)}
+        elif isinstance(raw, dict):
+            sp = raw
+        else:
+            missing.append({"index": idx, "reason": "条目格式无效"})
+            continue
+
+        kind = str(sp.get("kind") or ("external" if sp.get("abs_path") and not sp.get("doc_id") else "doc"))
+        if kind == "external":
+            if not allow_external:
+                missing.append({"index": idx, "kind": "external", "reason": "当前接口不支持本机外部文件"})
+                continue
+            p_str = str(sp.get("abs_path") or "").strip()
+            if not p_str:
+                missing.append({"index": idx, "kind": "external", "reason": "外部文件路径为空"})
+                continue
+            try:
+                abs_p = Path(p_str).resolve()
+            except (OSError, RuntimeError, ValueError):
+                missing.append({"index": idx, "kind": "external", "abs_path": p_str, "reason": "路径无效"})
+                continue
+            try:
+                actual_size = abs_p.stat().st_size if abs_p.is_file() else None
+            except OSError:
+                actual_size = None
+            if actual_size is None:
+                missing.append({"index": idx, "kind": "external", "abs_path": str(abs_p), "filename": abs_p.name, "reason": "本机文件不存在或已移动"})
+                continue
+            key = f"ext:{abs_p}"
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            item: Dict[str, Any] = {
+                "key": key,
+                "kind": "external",
+                "doc_id": None,
+                "filename": abs_p.name,
+                "rel_path": "",
+                "abs_path": str(abs_p),
+                "file_size": int(actual_size),
+                "ext": abs_p.suffix.lower(),
+                "external_preview": abs_p.suffix.lower() in _EXTERNAL_PREVIEW_EXTS and actual_size <= _EXTERNAL_PREVIEW_MAX_BYTES,
+                "printable_mode": _classify_print_mode(abs_p.name),
+                "source": "external",
+            }
+            if with_fingerprint:
+                item.update(_file_fingerprint(abs_p))
+            valid.append(item)
+        else:
+            try:
+                did = int(sp.get("doc_id") or 0)
+            except (TypeError, ValueError):
+                did = 0
+            r = by_id.get(did)
+            if not r:
+                missing.append({"index": idx, "kind": "doc", "doc_id": did, "reason": "文档记录不存在或已删除"})
+                continue
+            abs_p = (ws_root / str(r["rel_path"] or "")).resolve()
+            if not _is_safe_subpath(abs_p, ws_root) or not abs_p.is_file():
+                missing.append({
+                    "index": idx,
+                    "kind": "doc",
+                    "doc_id": did,
+                    "filename": str(r["filename"] or ""),
+                    "reason": "磁盘原件不存在或已被移动",
+                })
+                continue
+            key = f"doc:{did}"
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            fname = str(r["filename"] or abs_p.name)
+            item = {
+                "key": key,
+                "kind": "doc",
+                "doc_id": did,
+                "filename": fname,
+                "rel_path": str(r["rel_path"] or ""),
+                "abs_path": str(abs_p),
+                "file_size": int(r["file_size"] or 0),
+                "ext": abs_p.suffix.lower(),
+                "printable_mode": _classify_print_mode(fname),
+                "source": "workbench",
+            }
+            if with_fingerprint:
+                item.update(_file_fingerprint(abs_p))
+            valid.append(item)
+
+    return valid, missing
+
+
+def _resolve_staging_docs(doc_ids: List[int], ws_root: Path) -> List[Dict[str, Any]]:
+    valid, _ = _resolve_staging_items([{"kind": "doc", "doc_id": x} for x in (doc_ids or [])], ws_root)
+    return valid
+
+
+def _list_cups_printers() -> Dict[str, Any]:
+    if not shutil.which("lpstat"):
+        return {"ok": True, "available": False, "default_printer": "", "printers": [], "reason": "未检测到 CUPS 打印服务 (lpstat)"}
+    default_p = ""
+    printers: List[Dict[str, str]] = []
+    try:
+        r_def = subprocess.run(["lpstat", "-d"], capture_output=True, text=True, timeout=3, env={**os.environ, "LC_ALL": "C"})
+        for line in (r_def.stdout or "").splitlines():
+            if ":" in line:
+                default_p = line.split(":", 1)[1].strip()
+    except Exception:
+        pass
+    try:
+        r_all = subprocess.run(["lpstat", "-p"], capture_output=True, text=True, timeout=3, env={**os.environ, "LC_ALL": "C"})
+        for line in (r_all.stdout or "").splitlines():
+            m = re.match(r"^(?:printer|打印机)\s+(\S+)\s*(.*)$", line.strip())
+            if m:
+                printers.append({"name": m.group(1), "status": m.group(2).strip()})
+    except Exception:
+        pass
+    return {"ok": True, "available": bool(printers), "default_printer": default_p, "printers": printers}
+
+
+# 打印审批只在本次服务生命周期内有效；作业回执必须跨重启保留，不能依赖暂存会话。
+_PRINT_SIGNING_KEY = os.urandom(32)
+_PRINT_ACTIVE = set()
+_PRINT_QUEUES = {}
+_PRINT_ACTIVE_LOCK = threading.Lock()
+
+
+class _PrintBlocked(Exception):
+    def __init__(self, reason, error, status=409, **info):
+        super().__init__(error)
+        self.status = status
+        self.payload = {"ok": False, "blocked_reason": reason, "error": error, **info}
+
+
+def _print_json(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _print_settings(body):
+    opts = {k: body.get(k, default) for k, default in (
+        ("printer", ""), ("copies", 1), ("duplex", "one-sided"), ("media", "A4"),
+        ("set_mode", "collated_sets"), ("allow_partial", False))}
+    if (not isinstance(opts["printer"], str) or opts["printer"].strip() != opts["printer"]
+            or type(opts["copies"]) is not int or not 1 <= opts["copies"] <= 99
+            or opts["duplex"] not in ("one-sided", "two-sided-long-edge", "two-sided-short-edge")
+            or opts["media"] not in ("A4", "A3", "Letter")
+            or opts["set_mode"] not in ("collated_sets", "per_file")
+            or type(opts["allow_partial"]) is not bool):
+        raise _PrintBlocked("invalid_settings", "请检查打印机、份数、单双面、纸张和编排方式。", 400)
+    return opts
+
+
+def _print_session_keys(body, ws):
+    token, revision = body.get("session_token", ""), body.get("revision", 0)
+    if body.get("workspace_id", ws) != ws or not isinstance(token, str) or type(revision) is not int:
+        raise _PrintBlocked("stale_review", "工作区或暂存版本已变，请重新预检。")
+    if not token and revision == 0:  # 单独直打接口同样需要整单签名，但不能共享 Office 核对。
+        return None
+    with _STAGING_LOCK:
+        entry = _STAGING_SESSIONS.get((token, ws)) or {}
+        specs = list(entry.get("specs") or [])
+        fresh = not entry.get("closed") and entry.get("revision") == revision
+    if not fresh:
+        raise _PrintBlocked("stale_review", "暂存清单已更新或关闭，请同步后重新预检。")
+    return [("ext:" + str(x.get("abs_path"))) if x.get("kind") == "external"
+            else ("doc:" + str(x.get("doc_id"))) for x in specs]
+
+
+def _print_check_session(body, ws, items):
+    keys = _print_session_keys(body, ws)
+    if keys is not None and keys != [it["key"] for it in items]:
+        raise _PrintBlocked("stale_review", "暂存清单已更新或关闭，请同步后重新预检。")
+
+
+def _print_source(body, ws, item):
+    # 原稿预览与纸型、份数和清单修订分开，只在原工作区/暂存窗口和匹配的原件版本内有效。
+    return [ws, body.get("session_token", ""), item["key"], item["abs_path"], item["sha256"]]
+
+
+def _print_preview_grant(body, ws, item):
+    value = ["office-source", _print_source(body, ws, item)]
+    return hmac.new(_PRINT_SIGNING_KEY, _print_json(value).encode(), hashlib.sha256).hexdigest()
+
+
+def _print_approval_ack(body):
+    ack = body.get("acknowledged_batch_id", "")
+    if not isinstance(ack, str) or (ack and not re.fullmatch("[0-9a-f]{32}", ack)):
+        raise _PrintBlocked("invalid_ack", "待核批次标识不正确，请重新查看回执。", 400)
+    return ack
+
+
+def _print_review(body, ws, items, batch_id):
+    files = [[it[k] for k in ("key", "abs_path", "filename", "sha256", "printable_mode")] for it in items]
+    approved = [ws, body.get("session_token", ""), body.get("revision", 0), batch_id,
+                files, _print_settings(body), _print_approval_ack(body)]
+    return hmac.new(_PRINT_SIGNING_KEY, _print_json(approved).encode(), hashlib.sha256).hexdigest()
+
+
+def _print_read_items(body, root):
+    specs = body.get("items")
+    if not isinstance(specs, list) or not specs or not all(isinstance(sp, dict) for sp in specs):
+        raise _PrintBlocked("invalid_list", "请提交完整的文件清单。", 400)
+    items, missing = _resolve_staging_items(specs, root, allow_external=True, with_fingerprint=True)
+    if len(items) + len(missing) != len(specs):
+        raise _PrintBlocked("duplicate_items", "清单存在重复文件，请移除重复项后重试。")
+    if any(not it.get("sha256") for it in items):
+        raise _PrintBlocked("version_mismatch", "无法读取完整文件指纹，未提交任何作业。")
+    return items, missing
+
+
+def _print_preflight(body, root):
+    ws = _workspace_id(root)
+    items, missing = _print_read_items(body, root)
+    result = {"ok": True, "can_print": bool(items) and not missing, "items": items,
+              "missing": missing, "workspace_id": ws, "revision": body.get("revision", 0)}
+    if not missing:
+        _print_check_session(body, ws, items)
+        batch_id = uuid.uuid4().hex
+        result.update(batch_id=batch_id, review_id=_print_review(body, ws, items, batch_id))
+        for it, spec in zip(items, body["items"]):
+            if it["printable_mode"] != "office_verify" or not body.get("session_token"):
+                continue
+            it["preview_grant"] = _print_preview_grant(body, ws, it)
+            if spec.get("preview_token"):
+                try:
+                    ent = _print_preview(spec["preview_token"], _print_source(body, ws, it))
+                    it["preview_valid"] = ent["pdf_sha256"] == spec.get("preview_sha256")
+                except _PrintBlocked:
+                    it["preview_valid"] = False
+    return result
+
+
+def _print_copy(src, dest, expected):
+    """先冻结到本批专属目录。核验真正递交的副本，而非仅核验复制前的源文件。"""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(str(src), str(dest))
+    if not expected or _file_content_sig(dest) != expected:
+        raise _PrintBlocked("version_mismatch", "文件在准备期间发生变化，未递交整批，请重新预检。")
+    return dest
+
+
+def _print_convert(body, root):
+    spec = body.get("item")
+    items, missing = _print_read_items({"items": [spec]}, root)
+    if missing:
+        raise _PrintBlocked("missing_files", "待转换文件不存在或已移动。", missing=missing)
+    it = items[0]
+    ws = _workspace_id(root)
+    keys = _print_session_keys(body, ws)
+    grant = spec.get("preview_grant")
+    if (it["printable_mode"] != "office_verify" or it["sha256"] != spec.get("expected_sha256")
+            or not keys or it["key"] not in keys or not isinstance(grant, str)
+            or grant != _print_preview_grant(body, ws, it)):
+        raise _PrintBlocked("stale_review", "请先预检并确认本窗口中的 Office 文件版本。")
+    converter = shutil.which("soffice") or shutil.which("libreoffice")
+    if not converter:
+        raise _PrintBlocked("no_converter", "未检测到 LibreOffice。请用 WPS 核对并导出 PDF。", 400)
+    out = Path(tempfile.mkdtemp(prefix="gw_print_preview_"))
+    try:
+        # 不让转换器访问原件或复用正在运行的用户办公进程。
+        with tempfile.TemporaryDirectory(prefix="gw_convert_") as tmp:
+            source = _print_copy(it["abs_path"], Path(tmp) / Path(it["abs_path"]).name, it["sha256"])
+            profile = (Path(tmp) / "profile").as_uri()
+            proc = subprocess.run([converter, "-env:UserInstallation=" + profile, "--headless",
+                                   "--convert-to", "pdf", "--outdir", str(out), str(source)],
+                                  capture_output=True, timeout=60)
+        pdf = out / (source.stem + ".pdf")
+        if proc.returncode or not pdf.is_file():
+            raise _PrintBlocked("convert_failed", "转换失败，请用 WPS 打开并导出 PDF。")
+        with pdf.open("rb") as stream:
+            if stream.read(5) != b"%PDF-":
+                raise _PrintBlocked("convert_failed", "转换结果不是有效的 PDF 文件。")
+        sig = _file_content_sig(pdf)
+        if not sig or _file_content_sig(Path(it["abs_path"])) != it["sha256"]:
+            raise _PrintBlocked("version_mismatch", "原件在转换期间已变化，请重新预检。")
+        token = uuid.uuid4().hex
+        if it["key"] not in (_print_session_keys(body, ws) or []):
+            raise _PrintBlocked("stale_review", "转换期间暂存清单已变化。")
+        with _STAGING_LOCK:
+            _prune_staging_sessions(time.time())
+            _PRINT_PREVIEW_CACHE[token] = {
+                "ts": time.time(), "tmp_dir": str(out), "pdf_path": str(pdf), "pdf_sha256": sig,
+                "scope": _print_source(body, ws, it), "viewed": False,
+            }
+        return {"ok": True, "preview_token": token, "preview_sha256": sig,
+                "source_sha256": it["sha256"], "preview_url": "/api/local/print/preview-pdf/" + token}
+    except BaseException:
+        shutil.rmtree(str(out), ignore_errors=True)
+        raise
+
+
+def _print_preview(token, scope):
+    ws = scope if isinstance(scope, str) else scope[0]
+    with _STAGING_LOCK:
+        _prune_staging_sessions(time.time())
+        ent = _PRINT_PREVIEW_CACHE.get(token) if isinstance(token, str) else None
+    if not ent or ent["scope"][0] != ws or not Path(ent["pdf_path"]).is_file():
+        raise _PrintBlocked("preview_expired", "原稿 PDF 预览已过期或无法读取，请重新生成并核对。")
+    if not isinstance(scope, str) and ent["scope"] != scope:
+        raise _PrintBlocked("preview_mismatch", "原稿版本或暂存窗口已变化，请重新生成并核对。")
+    return ent
+
+
+def _print_freeze(body, root, tmp):
+    ws = _workspace_id(root)
+    items, missing = _print_read_items(body, root)
+    if missing:
+        raise _PrintBlocked("missing_files", "存在缺件，已阻止整批打印。", missing=missing)
+    specs = body["items"]
+    if any(sp.get("expected_sha256") and sp["expected_sha256"] != it["sha256"]
+           for it, sp in zip(items, specs)):
+        raise _PrintBlocked("version_mismatch", "预检后原件已变化，请重新预检。")
+    settings = _print_settings(body)
+    unready = [it for it, sp in zip(items, specs) if it["printable_mode"] == "manual_open"
+               or (it["printable_mode"] == "office_verify" and sp.get("preview_confirmed") is not True)]
+    if unready and not settings["allow_partial"]:
+        raise _PrintBlocked("incomplete_set", "有未核对或特殊格式文件，已阻止残套。", unready=unready)
+    if body.get("excluded_keys", []) != [it["key"] for it in unready]:
+        raise _PrintBlocked("exclusion_mismatch", "排除清单有变化，请逐项核对后再确认。")
+    if len(unready) == len(items):
+        raise _PrintBlocked("nothing_printable", "没有可递交的文件。")
+    if any(it["sha256"] != sp.get("expected_sha256") for it, sp in zip(items, specs)):
+        raise _PrintBlocked("missing_fingerprint", "每份文件都必须核对版本，请刷新预检。")
+    bid = body.get("batch_id")
+    if (not isinstance(bid, str) or not re.fullmatch("[0-9a-f]{32}", bid)
+            or body.get("review_id") != _print_review(body, ws, items, bid)):
+        raise _PrintBlocked("stale_review", "清单、设置或批次已变化，请重新预检。")
+    if not settings["printer"]:
+        raise _PrintBlocked("no_printer", "请明确选择本次使用的打印队列。")
+    targets = {}
+    for i, (it, sp) in enumerate(zip(items, specs)):
+        if it in unready:
+            continue
+        path, expected = Path(it["abs_path"]), it["sha256"]
+        if it["printable_mode"] == "office_verify":
+            try:
+                ent = _print_preview(sp.get("preview_token"), _print_source(body, ws, it))
+                if ent["pdf_sha256"] != sp.get("preview_sha256"):
+                    raise _PrintBlocked("preview_mismatch", "原稿预览指纹不匹配。")
+                if not ent["viewed"]:
+                    raise _PrintBlocked("preview_unread", "请先打开并核对本窗口的原稿 PDF。")
+                path = Path(ent["pdf_path"])
+                targets[i] = _print_copy(path, tmp / str(i) / path.name, ent["pdf_sha256"])
+            except (_PrintBlocked, OSError) as exc:
+                reason = exc.payload["blocked_reason"] if isinstance(exc, _PrintBlocked) else "preview_expired"
+                if reason == "version_mismatch":
+                    reason = "preview_mismatch"
+                msg = "请先打开并核对原稿 PDF。未递交整批。" if reason == "preview_unread" else (
+                    "原稿 PDF 已过期或变更，未递交整批。请重新生成并核对。")
+                raise _PrintBlocked(reason, msg, preview_key=it["key"]) from exc
+            continue
+        targets[i] = _print_copy(path, tmp / str(i) / path.name, expected)
+    _print_check_session(body, ws, items)
+    if _workspace_id(get_workspace_root(load_config())) != ws:
+        raise _PrintBlocked("stale_review", "工作区已切换，请重新预检。")
+    if not shutil.which("lp"):
+        raise _PrintBlocked("no_lp", "未检测到 CUPS 的 lp 命令，未递交任何作业。")
+    return items, targets, settings
+
+
+@contextlib.contextmanager
+def _print_db():
+    # 不把有外部副作用的 lp 放在业务库事务中；作业收据与工作台数据同驻本机。
+    with contextlib.closing(sqlite3.connect(str(DATA_DIR / "print_jobs.sqlite3"), timeout=10)) as db:
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA synchronous=FULL")
+        db.execute("""CREATE TABLE IF NOT EXISTS batches(
+            id TEXT PRIMARY KEY, workspace TEXT NOT NULL, digest TEXT NOT NULL,
+            plan TEXT NOT NULL, attempt INTEGER NOT NULL, running INTEGER NOT NULL)""")
+        db.execute("""CREATE TABLE IF NOT EXISTS jobs(
+            batch TEXT NOT NULL, slot INTEGER NOT NULL, attempt INTEGER NOT NULL,
+            idx INTEGER NOT NULL, set_no INTEGER NOT NULL, state TEXT NOT NULL,
+            job_id TEXT, detail TEXT, PRIMARY KEY(batch,attempt,slot))""")
+        db.execute("CREATE TABLE IF NOT EXISTS acknowledgements(batch TEXT PRIMARY KEY)")
+        yield db
+
+
+def _print_latest(db, bid):
+    # 旧失败仍保留，用最后一次尝试决定该作业当前状态。
+    latest = {}
+    for row in db.execute("SELECT * FROM jobs WHERE batch=? ORDER BY attempt,slot", (bid,)):
+        latest[row["slot"]] = row
+    return latest
+
+
+def _print_receipt(db, ws, bid):
+    batch = db.execute("SELECT * FROM batches WHERE workspace=? AND id=?", (ws, bid)).fetchone()
+    if not batch:
+        raise _PrintBlocked("not_found", "尚未查到批次，请稍后再查，勿重复提交。", 404)
+    with _PRINT_ACTIVE_LOCK:
+        active = bool(batch["running"] and bid in _PRINT_ACTIVE)
+    plan = json.loads(batch["plan"])
+    results = [{"filename": name, "jobs": [], "status": "excluded"} for name in plan["names"]]
+    counts = defaultdict(int)
+    for job in _print_latest(db, bid).values():
+        status = job["state"]
+        if not active:
+            # 上次进程在系统调用前后中断，不能根据没有回执推断调用失败。
+            status = {"dispatching": "unknown", "queued": "not_submitted"}.get(status, status)
+        counts[status] += 1
+        results[job["idx"]]["jobs"].append({
+            "set_no": job["set_no"], "attempt": job["attempt"], "status": status,
+            "job_id": job["job_id"] or "", "detail": job["detail"] or "",
+        })
+    for result in results:
+        states = {job["status"] for job in result["jobs"]}
+        if states:
+            result["status"] = next(iter(states)) if len(states) == 1 else "partial"
+    excluded = sum(r["status"] == "excluded" for r in results)
+    if active:
+        status = "running"
+    elif batch["running"] or counts.get("unknown"):
+        status = "unknown"
+    elif counts.get("failed"):
+        status = "partial" if counts.get("sent") else "failed"
+    else:
+        status = "sent_selected" if excluded else "sent"
+    replaced = db.execute("SELECT 1 FROM acknowledgements WHERE batch=?", (bid,)).fetchone() is not None
+    return {"ok": status in ("sent", "sent_selected"), "batch_id": bid, "attempt": batch["attempt"],
+            "status": status, "counts": dict(counts), "excluded": excluded, "results": results,
+            "settings": plan["settings"], "set_mode": plan["settings"]["set_mode"],
+            "replaced": replaced, "can_retry": not replaced and not batch["running"] and bool(counts.get("failed"))}
+
+
+def _print_workspace_receipts(db, ws):
+    # 失败与待核独立于已入队历史。只按每个作业最后一次尝试判断，避免旧失败挡住已补打批次。
+    unresolved = """(b.running OR EXISTS (
+        SELECT 1 FROM jobs j WHERE j.batch=b.id AND j.state IN ('failed','unknown','queued','dispatching')
+        AND NOT EXISTS (
+            SELECT 1 FROM jobs newer WHERE newer.batch=j.batch AND newer.slot=j.slot AND newer.attempt>j.attempt
+        )
+    ))"""
+    pending = db.execute(
+        "SELECT b.id FROM batches b WHERE b.workspace=? AND " + unresolved +
+        " AND NOT EXISTS (SELECT 1 FROM acknowledgements a WHERE a.batch=b.id) ORDER BY b.rowid DESC LIMIT 1",
+        (ws,),
+    ).fetchone()
+    recent = db.execute(
+        "SELECT b.id FROM batches b WHERE b.workspace=? AND NOT " + unresolved + " ORDER BY b.rowid DESC LIMIT 1",
+        (ws,),
+    ).fetchone()
+    return {"ok": True, "pending_batch_id": pending[0] if pending else "", "recent_batch_id": recent[0] if recent else ""}
+
+
+def _print_check_pending(db, ws, bid, body):
+    pending = _print_workspace_receipts(db, ws)["pending_batch_id"]
+    ack = _print_approval_ack(body)
+    if db.execute("SELECT 1 FROM acknowledgements WHERE batch=?", (bid,)).fetchone():
+        raise _PrintBlocked("batch_ack_stale", "该批次已被核对并替代，禁止继续递交。")
+    if pending:
+        with _PRINT_ACTIVE_LOCK:
+            active = pending in _PRINT_ACTIVE
+        if active or pending != ack:
+            raise _PrintBlocked("receipt_pending", "还有一批未核清，请先查看回执或系统队列。",
+                                pending_batch_id=pending)
+    if ack:
+        previous = db.execute("SELECT workspace FROM batches WHERE id=?", (ack,)).fetchone()
+        if (ack == bid or (previous and (previous["workspace"] != ws or not pending))
+                or db.execute("SELECT 1 FROM acknowledgements WHERE batch=?", (ack,)).fetchone()):
+            raise _PrintBlocked("batch_ack_stale", "待核回执已变化，请刷新后再操作。")
+        # 同事务替换；即使旧请求尚未到达，也不能在用户另开一批之后迟到启动。
+        db.execute("INSERT INTO acknowledgements VALUES(?)", (ack,))
+
+
+def _print_guard(db, ws, bid, digest, retry):
+    batch = db.execute("SELECT * FROM batches WHERE id=?", (bid,)).fetchone()
+    if not batch:
+        if retry:
+            raise _PrintBlocked("not_found", "未查到原始批次，禁止重试。")
+        return []
+    if batch["workspace"] != ws or batch["digest"] != digest:
+        raise _PrintBlocked("batch_conflict", "该批号已用于另一份清单或设置，禁止再次递交。")
+    receipt = _print_receipt(db, ws, bid)
+    if not retry or batch["running"] or batch["attempt"] != retry or not receipt["can_retry"]:
+        reason = "duplicate_running" if receipt["status"] == "running" else "duplicate_submitted"
+        raise _PrintBlocked(reason, "该批次已有回执，未重复递交。", receipt=receipt,
+                            previous_results=receipt["results"])
+    return [(j["slot"], j["idx"], j["set_no"]) for j in _print_latest(db, bid).values()
+            if j["state"] == "failed"]
+
+
+def _print_one(options, target, copies):
+    """lp 退出不等于设备出纸。结果不明确时宁可让用户核查队列，也不能重复出纸。"""
+    cmd = ["lp", "-d", options["printer"], "-n", str(copies), "-o", "media=" + options["media"],
+           "-o", "sides=" + options["duplex"], "--", str(target)]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=30,
+                              env={**os.environ, "LC_ALL": "C"})
+    except subprocess.TimeoutExpired:
+        return "unknown", "", "等待队列回执超时，请先核查队列。"
+    except (FileNotFoundError, PermissionError):
+        return "failed", "", "无法启动 lp，请检查本机打印服务。"
+    except Exception:
+        return "unknown", "", "未获取到可靠回执，请先核查队列。"
+    match = re.search(r"\brequest id is\s+(\S+-\d+)\b", proc.stdout or "", re.I)
+    if proc.returncode == 0 and match:
+        return "sent", match.group(1), ""
+    detail = (proc.stderr or proc.stdout or "").strip().replace(str(target), target.name)[:220]
+    # 只有确认未接收的错误才开放补打。无回执、负退出码、断联/超时等都不能推断为未送达。
+    rejected = re.search(r"does not exist|unknown (?:printer|destination)|not accepting jobs|"
+                         r"rejected|access denied|permission denied|not authorized|"
+                         r"unsupported (?:document|file)|no such file|file is empty|明确拒绝", detail, re.I)
+    if proc.returncode > 0 and not match and rejected:
+        return "failed", "", detail
+    return "unknown", match.group(1) if match else "", detail or "未收到可核对的队列作业号。"
+
+
+def _print_dispatch(db, bid, options, targets, slots, attempt):
+    for slot, idx, _ in slots:
+        params = (bid, attempt, slot)
+        # 先记下即将递交的唯一作业；网络中断或进程崩溃时绝不把它重新当作待打印。
+        with db:
+            db.execute("UPDATE jobs SET state='dispatching' WHERE batch=? AND attempt=? AND slot=?", params)
+        copies = options["copies"] if options["set_mode"] == "per_file" else 1
+        outcome = _print_one(options, targets[idx], copies)
+        with db:
+            db.execute("""UPDATE jobs SET state=?,job_id=?,detail=?
+                          WHERE batch=? AND attempt=? AND slot=?""", outcome + params)
+    with db:
+        db.execute("UPDATE batches SET running=0 WHERE id=? AND attempt=?", (bid, attempt))
+
+
+@contextlib.contextmanager
+def _print_queue(printer, bid):
+    # lp 每份独立提交；同一进程中不能让第二批插进同一队列。CUPS 的其他客户端不受此锁控制。
+    queue = printer.split("/", 1)[0].casefold()
+    with _PRINT_ACTIVE_LOCK:
+        if queue in _PRINT_QUEUES:
+            if _PRINT_QUEUES[queue] == bid:
+                raise _PrintBlocked("duplicate_running", "同一批次正在递交，请查询原批回执。")
+            raise _PrintBlocked("queue_busy", "此打印队列正在递交另一批，当前批次未递交，请稍后再试。")
+        _PRINT_QUEUES[queue] = bid
+        _PRINT_ACTIVE.add(bid)
+    try:
+        yield
+    finally:
+        with _PRINT_ACTIVE_LOCK:
+            _PRINT_QUEUES.pop(queue, None)
+            _PRINT_ACTIVE.discard(bid)
+
+
+def _print_submit(body, root):
+    bid = body.get("batch_id", "")
+    retry = body.get("retry_attempt", 0)
+    if not isinstance(bid, str) or type(retry) is not int or retry < 0:
+        raise _PrintBlocked("invalid_batch", "批次或重试标识不正确。", 400)
+    ws = _workspace_id(root)
+    binding = {k: v for k, v in body.items() if k != "retry_attempt"}
+    digest = hashlib.sha256(_print_json(binding).encode()).hexdigest()
+    with _print_db() as db, tempfile.TemporaryDirectory(prefix="gw_print_batch_") as tmp:
+        # 已经递交的批次直接返回原收据，哪怕原件已被移动、服务重启或预览已经过期。
+        _print_guard(db, ws, bid, digest, retry)
+        items, targets, options = _print_freeze(body, root, Path(tmp))
+        with _print_queue(options["printer"], bid):
+            attempt = retry + 1
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                slots = _print_guard(db, ws, bid, digest, retry)
+                if retry:
+                    db.execute("UPDATE batches SET running=1,attempt=? WHERE id=?", (attempt, bid))
+                else:
+                    _print_check_pending(db, ws, bid, body)
+                    rounds = options["copies"] if options["set_mode"] == "collated_sets" else 1
+                    slots = [(n * len(items) + i, i, n + 1) for n in range(rounds) for i in targets]
+                    plan = _print_json({"names": [it["filename"] for it in items], "settings": options})
+                    db.execute("INSERT INTO batches VALUES(?,?,?,?,1,1)", (bid, ws, digest, plan))
+                db.executemany("INSERT INTO jobs VALUES(?,?,?,?,?,'queued',NULL,NULL)",
+                               [(bid, slot, attempt, idx, n) for slot, idx, n in slots])
+            _print_dispatch(db, bid, options, targets, slots, attempt)
+        return _print_receipt(db, ws, bid)
+
+
+def _print_api(path, body, root):
+    if path.endswith("/preflight"):
+        return _print_preflight(body, root)
+    if path.endswith("/convert-preview"):
+        return _print_convert(body, root)
+    if path.endswith("/status"):
+        with _print_db() as db:
+            db.execute("BEGIN")
+            ws = _workspace_id(root)
+            if not body.get("batch_id"):
+                return _print_workspace_receipts(db, ws)
+            return _print_receipt(db, ws, str(body["batch_id"]))
+    return _print_submit(body, root)
+
+
+def _spawn_detached_proc(cmd: List[str]) -> None:
+    kw: Dict[str, Any] = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "close_fds": True,
+    }
+    if os.name != "nt":
+        kw["start_new_session"] = True
+    proc = subprocess.Popen(cmd, **kw)
+    threading.Thread(target=proc.wait, daemon=True, name="local-detached-reaper").start()
 _SYNC_RUNNING_LOCK = threading.Lock()
 _BG_SYNC_STOP = threading.Event()
 _LAST_SYNC_TIME: float = 0.0
@@ -216,6 +1669,9 @@ def _is_safe_subpath(target_path: Path, base_root: Path) -> bool:
     try:
         t_res = target_path.resolve()
         b_res = base_root.resolve()
+        # 隔离区只由服务器事务与离线备份访问；禁止旧版可传相对路径的文件接口绕过索引。
+        if t_res != b_res and b_res in t_res.parents and ".gw-delete-recovery" in t_res.relative_to(b_res).parts:
+            return False
         if hasattr(t_res, "is_relative_to"):
             return t_res.is_relative_to(b_res)
         return os.path.commonpath([str(t_res), str(b_res)]) == str(b_res)
@@ -476,6 +1932,8 @@ def _check_workspace_contents(conn: sqlite3.Connection, root: Path) -> None:
 
 def _bind_workspace(conn: sqlite3.Connection, cfg: Dict[str, Any]) -> Tuple[Path, Path, str]:
     root = _workspace_path(cfg)
+    conn.execute("CREATE TABLE IF NOT EXISTS workspace_delete_batches ("
+                 "id TEXT PRIMARY KEY, identity TEXT NOT NULL, committed_at TEXT NOT NULL)")
     conn.execute("CREATE TABLE IF NOT EXISTS workspace_detached ("
                  "kind TEXT NOT NULL, owner_id INTEGER NOT NULL, rel_path TEXT NOT NULL, digest TEXT NOT NULL, "
                  "snapshot TEXT NOT NULL, PRIMARY KEY(kind,owner_id), UNIQUE(kind,rel_path))")
@@ -543,7 +2001,7 @@ def _save_settings_with_workspace(cfg: Dict[str, Any]) -> None:
                 _STATIC_DIR_SNAP_CACHE.clear()
 
 
-def ensure_category_dir(ws_root: Path, cat_name: str, scope: str = "task") -> Path:
+def ensure_category_dir(ws_root: Path, cat_name: str, scope: str = "task", *, batch=None) -> Path:
     safe_cat = sanitize_filename(cat_name)
     if scope == "archive":
         cat_dir = ws_root / ARCHIVE_ROOT_DIRNAME / safe_cat
@@ -551,8 +2009,17 @@ def ensure_category_dir(ws_root: Path, cat_name: str, scope: str = "task") -> Pa
         cat_dir = ws_root / RECORD_ROOT_DIRNAME / safe_cat
     else:
         cat_dir = ws_root / safe_cat
-    cat_dir.mkdir(parents=True, exist_ok=True)
     gitkeep = cat_dir / ".gitkeep"
+    if batch is not None:
+        if cat_dir.is_symlink() or not _is_safe_subpath(cat_dir, ws_root) or cat_dir == ws_root:
+            raise ReadmeConflict("目标分类目录不可用，请刷新核对。")
+        if not cat_dir.parent.is_dir():
+            batch.directory(cat_dir.parent)
+        batch.directory(cat_dir)
+        if not gitkeep.exists() and not gitkeep.is_symlink():
+            batch.create(gitkeep, b"")
+        return cat_dir
+    cat_dir.mkdir(parents=True, exist_ok=True)
     if not gitkeep.exists():
         try:
             gitkeep.write_text("", encoding="utf-8")
@@ -1098,6 +2565,14 @@ def init_db() -> None:
         _WORKSPACE_BINDING = None
         logger.error("工作区未连接，保留数据库，等待本机重新定位：%s", e)
         return
+    with DB_LOCK, db_conn() as conn:
+        pending_recovery = _recover_uncommitted_isolations(conn, ws_root, binding[2])
+        if pending_recovery:
+            _DELETE_RECOVERY_BLOCKED[ws_root] = pending_recovery
+        else:
+            _DELETE_RECOVERY_BLOCKED.pop(ws_root, None)
+            _repair_library_attachment_indexes(conn, ws_root)
+        conn.commit()
     # 资料分类只随用户操作创建。保留既有目录、附件路径和外部脚本使用的 ID。
     for dirname in (ARCHIVE_ROOT_DIRNAME, RECORD_ROOT_DIRNAME):
         (ws_root / dirname).mkdir(parents=True, exist_ok=True)
@@ -1723,7 +3198,7 @@ def _prepare_doc(path: Path, old: Optional[Tuple[float, int, str]], force: bool)
     """锁外完成散列与解析。强制同步核对内容，不相信相同大小与时间戳。"""
     try:
         st = path.stat()
-        unchanged = old and old[:2] == (st.st_mtime, st.st_size)
+        unchanged = bool(old and old[:2] == (st.st_mtime, st.st_size))
         legacy = bool(old and not old[2].startswith("sha256:"))
         if unchanged and not force and not legacy:
             return _PreparedDoc(_stat_key(st), old[2], None)
@@ -1967,6 +3442,9 @@ def sync_filesystem(force: bool = False) -> Dict[str, int]:
         ws_root = get_workspace_root()
     except WorkspaceUnavailable:
         stats.update(skipped=1, workspace_offline=1)
+        return stats
+    if ws_root in _DELETE_RECOVERY_BLOCKED:
+        stats.update(skipped=1, recovery_pending=1)
         return stats
     now_ts = time.time()
 
@@ -2523,7 +4001,9 @@ def _move_task_folder_to_category(
             if not folder_leaf.startswith("[已办]_"):
                 folder_leaf = _bounded_component("[已办]_" + folder_leaf)
 
-        target_cat_dir = ensure_category_dir(ws_root, cat_use, scope="task")
+        if not old_abs.is_dir() or old_abs.is_symlink() or not _is_safe_subpath(old_abs, ws_root) or old_abs.resolve() == ws_root:
+            raise ReadmeConflict("原事项目录不可用，未修改。请同步本地资料后重试。")
+        target_cat_dir = ensure_category_dir(ws_root, cat_use, scope="task", batch=batch)
         new_abs = target_cat_dir / _bounded_component(folder_leaf, dest_dir=target_cat_dir)
         if restore_rel is not None:
             new_abs = ws_root / restore_rel
@@ -3191,7 +4671,7 @@ def execute_search(
         docs = _search_documents(conn, keywords, title_only, category, doc_role, eff_limit, root, compact)
         # 取命中附件的父项，不把整库 ID 拼成 IN；按主键之外的排序也不会丢掉结果。
         linked = {key: {d[key]: d["snippet"] for d in docs if d.get(key)}
-                  for key in ("archive_id", "record_id")}
+                  for key in ("task_id", "archive_id", "record_id")}
 
         def search_owners(table: str, owner: str, fields: List[str], order: str):
             is_task = owner == "task_id"
@@ -3357,22 +4837,103 @@ class IntakeWriteError(RuntimeError):
 class _IntakeBatch(contextlib.ExitStack):
     """伴随 SQLite 事务回退本批文件，永远不递归删除或覆盖已有附件。"""
     committed = False
+    _isolation_dir = None
+    _isolation_root = None
+    _isolation_identity = ""
+    _isolation_count = 0
 
     def __exit__(self, exc_type, exc, tb):
         try:
             result = super().__exit__(exc_type, exc, tb)
         except Exception as cleanup_error:
-            logger.exception("导入回退未完成，已保留发生变化的文件")
-            raise IntakeWriteError("导入未完成，部分文件无法安全回退。请核对本地目录后再同步。") from cleanup_error
+            logger.exception("文件事务回退未完成，原件未覆盖")
+            if self._isolation_dir is not None:
+                _DELETE_RECOVERY_BLOCKED[self._isolation_root] = [self._isolation_dir.name]
+                raise IntakeWriteError(
+                    f"操作失败，原位置发生变化或无法写入，未覆盖任何文件。请先核对隔离回执 {self._isolation_dir.name}。"
+                ) from cleanup_error
+            raise IntakeWriteError("操作未完成，部分文件无法安全回退。请核对本地目录后再同步。") from cleanup_error
         if not self.committed and isinstance(exc, (OSError, sqlite3.Error)):
-            logger.warning("已撤销本批导入：%s", exc)
-            raise IntakeWriteError("本批导入已撤销。请检查文件及目录是否重名、磁盘空间和写入权限。") from exc
+            logger.warning("已撤销文件操作：%s", exc)
+            raise IntakeWriteError("本次操作未完成，已回退本次文件变动。请检查文件占用、磁盘空间和目录权限。") from exc
         return result
 
     def commit(self, conn):
+        if self._isolation_dir is not None:
+            conn.execute(
+                "INSERT INTO workspace_delete_batches(id,identity,committed_at) VALUES(?,?,?)",
+                (self._isolation_dir.name, self._isolation_identity, datetime.now().isoformat(timespec="seconds")),
+            )
         conn.commit()
         self.committed = True
         self.pop_all()
+
+    def recovery_result(self):
+        if not self.committed or not self._isolation_count:
+            return {}
+        return {"recovery_id": self._isolation_dir.name,
+                "recovery_rel": self._isolation_dir.relative_to(self._isolation_root).as_posix(),
+                "recovery_count": self._isolation_count}
+
+    def isolate(self, ws_root, relative_path, *, directory=False):
+        """保留原件，以同盘重命名隔离。不使用 copy+delete 的跨盘回退。"""
+        if get_workspace_root() != ws_root:
+            raise WorkspaceUnavailable("资料库已变更，没有移动原件。")
+        if ws_root in _DELETE_RECOVERY_BLOCKED:
+            raise ReadmeConflict("有待人工核对的删除隔离记录，暂不移除其他原件。请核对后重启工作台。")
+        source = _deletion_source(ws_root, relative_path)
+        if directory and source.parent == ws_root:
+            raise ReadmeConflict("不会隔离完整一级分类，请先核对资料目录。")
+        try:
+            original = source.lstat()
+        except FileNotFoundError as e:
+            raise ReadmeConflict("原件或目录已移动/不存在，请先同步或选择仅移除记录。") from e
+        if _is_link_or_reparse(original) or not (stat.S_ISDIR(original.st_mode) if directory else stat.S_ISREG(original.st_mode)):
+            raise ReadmeConflict("原件不是普通文件或目录，未隔离。请核对原路径。")
+        mount_entries = _active_delete_mount_entries()
+        if directory:
+            _validate_isolation_tree(source, mount_entries=mount_entries)
+        else:
+            _assert_isolation_mount_boundary(source, directory=False, mount_entries=mount_entries)
+        if self._isolation_dir is None:
+            depot = ws_root / _DELETION_RECOVERY_DIR
+            depot.mkdir(mode=0o700, exist_ok=True)
+            depot_st = depot.lstat()
+            if _is_link_or_reparse(depot_st) or not stat.S_ISDIR(depot_st.st_mode):
+                raise ReadmeConflict("隔离目录不可用，未修改任何原件。")
+            receipt = depot / uuid.uuid4().hex
+            receipt.mkdir(mode=0o700)
+            self._isolation_root = ws_root
+            self._isolation_dir = receipt
+            self._isolation_identity = _WORKSPACE_BINDING[2]
+            self.callback(_clean_rolled_back_receipt, receipt)
+            (receipt / "items").mkdir(mode=0o700)
+        ordinal = self._isolation_count + 1
+        slot = self._isolation_dir / "items" / ("%06d" % ordinal)
+        slot.mkdir(mode=0o700)
+        dest = slot / source.name
+        # 恢复清单必须早于磁盘改名；进程意外退出后可借 SQLite 回执判定提交状态。
+        record = {"workspace_identity": self._isolation_identity,
+                  "original_rel": source.relative_to(ws_root).as_posix(),
+                  "stored_rel": dest.relative_to(self._isolation_dir).as_posix(),
+                  "device": original.st_dev, "inode": original.st_ino}
+        with (self._isolation_dir / "manifest.jsonl").open("ab") as out:
+            out.write((json.dumps(record, ensure_ascii=False) + "\n").encode("utf-8"))
+            out.flush()
+            os.fsync(out.fileno())
+        _sync_isolation_dir(slot)
+        _sync_isolation_dir(slot.parent)
+        _sync_isolation_dir(self._isolation_dir)
+        _sync_isolation_dir(self._isolation_dir.parent)
+        _sync_isolation_dir(ws_root)
+        if not os.path.samestat(original, source.lstat()) or dest.exists() or dest.is_symlink():
+            raise OSError("原件在隔离前变动，未覆盖")
+        _assert_isolation_mount_boundary(source, directory=directory)
+        source.rename(dest)
+        self.callback(_restore_isolation_object, dest, source, record)
+        self._isolation_count = ordinal
+        _sync_isolation_dir(source.parent)
+        _sync_isolation_dir(slot)
 
     def directory(self, folder, *, new=False):
         if not new and folder.is_dir() and not folder.is_symlink():
@@ -3444,8 +5005,355 @@ class _IntakeBatch(contextlib.ExitStack):
             number += 1
 
     def move(self, source, target):
+        if source.is_symlink():
+            raise OSError("原件已替换为链接，未移动。")
+        identity = source.lstat()
         _move_category_entry(source, target)
-        self.callback(_move_category_entry, target, source)
+        self.callback(self._undo_move, target, source, identity)
+
+    @staticmethod
+    def _undo_move(current, original, identity):
+        if current.is_symlink() or not os.path.samestat(current.lstat(), identity):
+            raise OSError("移动目标已被替换，已保留现状。")
+        _move_category_entry(current, original)
+
+    def remove_empty_category(self, folder):
+        """仅删除空分类及其空占位文件；失败时恢复前面已删除的目录。"""
+        keep = folder / ".gitkeep"
+        contents = list(folder.iterdir())
+        if contents:
+            if contents != [keep] or keep.is_symlink() or not keep.is_file():
+                raise OSError("分类仍含有文件或子目录")
+            original = keep.stat()
+            if original.st_size:
+                raise OSError("占位文件含有内容，不予删除")
+            keep.unlink()
+            self.callback(self._restore_placeholder, keep, original.st_mode)
+        mode = folder.stat().st_mode & 0o777
+        folder.rmdir()
+        self.callback(folder.mkdir, mode)
+
+    @staticmethod
+    def _restore_placeholder(path, mode):
+        with path.open("xb"):
+            pass
+        path.chmod(mode & 0o777)
+
+
+
+_DELETION_RECOVERY_DIR = ".gw-delete-recovery"
+_DELETE_RECOVERY_BLOCKED: Dict[Path, List[str]] = {}
+
+
+def _is_link_or_reparse(result):
+    return stat.S_ISLNK(result.st_mode) or bool(
+        getattr(result, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+    )
+
+
+def _deletion_source(ws_root, relative_path):
+    relative = Path(str(relative_path or ""))
+    if (relative.is_absolute() or not relative.parts or ".." in relative.parts
+            or relative.parts[0].startswith(".")):
+        raise ReadmeConflict("原件路径异常，未移动。")
+    path = ws_root / relative
+    if not _is_safe_subpath(path, ws_root) or path.resolve() != path:
+        raise ReadmeConflict("原件路径已变化或含目录链接，未移动。")
+    # Windows junctions/mount points may not have POSIX symlink mode.
+    for parent in path.parents:
+        if parent == ws_root:
+            break
+        if _is_link_or_reparse(parent.lstat()):
+            raise ReadmeConflict("原件路径含链接目录，未移动。")
+    return path
+
+
+_VERIFIED_OVERLAY_FSTYPES = frozenset({"overlay"})
+
+
+def _parse_linux_mount_entries(raw):
+    entries = []
+    for line in raw.splitlines():
+        if not line.strip():
+            continue
+        left, separator, right = line.partition(" - ")
+        fields = left.split()
+        rfields = right.split()
+        if not separator or len(fields) < 6 or not rfields:
+            raise ValueError("invalid mountinfo")
+        decoded = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), fields[4])
+        mount = Path(decoded)
+        if not mount.is_absolute():
+            raise ValueError("relative mountpoint")
+        entries.append((mount, rfields[0]))
+    if not entries:
+        raise ValueError("empty mountinfo")
+    return entries
+
+
+def _parse_linux_mount_points(raw):
+    return [mount for mount, _fstype in _parse_linux_mount_entries(raw)]
+
+
+def _active_delete_mount_entries():
+    if not sys.platform.startswith("linux"):
+        return ()
+    try:
+        return _parse_linux_mount_entries(
+            Path("/proc/self/mountinfo").read_text(encoding="utf-8", errors="surrogateescape")
+        )
+    except (OSError, ValueError) as exc:
+        raise ReadmeConflict("无法确认文件系统挂载边界，未隔离原件。请先核对本机挂载。") from exc
+
+
+def _is_overlay_mount_path(path, mount_entries):
+    """Only use the documented OverlayFS regular-file semantics."""
+    parents = [(len(mount.parts), fstype) for mount, fstype in mount_entries
+               if mount == path or mount in path.parents]
+    deepest = max((depth for depth, _ in parents), default=-1)
+    nearest = {fstype for depth, fstype in parents if depth == deepest}
+    # A stacked mount with ambiguous type does not receive the relaxed check.
+    return bool(nearest) and nearest <= _VERIFIED_OVERLAY_FSTYPES
+
+
+def _assert_isolation_mount_boundary(source, *, directory, mount_entries=None):
+    entries = _active_delete_mount_entries() if mount_entries is None else mount_entries
+    if any(m == source or (directory and source in m.parents) for m, _ in entries):
+        raise ReadmeConflict("原路径是挂载点或包含挂载内容，未隔离。请先核对目录。")
+
+
+def _validate_isolation_tree(folder, *, mount_entries=None):
+    entries = _active_delete_mount_entries() if mount_entries is None else mount_entries
+    _assert_isolation_mount_boundary(folder, directory=True, mount_entries=entries)
+    device = folder.lstat().st_dev
+    check_leaf_device = not _is_overlay_mount_path(folder, entries)
+
+    def stopped(exc):
+        raise exc
+    for current, directories, leaves in os.walk(folder, followlinks=False, onerror=stopped):
+        cur_path = Path(current)
+        for name in directories:
+            entry = cur_path / name
+            result = entry.lstat()
+            if _is_link_or_reparse(result) or not stat.S_ISDIR(result.st_mode):
+                raise ReadmeConflict("目录含链接或特殊文件，未隔离。请先核对目录。")
+            if os.path.ismount(str(entry)) or result.st_dev != device:
+                raise ReadmeConflict("目录包含其他挂载，未隔离。请先核对目录。")
+        for name in leaves:
+            entry = cur_path / name
+            result = entry.lstat()
+            if _is_link_or_reparse(result) or not stat.S_ISREG(result.st_mode):
+                raise ReadmeConflict("目录含链接或特殊文件，未隔离。请先核对目录。")
+            if check_leaf_device and result.st_dev != device:
+                raise ReadmeConflict("目录包含其他文件系统的文件，未隔离。请先核对目录。")
+
+
+def _sync_isolation_dir(path):
+    if os.name == "nt":
+        return
+    # 普通 Windows Python 无法 fsync 目录；Linux 文件系统上尽量把目录变更落盘。
+    try:
+        fd = os.open(str(path), os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError as exc:
+        if exc.errno not in (errno.EINVAL, errno.ENOTSUP, errno.EBADF):
+            raise
+
+
+def _clean_rolled_back_receipt(receipt):
+    """只清理本批创建且已经空的槽，绝不递归删除保留的原件。"""
+    items = receipt / "items"
+    if items.exists():
+        if items.is_symlink() or _is_link_or_reparse(items.lstat()):
+            return
+        slots = list(items.iterdir())
+        if any(not re.fullmatch(r"[0-9]{6}", slot.name) or _is_link_or_reparse(slot.lstat())
+               or not slot.is_dir() or any(slot.iterdir()) for slot in slots):
+            return
+        for slot in slots:
+            slot.rmdir()
+        items.rmdir()
+    (receipt / "manifest.jsonl").unlink(missing_ok=True)
+    receipt.rmdir()
+
+
+
+def _verify_isolation_object(stored, original_record):
+    info = stored.lstat()
+    if (_is_link_or_reparse(info) or
+            (info.st_dev, info.st_ino) != (original_record["device"], original_record["inode"])):
+        raise OSError("隔离原件的身份已变化，保留待核对；不会将未知文件恢复到原路径。")
+
+
+def _restore_isolation_object(stored, original, original_record):
+    if original.exists() or original.is_symlink():
+        raise FileExistsError("原路径已有新文件，保留隔离原件")
+    _verify_isolation_object(stored, original_record)
+    _move_category_entry(stored, original)
+    _sync_isolation_dir(original.parent)
+    _sync_isolation_dir(stored.parent)
+
+def _recover_uncommitted_isolations(conn, ws_root, identity):
+    """仅启动时回退没有 SQLite 提交回执的隔离；路径冲突时保留原件等待人工核对。"""
+    depot = ws_root / _DELETION_RECOVERY_DIR
+    if not depot.exists() and not depot.is_symlink():
+        return []
+    if _is_link_or_reparse(depot.lstat()) or not depot.is_dir():
+        return ["invalid_recovery_directory"]
+    blocked = []
+    for receipt in depot.iterdir():
+        if not re.fullmatch(r"[0-9a-f]{32}", receipt.name):
+            continue
+        if conn.execute("SELECT 1 FROM workspace_delete_batches WHERE id=?", (receipt.name,)).fetchone():
+            continue
+        try:
+            if _is_link_or_reparse(receipt.lstat()) or not receipt.is_dir():
+                continue
+            manifest = receipt / "manifest.jsonl"
+            if not manifest.is_file():
+                # 进程可能只创建了空目录，没有动过原件。
+                _clean_rolled_back_receipt(receipt)
+                continue
+            if _is_link_or_reparse(manifest.lstat()) or manifest.stat().st_size > 16 * 1024 * 1024:
+                raise ValueError("invalid isolation manifest")
+            records = [json.loads(line) for line in manifest.read_text(encoding="utf-8").splitlines()]
+            moves = []
+            for n, record in enumerate(records, 1):
+                if record["workspace_identity"] != identity:
+                    raise ValueError("recovery workspace changed")
+                original = _deletion_source(ws_root, record["original_rel"])
+                stored = receipt / "items" / ("%06d" % n) / original.name
+                if stored.relative_to(receipt).as_posix() != record["stored_rel"] or stored.resolve() != stored:
+                    raise ValueError("invalid isolation path")
+                if not stored.exists() and not stored.is_symlink():
+                    continue  # 日志已写，但文件还没移动或上次启动已还原。
+                _verify_isolation_object(stored, record)
+                moves.append((stored, original, record))
+            for held, original, record in reversed(moves):
+                _restore_isolation_object(held, original, record)
+            _clean_rolled_back_receipt(receipt)
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError):
+            blocked.append(receipt.name)
+            logger.warning("保留未提交的原件隔离回执 %s，请人工核对后再同步。", receipt.name)
+    return blocked
+
+
+def _isolate_owned_directory(batch, conn, ws_root, body, foreign_key):
+    folder = str(body["folder_rel_path"] or "")
+    owner_docs = conn.execute(f"SELECT id,rel_path FROM documents WHERE {foreign_key}=?", (body["id"],)).fetchall()
+    if not folder:
+        if owner_docs:
+            raise ReadmeConflict("资料没有可核对的所属目录。未移动任何文件，请先同步。")
+        return owner_docs
+    if any(not row["rel_path"].startswith(folder + "/") for row in owner_docs):
+        raise ReadmeConflict("有附件不在所属目录内，未隔离。请先同步并核对资料。")
+    batch.isolate(ws_root, folder, directory=True)
+    return owner_docs
+
+def _merge_scan_tags(existing, directory_parts):
+    """Append distinct path labels without reordering or replacing manual/legacy tags."""
+    try:
+        tags = json.loads(existing)
+    except (ValueError, TypeError):
+        return existing
+    if not isinstance(tags, list):
+        return existing
+    merged = tags.copy()
+    used = {t.strip().casefold() for t in tags if isinstance(t, str)}
+    for tag in directory_parts:
+        label = tag.strip()
+        key = label.casefold()
+        if label and key not in used:
+            merged.append(label)
+            used.add(key)
+    return existing if merged == tags else json.dumps(merged, ensure_ascii=False)
+
+
+def _walk_historical_import(scan_root, recovery_root):
+    """从上层扫描也剪掉隔离/隐藏目录，防止重新导入已撤下的文件。"""
+    def admissible(entry, want_dir):
+        if entry.name.startswith((".", "~$")):
+            return False
+        try:
+            actual = entry.resolve(strict=True)
+            if actual != entry or actual == recovery_root or recovery_root in actual.parents:
+                return False
+            info = entry.lstat()
+            if _is_link_or_reparse(info):
+                return False
+            return stat.S_ISDIR(info.st_mode) if want_dir else stat.S_ISREG(info.st_mode)
+        except (OSError, RuntimeError, ValueError):
+            return False
+
+    def failed(exc):
+        logger.warning("历史公文扫描跳过不可读目录：%s", exc)
+
+    for current, dirs, files in os.walk(scan_root, topdown=True, followlinks=False, onerror=failed):
+        folder = Path(current)
+        if folder == recovery_root or recovery_root in folder.parents or folder.resolve() != folder:
+            dirs[:] = []
+            continue
+        dirs[:] = [name for name in sorted(dirs) if admissible(folder / name, True)]
+        for name in sorted(files):
+            candidate = folder / name
+            if admissible(candidate, False):
+                yield candidate
+
+
+def _intake_snapshot_key(path):
+    st = path.lstat()
+    if _is_link_or_reparse(st) or not stat.S_ISREG(st.st_mode):
+        raise ReadmeConflict("源文件或目标副本已变化，请刷新后重试。")
+    return (st.st_dev, *_stat_key(st))
+
+
+def _freeze_copy_doc_source(src, tmp):
+    """一次稳定快照用于复制和建立索引，避免把旧全文保存成新文件的索引。"""
+    expected = _intake_snapshot_key(src)
+    frozen = tmp / ("document" + src.suffix.lower())
+    digest = hashlib.sha256()
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
+    with os.fdopen(os.open(str(src), flags), "rb") as original, frozen.open("xb") as target:
+        before = os.fstat(original.fileno())
+        if (before.st_dev, *_stat_key(before)) != expected:
+            raise ReadmeConflict("源文件在复制前已变化，请重新选择。")
+        remaining = before.st_size
+        while remaining:
+            data = original.read(min(1024 * 1024, remaining))
+            if not data:
+                raise ReadmeConflict("源文件在复制时已变化，请重新选择。")
+            target.write(data)
+            digest.update(data)
+            remaining -= len(data)
+        after = os.fstat(original.fileno())
+        if original.read(1) or (after.st_dev, *_stat_key(after)) != expected:
+            raise ReadmeConflict("源文件在复制时已变化，请重新选择。")
+    if _intake_snapshot_key(src) != expected:
+        raise ReadmeConflict("源文件在复制时被替换，请重新选择。")
+    return frozen, "sha256:" + digest.hexdigest(), expected
+
+
+def _install_frozen_copy(batch, frozen, target, expected_hash):
+    """排他写入，半成品和索引失败都随同一文件事务撤回。"""
+    created = None
+    digest = hashlib.sha256()
+    with frozen.open("rb") as source:
+        try:
+            with target.open("xb") as out:
+                created = os.fstat(out.fileno())
+                for data in iter(lambda: source.read(1024 * 1024), b""):
+                    out.write(data)
+                    digest.update(data)
+        finally:
+            if created is not None:
+                if not os.path.samestat(created, target.lstat()):
+                    raise OSError("目标文件被其他程序替换，已保留现场。")
+                batch.track_file(target)
+    if "sha256:" + digest.hexdigest() != expected_hash:
+        raise ReadmeConflict("已核对的副本发生变化，未保存至目标。")
 
 
 def _check_batch_targets(conn, task_ids, expected):
@@ -3854,7 +5762,7 @@ def create_task_record(
                                 sub_folder = '', content_hash = ?, mtime = ?, updated_at = ?
                             WHERE id = ?
                             """,
-                            (task_id, dest_path.name, rel_file, category, csig, round(st.st_mtime, 2), now_str, int(reuse_doc_id)),
+                            (task_id, dest_path.name, rel_file, category, csig, st.st_mtime, now_str, int(reuse_doc_id)),
                         )
                         _sync_fts_doc(conn, int(reuse_doc_id))
                         extracted_file_blobs = []
@@ -3902,7 +5810,7 @@ def create_task_record(
                         sf_clean,
                         ftype,
                         st.st_size,
-                        round(st.st_mtime, 2),
+                        st.st_mtime,
                         ext_text,
                         now_str,
                         now_str,
@@ -4087,7 +5995,7 @@ def create_archive_record(payload: Dict[str, Any], *,
                         category,
                         ftype,
                         st.st_size,
-                        round(st.st_mtime, 2),
+                        st.st_mtime,
                         ext_text,
                         json.dumps(tags, ensure_ascii=False),
                         now_str,
@@ -4162,7 +6070,7 @@ def append_files_to_archive(archive_id: int, files_list: List[Dict[str, Any]], n
                         a_row["category"],
                         ftype,
                         st.st_size,
-                        round(st.st_mtime, 2),
+                        st.st_mtime,
                         ext_text,
                         json.dumps(tags, ensure_ascii=False),
                         now_str,
@@ -4345,7 +6253,7 @@ def upsert_important_record(payload: Dict[str, Any], record_id: Optional[int] = 
                         rec_category,
                         ftype,
                         st.st_size,
-                        round(st.st_mtime, 2),
+                        st.st_mtime,
                         ext_text,
                         json.dumps(tags, ensure_ascii=False),
                         now_str,
@@ -4990,50 +6898,118 @@ def _move_detachments(conn, mappings, new_category):
                      (rel, snapshot, row["kind"], row["owner_id"]))
 
 
+def _reconcile_owned_doc_rel_path(conn, ws_root, row, folder_rel):
+    """Only repair a stale path inside its declared owner, with matching original bytes."""
+    old_rel = str(row["rel_path"] or "")
+    folder_rel = str(folder_rel or "").rstrip("/")
+    folder = ws_root / folder_rel
+    old_path = ws_root / old_rel
+    if (not folder_rel or folder.is_symlink() or not _is_safe_subpath(folder, ws_root)
+            or folder.resolve() == ws_root or not folder.is_dir()):
+        raise ReadmeConflict("资料包目录不可用，请备份后核对目录。")
+    if (old_rel.startswith(folder_rel + "/") and _is_safe_subpath(old_path, folder)
+            and old_path.is_file() and not old_path.is_symlink()):
+        return old_rel
+
+    old_parts, owner_parts = old_rel.split("/"), folder_rel.split("/")
+    signature = str(row["content_hash"] or "")
+    if (len(old_parts) < 4 or len(owner_parts) != 3 or old_parts[0] != owner_parts[0]
+            or any(x in ("", ".", "..") for x in old_parts) or not signature.startswith("sha256:")
+            or old_path.exists() or old_path.is_symlink()):
+        raise ReadmeConflict("资料包内有未能定位的附件，未更改原件。请核对备份后同步。")
+    candidate = folder.joinpath(*old_parts[3:])
+    rel = candidate.relative_to(ws_root).as_posix()
+    if (candidate.name != row["filename"] or candidate.is_symlink() or not _is_safe_subpath(candidate, folder)
+            or not candidate.is_file()
+            or conn.execute("SELECT 1 FROM documents WHERE rel_path=? AND id<>?", (rel, row["id"])).fetchone()
+            or _file_content_sig(candidate) != signature):
+        raise ReadmeConflict("资料包内有未能核对原件的附件，未移动。请核对后刷新。")
+    return rel
+
+
+def _repair_library_attachment_indexes(conn, ws_root):
+    """升级旧版已写坏的分类/路径；只改索引，不移动或覆盖原件。"""
+    for table, fk in (("archives", "archive_id"), ("important_records", "record_id")):
+        mismatches = conn.execute(f"""
+            SELECT d.id,d.filename,d.rel_path,d.content_hash,p.category AS owner_category,p.folder_rel_path
+              FROM documents d JOIN {table} p ON p.id=d.{fk}
+             WHERE p.folder_rel_path <> '' AND
+                    (d.category IS NOT p.category OR
+                     substr(d.rel_path,1,length(p.folder_rel_path)+1) <> p.folder_rel_path || '/')
+        """).fetchall()
+        blocked = 0
+        for row in mismatches:
+            try:
+                rel = _reconcile_owned_doc_rel_path(conn, ws_root, row, row["folder_rel_path"])
+            except ReadmeConflict:
+                blocked += 1
+                continue
+            conn.execute("UPDATE documents SET category=?,rel_path=? WHERE id=?",
+                         (row["owner_category"], rel, row["id"]))
+            _sync_fts_doc(conn, row["id"])
+        if blocked:
+            logger.warning("有 %d 条资料附件索引缺少可验证的原件，已保留未动，需核对资料库或备份。", blocked)
+
+
+def _rename_library_category_rows(conn, ws_root, scope, old_name, new_name, now, mappings):
+    table, fk = ("archives", "archive_id") if scope == "archive" else ("important_records", "record_id")
+    owners = conn.execute(f"SELECT id,folder_rel_path FROM {table} WHERE category=?", (old_name,)).fetchall()
+    for owner in owners:
+        old_folder = owner["folder_rel_path"] or ""
+        new_folder = _checked_category_path(ws_root, old_folder, mappings)
+        docs = conn.execute(
+            f"SELECT id,filename,rel_path,content_hash FROM documents WHERE {fk}=?", (owner["id"],)
+        ).fetchall()
+        for doc in docs:
+            rel = _reconcile_owned_doc_rel_path(conn, ws_root, doc, old_folder)
+            new_rel = _checked_category_path(ws_root, rel, mappings)
+            conn.execute(
+                "UPDATE documents SET category=?,rel_path=?,filename=?,updated_at=? WHERE id=?",
+                (new_name, new_rel, Path(new_rel).name, now, doc["id"]),
+            )
+            _sync_fts_doc(conn, doc["id"])
+        conn.execute(
+            f"UPDATE {table} SET category=?,folder_rel_path=?,updated_at=? WHERE id=?",
+            (new_name, new_folder, now, owner["id"]),
+        )
+
+
+@contextlib.contextmanager
+def _multi_category_move_transaction(ws_root, moves):
+    """先规划后核对关联与目标；数据库和磁盘的失败均回退全部已完成步骤。"""
+    with _SYNC_RUNNING_LOCK, DB_LOCK:
+        try:
+            with _IntakeBatch() as batch, db_conn() as conn:
+                if get_workspace_root() != ws_root:
+                    raise WorkspaceUnavailable("资料库已变更，请刷新后重试。")
+                planned = []
+                for scope, source, target in moves:
+                    if not _is_safe_subpath(source, ws_root) or not _is_safe_subpath(target, ws_root):
+                        raise ValueError("category path is outside current workspace")
+                    merge = target.exists()
+                    pairs = _plan_category_move(source, target)
+                    mappings = {a.relative_to(ws_root).as_posix(): b.relative_to(ws_root).as_posix() for a, b in pairs}
+                    planned.append((scope, source, target, merge, pairs, mappings))
+                conn.execute("BEGIN IMMEDIATE")
+                yield conn, {sc: mp for sc, _, _, _, _, mp in planned}
+                for _sc, _source, target, _merge, _pairs, mappings in planned:
+                    _move_detachments(conn, mappings, target.name)
+                for _sc, source, _target, merge, pairs, _mappings in planned:
+                    for src, dst in pairs:
+                        batch.move(src, dst)
+                    if merge:
+                        batch.remove_empty_category(source)
+                batch.commit(conn)
+        except IntakeWriteError as exc:
+            raise CategoryMoveError(str(exc)) from exc
+        except ValueError as exc:
+            raise CategoryMoveError("分类未改名或合并。请检查同名记录和目录状态，原件已保留。") from exc
+
+
 @contextlib.contextmanager
 def _category_move_transaction(ws_root, source, target):
-    """先规划、在未提交事务内验证所有唯一约束，再移动；失败按逆序回退。"""
-    with _SYNC_RUNNING_LOCK, DB_LOCK, db_conn() as conn:
-        moved = []
-        removed_keep = False
-        try:
-            if get_workspace_root() != ws_root:
-                raise WorkspaceUnavailable("资料库已变更，请刷新后重试。")
-            merge = target.exists()
-            pairs = _plan_category_move(source, target)
-            mappings = {a.relative_to(ws_root).as_posix(): b.relative_to(ws_root).as_posix() for a, b in pairs}
-            conn.execute("BEGIN IMMEDIATE")
-            yield conn, mappings
-            _move_detachments(conn, mappings, target.name)
-            for src, dst in pairs:
-                _move_category_entry(src, dst)
-                moved.append((src, dst))
-            if merge:
-                keep = source / ".gitkeep"
-                if keep.is_file() and not keep.is_symlink() and not keep.stat().st_size:
-                    keep.unlink()
-                    removed_keep = True
-                source.rmdir()
-            conn.commit()
-        except (OSError, sqlite3.Error, ValueError) as exc:
-            conn.rollback()
-            failed = False
-            for src, dst in reversed(moved):
-                try:
-                    src.parent.mkdir(exist_ok=True)
-                    _move_category_entry(dst, src)
-                except OSError:
-                    failed = True
-                    logger.exception("分类移动回退失败：%s -> %s", dst, src)
-            if removed_keep:
-                try:
-                    source.mkdir(exist_ok=True)
-                    (source / ".gitkeep").touch(exist_ok=False)
-                except OSError:
-                    failed = True
-            if failed:
-                raise CategoryMoveError("部分文件未能回退，请先核对原目录与目标目录，不要重复操作。") from exc
-            raise CategoryMoveError("分类未合并。请检查同名记录、文件占用和目录权限，原件已保留。") from exc
+    with _multi_category_move_transaction(ws_root, [("single", source, target)]) as (conn, mappings):
+        yield conn, mappings["single"]
 
 
 class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
@@ -5391,6 +7367,35 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
         except CategoryMoveError as e:
             self._send_json({"error": str(e), "code": "category_move_conflict"}, status=409)
 
+    def _staging_action_snapshot(self, body, ws_root):
+        tok = _staging_token(body.get("session_token"))
+        ws_id = _workspace_id(ws_root)
+        if not tok or body.get("workspace_id") != ws_id:
+            self._send_json({"error": "暂存会话或工作区已变化，请重新核对"}, status=409)
+            return None
+        with _STAGING_LOCK:
+            _prune_staging_sessions(time.time())
+            entry = _STAGING_SESSIONS.get((tok, ws_id))
+        if not entry or entry.get("closed"):
+            self._send_json({"error": "暂存会话已关闭或尚未同步"}, status=409)
+            return None
+        snapshot = _staging_snapshot(tok, ws_id, ws_root, entry)
+        if type(body.get("revision")) is not int or snapshot["revision"] != body["revision"] or snapshot["keys"] != body.get("keys"):
+            self._send_json({"error": "暂存清单或排序已变化，请重新核对"}, status=409)
+            return None
+        return snapshot
+
+    def _send_staging_zip(self, doc_ids: List[int], ws_root: Path) -> None:
+        items, missing = _resolve_staging_items([{"kind": "doc", "doc_id": n} for n in doc_ids], ws_root)
+        if missing:
+            self._send_json({"ok": False, "error": f"存在 {len(missing)} 份失效或已移动文件，已阻止打包以防漏件",
+                             "missing": missing}, status=400)
+            return
+        # Reuse the bounded-memory spool and chunked response used by other exports.
+        entries = [(Path(it["abs_path"]), (Path(it["filename"]).name,)) for it in items]
+        zip_name = f"暂存处打包_{datetime.now().strftime('%Y%m%d_%H%M')}.zip"
+        self._send_zip_export(entries, zip_name)
+
     def _send_zip_export(self, entries, download_name: str) -> None:
         if not entries:
             self._send_json({"error": "没有可下载的文件。"}, status=409)
@@ -5644,6 +7649,88 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
             self._send_json({"error": "需要输入局域网访问密码", "need_login": True}, status=401)
             return
 
+        if path == "/api/staging/capabilities":
+            self._send_json({"ok": True, **_staging_capabilities(self._is_localhost())})
+            return
+
+        if path == "/api/local/staging":
+            if not self._is_localhost():
+                self._send_json({"error": "原生暂存桥接仅限本机访问"}, status=403)
+                return
+            req_tok = _staging_token((qs.get("session") or [""])[0])
+            ws_id = (qs.get("workspace_id") or [""])[0]
+            if not req_tok or not ws_id:
+                self._send_json({"error": "必须提供有效的会话和工作区标识"}, status=400)
+                return
+            ws_root = get_workspace_root(cfg)
+            if ws_id != _workspace_id(ws_root):
+                self._send_json({"ok": False, "closed": True, "workspace_mismatch": True,
+                                 "session_token": req_tok, "workspace_id": ws_id,
+                                 "error": "工作区已切换，旧的暂存窗口不再可用"}, status=409)
+                return
+            with _STAGING_LOCK:
+                now = time.time()
+                _prune_staging_sessions(now)
+                entry = _STAGING_SESSIONS.get((req_tok, ws_id), {})
+                if entry and not entry.get("closed"):
+                    # A busy reader keeps its own basket alive, without incrementing the CAS revision.
+                    entry = dict(entry, ts=now)
+                    _STAGING_SESSIONS[(req_tok, ws_id)] = entry
+            self._send_json(_staging_snapshot(req_tok, ws_id, ws_root, entry))
+            return
+
+        staged_zip = re.fullmatch(r"/api/staging/zip/download/([0-9a-f]{32})", path)
+        if staged_zip:
+            ws_root = get_workspace_root(cfg)
+            ws_id = _workspace_id(ws_root)
+            with _STAGING_LOCK:
+                _prune_staging_zip_tickets(time.time())
+                ticket = _STAGING_ZIP_TICKETS.get(staged_zip[1])
+                if ticket and ticket["workspace_id"] == ws_id and ticket["client_ip"] == self.client_address[0]:
+                    _STAGING_ZIP_TICKETS.pop(staged_zip[1], None)
+                else:
+                    ticket = None
+            if ticket is None:
+                self._send_json({"error": "下载凭据失效，请回暂存处重新打包"}, status=409)
+                return
+            self._send_staging_zip(ticket["doc_ids"], ws_root)
+            return
+
+        m_prev_pdf = re.match(r"^/api/local/print/preview-pdf/([a-zA-Z0-9_-]+)$", path)
+        if m_prev_pdf:
+            if not self._is_localhost():
+                self._send_json({"error": "打印预览仅限本机访问"}, status=403)
+                return
+            ptok = m_prev_pdf.group(1)
+            try:
+                ent = _print_preview(ptok, _workspace_id(get_workspace_root(cfg)))
+                data = Path(ent["pdf_path"]).read_bytes()
+                if "sha256:" + hashlib.sha256(data).hexdigest() != ent["pdf_sha256"]:
+                    raise _PrintBlocked("preview_mismatch", "原稿 PDF 内容已变化，请重新生成。")
+            except _PrintBlocked as exc:
+                self._send_json(exc.payload, status=exc.status)
+                return
+            except OSError:
+                self._send_json({"error": "无法读取预览稿，请重新生成。"}, status=404)
+                return
+            self.send_response(200)
+            self.send_header("Cache-Control", "private, no-store")
+            self.send_header("Content-Type", "application/pdf")
+            self.send_header("Content-Disposition", "inline")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            with _STAGING_LOCK:
+                ent["viewed"] = True
+            return
+
+        if path == "/api/local/printers":
+            if not self._is_localhost():
+                self._send_json({"error": "批量打印仅限本机访问"}, status=403)
+                return
+            self._send_json(_list_cups_printers())
+            return
+
         if path == "/api/state-hash":
             with db_conn() as conn:
                 conn.execute("BEGIN")
@@ -5781,6 +7868,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                 "is_localhost": is_local,
                 "lan_url": f"http://{lan_ip_cached}:{cfg.get('port', 8090)}",
                 "workspace_root": str(ws_root) if can_edit else "",
+                "workspace_id": _workspace_id(ws_root),
                 "default_org_name": cfg.get("default_org_name", "县应急管理局"),
                 "lan_notice": cfg.get("lan_notice", ""),
                 "ai_configured": bool(cfg.get("ai_api_base")),
@@ -5893,25 +7981,25 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
             cat_filter = (qs.get("category") or [""])[0]
             q_filter = (qs.get("q") or [""])[0].strip().lower()
             ws_root = get_workspace_root(cfg)
-            with DB_LOCK:
-                with db_conn() as conn:
-                    doc_rows = conn.execute(f"SELECT {DOC_LIGHT_COLS} FROM documents WHERE archive_id IS NOT NULL ORDER BY id ASC").fetchall()
-                    docs = [serialize_doc_light(r, ws_root=ws_root) for r in doc_rows]
-                    docs_by_archive: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
-                    for _d in docs:
-                        if _d.get("archive_id"):
-                            docs_by_archive[int(_d["archive_id"])].append(_d)
-                    rows = conn.execute("SELECT * FROM archives ORDER BY is_pinned DESC, archive_date DESC, id DESC").fetchall()
-                    archives = []
-                    for r in rows:
-                        if cat_filter and r["category"] != cat_filter:
+            with db_conn() as conn:
+                conn.execute("BEGIN")
+                doc_rows = conn.execute(f"SELECT {DOC_LIGHT_COLS} FROM documents WHERE archive_id IS NOT NULL ORDER BY id ASC").fetchall()
+                docs = [serialize_doc_light(r, ws_root=ws_root) for r in doc_rows]
+                docs_by_archive: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
+                for _d in docs:
+                    if _d.get("archive_id"):
+                        docs_by_archive[int(_d["archive_id"])].append(_d)
+                rows = conn.execute("SELECT * FROM archives ORDER BY is_pinned DESC, archive_date DESC, id DESC").fetchall()
+                archives = []
+                for r in rows:
+                    if cat_filter and r["category"] != cat_filter:
+                        continue
+                    a_obj = serialize_archive(conn, r, preloaded_docs=docs, ws_root=ws_root, docs_by_archive=docs_by_archive)
+                    if q_filter:
+                        hay = f"{a_obj['title']} {a_obj['archive_date']} {a_obj['category']} {a_obj['notes_md']} {' '.join(a_obj['tags'])} {' '.join(f['filename'] for f in a_obj['files'])}".lower()
+                        if q_filter not in hay:
                             continue
-                        a_obj = serialize_archive(conn, r, preloaded_docs=docs, ws_root=ws_root, docs_by_archive=docs_by_archive)
-                        if q_filter:
-                            hay = f"{a_obj['title']} {a_obj['archive_date']} {a_obj['category']} {a_obj['notes_md']} {' '.join(a_obj['tags'])} {' '.join(f['filename'] for f in a_obj['files'])}".lower()
-                            if q_filter not in hay:
-                                continue
-                        archives.append(a_obj)
+                    archives.append(a_obj)
             self._send_json({"ok": True, "archives": archives, "categories": list_physical_categories(scope="archive")})
             return
 
@@ -5919,13 +8007,13 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
         if m_arch_detail:
             aid = int(m_arch_detail.group(1))
             ws_root = get_workspace_root(cfg)
-            with DB_LOCK:
-                with db_conn() as conn:
-                    row = conn.execute("SELECT * FROM archives WHERE id = ?", (aid,)).fetchone()
-                    if not row:
-                        self._send_json({"error": "资料存档包不存在"}, status=404)
-                        return
-                    a_obj = serialize_archive(conn, row, ws_root=ws_root)
+            with db_conn() as conn:
+                conn.execute("BEGIN")
+                row = conn.execute("SELECT * FROM archives WHERE id = ?", (aid,)).fetchone()
+                if not row:
+                    self._send_json({"error": "资料存档包不存在"}, status=404)
+                    return
+                a_obj = serialize_archive(conn, row, ws_root=ws_root)
             self._send_json({"ok": True, "archive": a_obj})
             return
 
@@ -5946,25 +8034,25 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
             cat_filter = (qs.get("category") or [""])[0]
             q_filter = (qs.get("q") or [""])[0].strip().lower()
             ws_root = get_workspace_root(cfg)
-            with DB_LOCK:
-                with db_conn() as conn:
-                    doc_rows = conn.execute(f"SELECT {DOC_LIGHT_COLS} FROM documents WHERE record_id IS NOT NULL ORDER BY id ASC").fetchall()
-                    docs = [serialize_doc_light(r, ws_root=ws_root) for r in doc_rows]
-                    docs_by_record: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
-                    for _d in docs:
-                        if _d.get("record_id"):
-                            docs_by_record[int(_d["record_id"])].append(_d)
-                    rows = conn.execute("SELECT * FROM important_records ORDER BY is_pinned DESC, sort_order ASC, id DESC").fetchall()
-                    records = []
-                    for r in rows:
-                        if cat_filter and r["category"] != cat_filter:
+            with db_conn() as conn:
+                conn.execute("BEGIN")
+                doc_rows = conn.execute(f"SELECT {DOC_LIGHT_COLS} FROM documents WHERE record_id IS NOT NULL ORDER BY id ASC").fetchall()
+                docs = [serialize_doc_light(r, ws_root=ws_root) for r in doc_rows]
+                docs_by_record: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
+                for _d in docs:
+                    if _d.get("record_id"):
+                        docs_by_record[int(_d["record_id"])].append(_d)
+                rows = conn.execute("SELECT * FROM important_records ORDER BY is_pinned DESC, sort_order ASC, id DESC").fetchall()
+                records = []
+                for r in rows:
+                    if cat_filter and r["category"] != cat_filter:
+                        continue
+                    r_obj = serialize_record(conn, r, preloaded_docs=docs, ws_root=ws_root, include_structured_preview=False, docs_by_record=docs_by_record)
+                    if q_filter:
+                        hay = f"{r_obj['title']} {r_obj['category']} {r_obj['content_md']} {' '.join(r_obj['tags'])} {' '.join(f['filename'] for f in r_obj['files'])}".lower()
+                        if q_filter not in hay:
                             continue
-                        r_obj = serialize_record(conn, r, preloaded_docs=docs, ws_root=ws_root, include_structured_preview=False, docs_by_record=docs_by_record)
-                        if q_filter:
-                            hay = f"{r_obj['title']} {r_obj['category']} {r_obj['content_md']} {' '.join(r_obj['tags'])} {' '.join(f['filename'] for f in r_obj['files'])}".lower()
-                            if q_filter not in hay:
-                                continue
-                        records.append(r_obj)
+                    records.append(r_obj)
             self._send_json({"ok": True, "important_records": records, "categories": list_physical_categories(scope="record")})
             return
 
@@ -5972,14 +8060,14 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
         if m_rec_detail:
             rid = int(m_rec_detail.group(1))
             ws_root = get_workspace_root(cfg)
-            with DB_LOCK:
-                with db_conn() as conn:
-                    row = conn.execute("SELECT * FROM important_records WHERE id = ?", (rid,)).fetchone()
-                    if not row:
-                        self._send_json({"error": "重要事项记录不存在"}, status=404)
-                        return
-                    r_obj = serialize_record(conn, row, ws_root=ws_root,
-                                             include_structured_preview=qs.get("light") != ["1"])
+            with db_conn() as conn:
+                conn.execute("BEGIN")
+                row = conn.execute("SELECT * FROM important_records WHERE id = ?", (rid,)).fetchone()
+                if not row:
+                    self._send_json({"error": "重要事项记录不存在"}, status=404)
+                    return
+                r_obj = serialize_record(conn, row, ws_root=ws_root,
+                                         include_structured_preview=qs.get("light") != ["1"])
             self._send_json({"ok": True, "record": r_obj})
             return
 
@@ -6335,21 +8423,21 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
             status_filter = (qs.get("status") or [""])[0]
             cat_filter = (qs.get("category") or [""])[0]
             ws_root = get_workspace_root(cfg)
-            with DB_LOCK:
-                with db_conn() as conn:
-                    doc_rows = conn.execute(f"SELECT {DOC_LIGHT_COLS} FROM documents ORDER BY id ASC").fetchall()
-                    docs = [serialize_doc_light(r, ws_root=ws_root) for r in doc_rows]
-                    docs_by_task: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
-                    for _d in docs:
-                        if _d.get("task_id"):
-                            docs_by_task[int(_d["task_id"])].append(_d)
-                    rows = conn.execute("SELECT * FROM tasks ORDER BY created_at DESC").fetchall()
-                    tasks = [
-                        serialize_task(conn, r, include_refs=False, preloaded_docs=docs, ws_root=ws_root, docs_by_task=docs_by_task)
-                        for r in rows
-                        if (not status_filter or r["status"] == status_filter)
-                        and (not cat_filter or r["category"] == cat_filter)
-                    ]
+            with db_conn() as conn:
+                conn.execute("BEGIN")
+                doc_rows = conn.execute(f"SELECT {DOC_LIGHT_COLS} FROM documents ORDER BY id ASC").fetchall()
+                docs = [serialize_doc_light(r, ws_root=ws_root) for r in doc_rows]
+                docs_by_task: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
+                for _d in docs:
+                    if _d.get("task_id"):
+                        docs_by_task[int(_d["task_id"])].append(_d)
+                rows = conn.execute("SELECT * FROM tasks ORDER BY created_at DESC").fetchall()
+                tasks = [
+                    serialize_task(conn, r, include_refs=False, preloaded_docs=docs, ws_root=ws_root, docs_by_task=docs_by_task)
+                    for r in rows
+                    if (not status_filter or r["status"] == status_filter)
+                    and (not cat_filter or r["category"] == cat_filter)
+                ]
 
             status_cn = {"pending": "待办", "in_progress": "进行中", "archived": "已完成(归档)"}
             if fmt == "md":
@@ -6682,6 +8770,52 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
             })
             return
 
+        if path in ("/api/staging/zip", "/api/staging/zip/prepare"):
+            ws_root = get_workspace_root(cfg)
+            ws_id = _workspace_id(ws_root)
+            doc_ids = _staging_doc_ids(body.get("doc_ids"))
+            if doc_ids is None:
+                self._send_json({"error": "请选择 1–200 个有效且不重复的库内文件"}, status=400)
+                return
+            preparing = path.endswith("/prepare")
+            if (preparing or "workspace_id" in body) and body.get("workspace_id") != ws_id:
+                self._send_json({"error": "工作区已变化，请重新选择文件"}, status=409)
+                return
+            if not preparing:
+                self._send_staging_zip(doc_ids, ws_root)
+                return
+            if body.get("session_token"):
+                if not self._is_localhost():
+                    self._send_json({"error": "局域网访问只能打包库内文件"}, status=403)
+                    return
+                snapshot = self._staging_action_snapshot(body, ws_root)
+                if snapshot is None:
+                    return
+                if snapshot["doc_ids"] != doc_ids:
+                    self._send_json({"error": "库内文件或排序已变化，请重新核对打包清单"}, status=409)
+                    return
+                count_external = sum(key.startswith("ext:") for key in snapshot["keys"])
+                if count_external and body.get("exclude_external") is not True:
+                    self._send_json({"error": "当前包含本机外部文件，需先确认本次仅打包库内文件",
+                                     "exclude_external_count": count_external}, status=409)
+                    return
+            specs = [{"kind": "doc", "doc_id": n} for n in doc_ids]
+            _, missing = _resolve_staging_items(specs, ws_root)
+            if missing:
+                self._send_json({"error": f"存在 {len(missing)} 份失效或已移动文件，已阻止打包以防漏件",
+                                 "missing": missing}, status=400)
+                return
+            with _STAGING_LOCK:
+                now = time.time()
+                _prune_staging_zip_tickets(now)
+                if len(_STAGING_ZIP_TICKETS) >= 256:
+                    _STAGING_ZIP_TICKETS.pop(next(iter(_STAGING_ZIP_TICKETS)))
+                ticket = uuid.uuid4().hex
+                _STAGING_ZIP_TICKETS[ticket] = {"doc_ids": doc_ids, "workspace_id": ws_id,
+                                                "client_ip": self.client_address[0], "expires": now + 120}
+            self._send_json({"ok": True, "download_url": "/api/staging/zip/download/" + ticket})
+            return
+
         if not can_edit:
             self._send_json({"error": "当前为【浏览与下载模式】，请点击右上角开启【主理人编辑模式】后再修改"}, status=403)
             return
@@ -6703,6 +8837,8 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/sync":
             stats = sync_filesystem(force=True)
+            if stats.get("recovery_pending"):
+                raise ReadmeConflict("存在需要核对的删除隔离回执，已暂停同步以保留记录。请在本机核对后重启工作台。")
             if stats.get("workspace_offline"):
                 raise WorkspaceUnavailable("同步期间资料库已断开，未清理原有记录。")
             spawned = check_and_spawn_all_recurring()
@@ -6714,65 +8850,412 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
             if not self._is_localhost():
                 self._send_json({"error": "仅限在工作台主机（127.0.0.1）上直接调起本机 WPS 或文件管理器，局域网同事请使用【下载】或【在线预览】"}, status=403)
                 return
+            origin = self.headers.get("Origin")
+            if (origin and origin != "http://" + (self.headers.get("Host") or "")) or self.headers.get("Sec-Fetch-Site") == "cross-site":
+                self._send_json({"ok": False, "error": "仅工作台同源页面或本机原生窗口可发起打开"}, status=403)
+                return
             ws_root = get_workspace_root(cfg)
+            binding = _WORKSPACE_BINDING
             target_type = body.get("type") or "file"
+            if target_type not in ("file", "folder"):
+                self._send_json({"ok": False, "error": "无法识别打开方式"}, status=400)
+                return
             rel_path = str(body.get("rel_path") or "").strip()
-            target_abs = (ws_root / rel_path).resolve()
-            if not _is_safe_subpath(target_abs, ws_root) or not target_abs.exists():
-                self._send_json({"error": f"本地路径不存在或越界: {target_abs}"}, status=404)
+            staging_key = body.get("staging_key", "")
+            if not isinstance(staging_key, str) or (staging_key and (
+                not staging_key.startswith("ext:") or len(staging_key) > 4100 or rel_path or "doc_id" in body
+            )):
+                self._send_json({"ok": False, "error": "请使用一种有效的文件引用"}, status=400)
+                return
+            if "doc_id" in body:
+                raw_id = body.get("doc_id")
+                if target_type != "file" or isinstance(raw_id, bool) or not isinstance(raw_id, (str, int)):
+                    self._send_json({"ok": False, "error": "无效的文件编号"}, status=400)
+                    return
+                text_id = str(raw_id)
+                if not re.fullmatch(r"[1-9][0-9]{0,18}", text_id) or int(text_id) > (1 << 63) - 1:
+                    self._send_json({"ok": False, "error": "无效的文件编号"}, status=400)
+                    return
+                with db_conn() as conn:
+                    row = conn.execute("SELECT rel_path FROM documents WHERE id = ?", (int(text_id),)).fetchone()
+                rel_path = str(row["rel_path"] or "") if row else ""
+                if not rel_path:
+                    self._send_json({"ok": False, "error": "文件不存在或已移动，请刷新后重试"}, status=404)
+                    return
+            skey = None
+            entry = None
+            identity = ()
+            if staging_key:
+                req_tok = _staging_token(body.get("session_token"))
+                ws_id = _workspace_id(ws_root)
+                revision = body.get("expected_revision")
+                if not req_tok or body.get("workspace_id") != ws_id or type(revision) is not int or revision < 1:
+                    self._send_json({"ok": False, "error": "暂存会话、工作区或版本无效，请刷新暂存处"}, status=409)
+                    return
+                skey = (req_tok, ws_id)
+                with _STAGING_LOCK:
+                    _prune_staging_sessions(time.time())
+                    entry = _STAGING_SESSIONS.get(skey)
+                    specs = list(entry.get("specs") or []) if entry else []
+                if not entry or entry.get("closed"):
+                    self._send_json({"ok": False, "error": "暂存会话已关闭，未打开原件"}, status=410)
+                    return
+                if entry.get("revision") != revision:
+                    self._send_json({"ok": False, "error": "暂存清单已更新，请刷新核对后再试"}, status=409)
+                    return
+                matched = next((sp for sp in specs if sp.get("kind") == "external" and _staging_key(sp) == staging_key), None)
+                if not matched:
+                    self._send_json({"ok": False, "error": "该本机外部文件不在当前暂存清单中"}, status=404)
+                    return
+                target_abs = Path(matched["abs_path"])
+                if not _is_visible_local_open_path(target_abs):
+                    self._send_json({"ok": False, "error": "不能从暂存处直接访问工作台内部目录"}, status=404)
+                    return
+                try:
+                    identity = _external_open_identity(target_abs)
+                    if identity != matched.get("open_identity"):
+                        raise OSError("recorded identity changed")
+                except (OSError, ValueError, RuntimeError):
+                    self._send_json({"ok": False, "error": "外部原件已修改、替换或移走，请移出后重新拖入"}, status=409)
+                    return
+            else:
+                if target_type == "file" and not rel_path:
+                    self._send_json({"ok": False, "error": "没有可打开的文件，请先刷新列表"}, status=400)
+                    return
+                try:
+                    target_abs = (ws_root / rel_path).resolve()
+                    valid = _is_safe_subpath(target_abs, ws_root) and _is_visible_local_open_path(target_abs, ws_root) and (
+                        target_abs.is_file() if target_type == "file" else
+                        (target_abs.is_dir() or target_abs.is_file())
+                    )
+                except (OSError, ValueError, RuntimeError):
+                    valid = False
+                if not valid:
+                    self._send_json({"ok": False, "error": "本地文件或目录不存在、已移动或不在可打开的资料范围内"}, status=404)
+                    return
+            if target_type == "file" and target_abs.suffix.lower() not in (
+                _EXTERNAL_PREVIEW_EXTS if skey else _LIBRARY_OPEN_EXTS
+            ):
+                self._send_json({"ok": False, "error": "此文件类型不会交给系统直接打开，请定位所在目录后手动处理",
+                                 "can_reveal": True}, status=415)
                 return
 
-            launched_cmd = ""
-            try:
+            preview_claim = None
+            launch_path = target_abs
+            if skey and target_type == "file":
+                try:
+                    launch_path, preview_claim = _prepare_external_open_copy(target_abs, identity)
+                except ValueError as exc:
+                    self._send_json({"ok": False, "error": str(exc), "can_reveal": True}, status=422)
+                    return
+                except (OSError, RuntimeError):
+                    self._send_json({"ok": False, "error": "外部原件已改动或不可读取，请核对后重新暂存"}, status=409)
+                    return
+
+            def _spawn_detached(cmd: List[str]) -> None:
+                kw: Dict[str, Any] = {
+                    "stdin": subprocess.DEVNULL,
+                    "stdout": subprocess.DEVNULL,
+                    "stderr": subprocess.DEVNULL,
+                    "close_fds": True,
+                }
+                if os.name != "nt":
+                    kw["start_new_session"] = True
+                proc = subprocess.Popen(cmd, **kw)
+                threading.Thread(target=proc.wait, daemon=True, name="local-open-reaper").start()
+
+            def _launch_local() -> str:
                 if sys.platform == "win32" or os.name == "nt":
                     if target_type == "folder":
-                        if target_abs.is_file():
-                            subprocess.Popen(["explorer", "/select,", str(target_abs)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                            launched_cmd = f"explorer /select, {target_abs}"
-                        else:
-                            os.startfile(str(target_abs))  # type: ignore[attr-defined]
-                            launched_cmd = f"startfile {target_abs}"
-                    else:
-                        os.startfile(str(target_abs))  # type: ignore[attr-defined]
-                        launched_cmd = f"startfile {target_abs}"
-                elif sys.platform == "darwin":
-                    if target_type == "folder" and target_abs.is_file():
-                        subprocess.Popen(["open", "-R", str(target_abs)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                        launched_cmd = f"open -R {target_abs}"
-                    else:
-                        subprocess.Popen(["open", str(target_abs)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                        launched_cmd = f"open {target_abs}"
-                elif target_type == "folder" or target_abs.is_dir():
-                    folder_to_open = target_abs if target_abs.is_dir() else target_abs.parent
-                    for fm in ("peony", "caja", "dde-file-manager", "nautilus", "xdg-open"):
+                        cmd = (["explorer", "/select,", str(target_abs)] if skey or target_abs.is_file()
+                               else ["explorer", str(target_abs)])
+                        _spawn_detached(cmd)
+                        return "explorer"
+                    os.startfile(str(launch_path))  # type: ignore[attr-defined]
+                    return "startfile"
+                if sys.platform == "darwin":
+                    _spawn_detached((["open", "-R"] if target_type == "folder" and target_abs.is_file() else ["open"])
+                                    + [str(launch_path)])
+                    return "open"
+                if target_type == "folder":
+                    folder = target_abs.parent if skey or target_abs.is_file() else target_abs
+                    managers = ["peony", "caja", "dde-file-manager", "nautilus"]
+                    for fm in managers if skey else managers + ["xdg-open"]:
                         if shutil.which(fm):
-                            subprocess.Popen([fm, str(folder_to_open)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                            launched_cmd = f"{fm} {folder_to_open}"
-                            break
-                else:
-                    ext = target_abs.suffix.lower()
-                    candidates = ["wps", "xdg-open"]
-                    if ext in (".xlsx", ".xls", ".csv", ".et"):
-                        candidates = ["et", "wps", "xdg-open"]
-                    elif ext in (".pptx", ".ppt", ".dps"):
-                        candidates = ["wpp", "wps", "xdg-open"]
-                    elif ext in IMAGE_EXTS or ext in AUDIO_EXTS or ext in VIDEO_EXTS or ext in (".pdf", ".ofd"):
-                        candidates = ["xdg-open", "wps"]
-                    for app in candidates:
-                        if shutil.which(app):
-                            subprocess.Popen([app, str(target_abs)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                            launched_cmd = f"{app} {target_abs}"
-                            break
-            except Exception as e:
-                self._send_json({"ok": False, "error": f"调起本地应用异常: {e}", "abs_path": str(target_abs)}, status=500)
-                return
+                            _spawn_detached([fm, str(folder)])
+                            return fm
+                    return ""
+                ext = launch_path.suffix.lower()
+                candidates = ["wps", "xdg-open"]
+                if ext in (".xlsx", ".xls", ".csv", ".et", ".ods"):
+                    candidates = ["et", "wps", "xdg-open"]
+                elif ext in (".pptx", ".ppt", ".dps", ".odp"):
+                    candidates = ["wpp", "wps", "xdg-open"]
+                elif ext in _LOCAL_RASTER_EXTS or ext in AUDIO_EXTS or ext in VIDEO_EXTS or ext in (".pdf", ".ofd"):
+                    candidates = ["xdg-open", "wps"]
+                for app in candidates:
+                    if shutil.which(app):
+                        _spawn_detached([app, str(launch_path)])
+                        return app
+                return ""
 
+            launched_cmd = ""
+            launch_error = None
+            try:
+                # Revalidate immediately before launching. The external viewer gets
+                # the bounded copy, so subsequent path replacement cannot change what it opens.
+                guard = _STAGING_LOCK if skey else contextlib.nullcontext()
+                with guard:
+                    if binding != _WORKSPACE_BINDING or get_workspace_root() != ws_root:
+                        raise _LocalOpenChanged("工作区已切换，未打开文件")
+                    if skey:
+                        current_entry = _STAGING_SESSIONS.get(skey)
+                        # A same-revision heartbeat renews the lease without changing membership.
+                        if (not current_entry or current_entry.get("closed") or current_entry.get("revision") != revision
+                                or matched not in (current_entry.get("specs") or [])):
+                            raise _LocalOpenChanged("暂存清单已更新或关闭，未打开文件")
+                        try:
+                            if _external_open_identity(target_abs) != identity:
+                                raise OSError("source changed")
+                        except (OSError, ValueError, RuntimeError):
+                            raise _LocalOpenChanged("外部原件已修改、替换或移走，请重新暂存") from None
+                    if preview_claim is not None:
+                        try:
+                            if _local_open_stat_key(_external_preview_node(launch_path)) != preview_claim.fingerprint:
+                                raise OSError("preview snapshot changed")
+                        except OSError:
+                            raise _LocalOpenChanged("临时预览副本已变化，未打开；请重试") from None
+                    launched_cmd = _launch_local()
+            except (_LocalOpenChanged, WorkspaceUnavailable) as e:
+                launch_error = (409, str(e))
+            except Exception as e:
+                launch_error = (500, f"调起本地应用异常: {e}")
+            finally:
+                if preview_claim is not None:
+                    _finish_external_preview(launch_path, preview_claim, bool(launched_cmd))
+
+            if launch_error:
+                self._send_json({"ok": False, "error": launch_error[1]}, status=launch_error[0])
+                return
             self._send_json({
                 "ok": True,
                 "launched": bool(launched_cmd),
-                "command": launched_cmd or "未检测到桌面图形启动器，可手动复制本机路径",
+                "preview_copy": bool(preview_claim and launched_cmd),
+                "expires_in_seconds": _EXTERNAL_PREVIEW_SECONDS if preview_claim and launched_cmd else None,
+                "command": launched_cmd or "未检测到桌面图形启动器，可手动在文件管理器中定位",
                 "abs_path": str(target_abs),
             })
+            return
+
+        if path == "/api/local/staging/sync":
+            if not self._is_localhost():
+                self._send_json({"error": "原生暂存同步仅限本机访问"}, status=403)
+                return
+            tok = _staging_token(body.get("session_token"))
+            ws_id = body.get("workspace_id")
+            if not tok or not isinstance(ws_id, str) or len(ws_id) > 64 or not ws_id:
+                self._send_json({"error": "必须提供有效的会话和工作区标识"}, status=400)
+                return
+            ws_root = get_workspace_root(cfg)
+            closed = body.get("closed") is True
+            if ws_id != _workspace_id(ws_root) and not closed:
+                self._send_json({"ok": False, "closed": True, "workspace_mismatch": True,
+                                 "session_token": tok, "workspace_id": ws_id, "error": "工作区已切换"}, status=409)
+                return
+            # 浏览器仅可在工作台同源提交。外部绝对路径只能由本机原生窗口加入。
+            origin = self.headers.get("Origin")
+            fetch_site = self.headers.get("Sec-Fetch-Site")
+            if (origin and origin != "http://" + (self.headers.get("Host") or "")) or fetch_site == "cross-site":
+                self._send_json({"error": "仅工作台同源页面或本机原生窗口可同步暂存"}, status=403)
+                return
+            expected = body.get("expected_revision", 0)
+            mid = _staging_token(body.get("mutation_id")) if "mutation_id" in body else ""
+            if not closed and (type(expected) is not int or expected < 0 or ("mutation_id" in body and not mid)):
+                self._send_json({"error": "暂存修订号或操作标识无效"}, status=400)
+                return
+            req_sig = ""
+            ops = []
+            missing = None
+            problem = ""
+            fresh_physical = None
+            if not closed:
+                req_sig = hashlib.sha256(json.dumps({k: v for k, v in body.items() if k != "expected_revision"},
+                                                    sort_keys=True, ensure_ascii=True).encode("ascii")).hexdigest()
+                ops, missing, problem = _staging_mutation(body, ws_root, not origin and not fetch_site)
+                add_kinds = {op[1]["kind"] for op in (ops or []) if op[0] == "add"}
+                if add_kinds:
+                    with _STAGING_LOCK:
+                        prior = _STAGING_SESSIONS.get((tok, ws_id), {})
+                        prior_specs = list(prior.get("specs") or []) if prior.get("revision", 0) == expected else []
+                    if any(any(x["kind"] != kind for kind in add_kinds) for x in prior_specs):
+                        resolved, _ = _resolve_staging_items(prior_specs, ws_root, allow_external=True)
+                        fresh_physical = {x["key"]: os.path.normcase(x["abs_path"]) for x in resolved}
+            now_ts = time.time()
+            skey = (tok, ws_id)
+            status, message = 200, ""
+            mutation_ids = {}
+            with _STAGING_LOCK:
+                _prune_staging_sessions(now_ts)
+                prev = _STAGING_SESSIONS.get(skey, {})
+                rev = int(prev.get("revision") or 0)
+                if closed and prev.get("closed"):
+                    entry = prev
+                elif closed:
+                    entry = {"specs": [], "revision": rev + 1, "clear_revision": rev + 1,
+                             "closed": True, "ts": now_ts, "mutation_ids": {}}
+                    if prev or len(_STAGING_SESSIONS) < _STAGING_MAX_SESSIONS:
+                        _STAGING_SESSIONS[skey] = entry
+                elif prev.get("closed"):
+                    entry = prev
+                    status, message = 410, "该窗口的暂存会话已关闭，未接受迟到请求"
+                elif mid and mid in (prev.get("mutation_ids") or {}):
+                    entry = prev
+                    if prev["mutation_ids"][mid] != req_sig:
+                        status, message = 400, "同一操作标识不能用于不同的暂存操作"
+                elif not prev and expected > 0:
+                    entry = {"closed": True}
+                    status, message = 410, "服务端的暂存会话已过期或重启，请刷新工作台"
+                elif expected != rev:
+                    entry = prev
+                    status, message = 409, "暂存清单已被另一端更新，请重新核对当前清单"
+                elif problem:
+                    entry = prev
+                    status, message = 422, problem
+                elif not prev and len(_STAGING_SESSIONS) >= _STAGING_MAX_SESSIONS:
+                    entry = prev
+                    status, message = 429, "暂存会话已满，请关闭不再使用的窗口后重试"
+                else:
+                    source = prev.get("specs") or []
+                    if fresh_physical is not None:
+                        source = [dict(x, physical_path=fresh_physical.get(_staging_key(x))) for x in source]
+                    next_specs, cleared = _apply_staging_operations(source, ops)
+                    if len(next_specs) > _STAGING_MAX_ITEMS:
+                        entry = prev
+                        status, message = 422, f"暂存处最多可放 {_STAGING_MAX_ITEMS} 份文件，请先移出部分文件"
+                    else:
+                        mutation_ids = dict(prev.get("mutation_ids") or {})
+                        if mid:
+                            mutation_ids[mid] = req_sig
+                            if len(mutation_ids) > 128:
+                                mutation_ids.pop(next(iter(mutation_ids)))
+                        new_revision = rev + 1
+                        entry = {"specs": next_specs, "revision": new_revision,
+                                 "clear_revision": new_revision if cleared else int(prev.get("clear_revision") or 0),
+                                 "closed": False, "ts": now_ts, "mutation_ids": mutation_ids}
+                        _STAGING_SESSIONS[skey] = entry
+            snap = _staging_snapshot(tok, ws_id, ws_root, entry)
+            if status != 200:
+                snap.update(ok=False, error=message, conflict=status == 409)
+                if status == 422 and missing:
+                    snap["rejected"] = missing
+            self._send_json(snap, status=status)
+            return
+
+        if path == "/api/local/resolve-paths":
+            if not self._is_localhost():
+                self._send_json({"error": "仅限本机桌面窗口调用"}, status=403)
+                return
+            ws_root = get_workspace_root(cfg)
+            raw_ids = body.get("doc_ids") if isinstance(body, dict) else []
+            items, missing = _resolve_staging_items([{"kind": "doc", "doc_id": x} for x in (raw_ids or [])], ws_root)
+            self._send_json({"ok": True, "paths": [x["abs_path"] for x in items], "missing": missing})
+            return
+
+        if path == "/api/local/tray/ready":
+            if not self._is_localhost():
+                self._send_json({"error": "仅限本机调用"}, status=403)
+                return
+            tok = _staging_token(body.get("session_token"))
+            ws_id = body.get("workspace_id")
+            if not tok or ws_id != _workspace_id(get_workspace_root(cfg)):
+                self._send_json({"ok": False, "error": "原生窗口关联的暂存会话已变化"}, status=409)
+                return
+            status = _TRAY_LAUNCHER.acknowledge(
+                (tok, ws_id), body.get("launch_id"), body.get("pid"), body.get("toolkit"),
+            )
+            payload = {"ok": True} if status == 200 else {"ok": False, "error": "未找到对应的本次原生启动"}
+            self._send_json(payload, status=status)
+            return
+
+        if path == "/api/local/tray/launch":
+            if not self._is_localhost():
+                self._send_json({"error": "原生悬浮窗仅限工作台本机使用"}, status=403)
+                return
+            tok = _staging_token(body.get("session_token"))
+            ws_id = body.get("workspace_id")
+            if not tok or ws_id != _workspace_id(get_workspace_root(cfg)):
+                self._send_json({"ok": False, "ready": False, "error": "暂存会话或工作区无效，请刷新工作台"}, status=400)
+                return
+            if not _staging_capabilities(True)["native_tray"]:
+                self._send_json({"ok": False, "ready": False,
+                                 "error": "当前没有可用的 Linux 图形桌面，暂存仍可在网页使用并下载 ZIP"}, status=400)
+                return
+            port = self.server.server_address[1] if hasattr(self.server, "server_address") else int(cfg.get("port") or 8090)
+            skey = (tok, ws_id)
+
+            def still_open():
+                with _STAGING_LOCK:
+                    return not _STAGING_SESSIONS.get(skey, {}).get("closed")
+
+            status, result = _TRAY_LAUNCHER.launch(
+                skey, [sys.executable, str(BASE_DIR / "gw_tray.py"), "--port", str(port),
+                       "--session", tok, "--workspace", ws_id], still_open,
+            )
+            self._send_json(result, status=status)
+            return
+
+        if path == "/api/local/clipboard-files":
+            if not self._is_localhost():
+                self._send_json({"error": "系统剪贴板仅限本机访问"}, status=403)
+                return
+            caps = _staging_capabilities(True)
+            if not caps["clipboard_files"]:
+                self._send_json({"error": "当前桌面不支持文件剪贴板，可下载 ZIP 或使用已连接的原生拖放"}, status=400)
+                return
+            ws_root = get_workspace_root(cfg)
+            snap = self._staging_action_snapshot(body, ws_root)
+            if snap is None:
+                return
+            if snap["missing"] or not snap["items"]:
+                self._send_json({"error": "暂存处为空，或有失效文件；未复制不完整清单",
+                                 "missing": snap["missing"]}, status=409)
+                return
+            uris = [Path(it["abs_path"]).as_uri() for it in snap["items"]]
+            copied = False
+            commands = []
+            if os.environ.get("WAYLAND_DISPLAY") and shutil.which("wl-copy"):
+                commands.append((["wl-copy", "--type", "text/uri-list"], ("\r\n".join(uris) + "\r\n").encode("utf-8")))
+            if os.environ.get("DISPLAY") and shutil.which("xclip"):
+                commands.append((["xclip", "-selection", "clipboard", "-t", "x-special/gnome-copied-files"],
+                                 ("copy\n" + "\n".join(uris)).encode("utf-8")))
+            for cmd, data in commands:
+                try:
+                    proc = subprocess.run(cmd, input=data, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2)
+                    if proc.returncode == 0:
+                        copied = True
+                        break
+                except (OSError, subprocess.SubprocessError):
+                    continue
+            self._send_json({
+                "ok": copied, "copied": len(uris) if copied else 0,
+                "message": f"已复制 {len(uris)} 个文件，可在支持文件粘贴的软件中使用" if copied else "写入文件剪贴板失败，请用原生拖放或下载 ZIP",
+            }, status=200 if copied else 503)
+            return
+
+        if path in ("/api/local/print/preflight", "/api/local/print/convert-preview",
+                    "/api/local/print", "/api/local/print/status"):
+            if not self._is_localhost():
+                self._send_json({"error": "打印和作业回执仅限工作台本机访问。"}, status=403)
+                return
+            try:
+                payload = _print_api(path, body, get_workspace_root(cfg))
+            except _PrintBlocked as exc:
+                self._send_json(exc.payload, status=exc.status)
+                return
+            except (OSError, sqlite3.Error, subprocess.SubprocessError):
+                self._send_json({"ok": False, "error": "读取文件、转换或保存回执失败。若已提交，请查批次回执和系统队列，勿重复打印。"}, status=503)
+                return
+            self._send_json(payload)
             return
 
         if path == "/api/docs/save-text":
@@ -7016,7 +9499,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                             sf_val,
                             ftype,
                             st.st_size,
-                            round(st.st_mtime, 2),
+                            st.st_mtime,
                             ext_text,
                             json.dumps(["国标公文", "GB/T9704"], ensure_ascii=False),
                             now_str,
@@ -7146,114 +9629,118 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
         m_tcopy = re.match(r"^/api/tasks/(\d+)/copy-doc$", path)
         if m_tcopy:
             task_id = int(m_tcopy.group(1))
-            src_doc_id = body.get("source_doc_id")
-            if not src_doc_id or not str(src_doc_id).isdigit():
-                self._send_json({"error": "请指定有效的 source_doc_id"}, status=400)
-                return
-            raw_sf = str(body.get("sub_folder") or "").strip()
-            sub_folder_clean = sanitize_filename(raw_sf) if raw_sf else ""
+            raw_id = body.get("source_doc_id")
+            if not re.fullmatch(r"[0-9]{1,19}", str(raw_id or "")):
+                raise IntakeError("请指定有效的源文件。", 400)
+            src_id = int(raw_id)
+            if not 0 < src_id <= 9223372036854775807:
+                raise IntakeError("请指定有效的源文件。", 400)
+            raw_folder = str(body.get("sub_folder") or "").strip()
+            sub_folder = sanitize_filename(raw_folder) if raw_folder else ""
             target_role = str(body.get("role") or body.get("doc_role") or "draft").strip() or "draft"
             ws_root = get_workspace_root(cfg)
-            now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            with db_conn() as conn:
+                src_row = conn.execute("SELECT rel_path,filename FROM documents WHERE id=?", (src_id,)).fetchone()
+                if src_row is None:
+                    raise IntakeError("源文档不存在。", 404)
+                if not conn.execute("SELECT 1 FROM tasks WHERE id=?", (task_id,)).fetchone():
+                    raise IntakeError("目标事项不存在。", 404)
+            src_abs = ws_root / src_row["rel_path"]
+            if not _is_safe_subpath(src_abs, ws_root) or src_abs.resolve() != src_abs or not src_abs.is_file():
+                raise IntakeError("源物理文件不存在或已变更。", 404)
 
-            with DB_LOCK:
-                with db_conn() as conn:
-                    t_row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
-                    if not t_row:
-                        self._send_json({"error": "目标事项不存在"}, status=404)
-                        return
-                    src_row = conn.execute("SELECT * FROM documents WHERE id = ?", (int(src_doc_id),)).fetchone()
-                    if not src_row:
-                        self._send_json({"error": "源文档不存在"}, status=404)
-                        return
-                    src_abs = ws_root / src_row["rel_path"]
-                    if not _is_safe_subpath(src_abs, ws_root) or not src_abs.is_file():
-                        self._send_json({"error": "源物理文件不存在"}, status=404)
-                        return
-                    task_folder = ws_root / t_row["folder_rel_path"]
-                    target_dir = (task_folder / sub_folder_clean) if sub_folder_clean else task_folder
-                    if not _is_safe_subpath(target_dir, task_folder):
-                        self._send_json({"error": "非法子文件夹名称"}, status=400)
-                        return
-                    target_dir.mkdir(parents=True, exist_ok=True)
-                    if sub_folder_clean:
-                        gk = target_dir / ".gitkeep"
-                        if not gk.exists():
-                            try:
-                                gk.write_text("", encoding="utf-8")
-                            except Exception:
-                                pass
-                    raw_bytes = src_abs.read_bytes()
-                    # 同名同内容的来文不能被改成旧稿；再次引用已存在的副本也不另建一份。
-                    counter = 1
-                    while True:
-                        dest_path = _safe_destination(target_dir, task_attachment_name(src_row["filename"]), counter if counter > 1 else None)
-                        if not dest_path.exists():
+            try:
+                with tempfile.TemporaryDirectory(prefix="gw_copy_doc_") as temp:
+                    frozen, digest, expected = _freeze_copy_doc_source(src_abs, Path(temp))
+                    # 快照是原件这一版本的唯一来源；在锁外解析，避免阻塞同步和其他写入。
+                    extracted_text, file_type = extract_document_text(frozen)
+                    # 某些媒体没有可提取正文，解析器用文件名构造标签；别把内部临时名暴露为索引。
+                    for prefix in ("【矢量图片文件：", "【影像图片文件：", "【录音音频文件：", "【视频影像文件："):
+                        if file_type.startswith(("现场照片/图片", "录音音频", "视频影像")) and extracted_text.startswith(prefix + frozen.stem):
+                            extracted_text = prefix + src_abs.stem + extracted_text[len(prefix + frozen.stem):]
                             break
-                        counter += 1
-                        rel = dest_path.relative_to(ws_root).as_posix()
-                        prior = conn.execute(
-                            f"SELECT {DOC_LIGHT_COLS} FROM documents WHERE rel_path=?", (rel,)).fetchone()
-                        if (prior and prior["task_id"] == task_id and prior["doc_role"] == target_role
-                                and dest_path.is_file() and dest_path.stat().st_size == len(raw_bytes)
-                                and dest_path.read_bytes() == raw_bytes):
-                            self._send_json({"ok": True, "already_present": True,
-                                             "document": serialize_doc_light(prior, ws_root=ws_root),
-                                             "task": serialize_task(conn, t_row, include_refs=False, ws_root=ws_root)})
-                            return
-                    shutil.copy2(str(src_abs), str(dest_path))
-                    st = dest_path.stat()
-                    csig = _bytes_content_sig(raw_bytes)
-                    rel_file = str(dest_path.relative_to(ws_root)).replace("\\", "/")
-                    d_cur = conn.execute(
-                        """
-                        INSERT INTO documents (
-                            task_id, archive_id, record_id, filename, rel_path, category, doc_role, sub_folder,
-                            file_type, file_size, mtime, extracted_text,
-                            tags_json, is_starred, is_pinned, created_at, updated_at, content_hash
-                        ) VALUES (?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?)
-                        ON CONFLICT(rel_path) DO UPDATE SET
-                            task_id=excluded.task_id,
-                            doc_role=excluded.doc_role,
-                            sub_folder=excluded.sub_folder,
-                            file_size=excluded.file_size,
-                            mtime=excluded.mtime,
-                            extracted_text=excluded.extracted_text,
-                            content_hash=excluded.content_hash,
-                            updated_at=excluded.updated_at
-                        """,
-                        (
-                            task_id,
-                            dest_path.name,
-                            rel_file,
-                            t_row["category"],
-                            target_role,
-                            sub_folder_clean,
-                            src_row["file_type"] or "",
-                            st.st_size,
-                            round(st.st_mtime, 2),
-                            src_row["extracted_text"] or "",
-                            src_row["tags_json"] or "[]",
-                            now_str,
-                            now_str,
-                            csig,
-                        ),
-                    )
-                    new_did = int(d_cur.lastrowid)
-                    _sync_fts_doc(conn, new_did)
-                    write_task_readme_file(conn, task_id)
-                    conn.commit()
-                    u_doc = serialize_doc_light(
-                        conn.execute(f"SELECT {DOC_LIGHT_COLS} FROM documents WHERE id = ?", (new_did,)).fetchone(),
-                        ws_root=ws_root,
-                    )
-                    u_task = serialize_task(
-                        conn,
-                        conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone(),
-                        include_refs=False,
-                        ws_root=ws_root,
-                    )
-            self._send_json({"ok": True, "document": u_doc, "task": u_task})
+                    if file_type.startswith("附件(") and extracted_text == f"[附件文件：{frozen.name}]":
+                        extracted_text = f"[附件文件：{src_abs.name}]"
+                    snapshot_size = frozen.stat().st_size
+                    with _SYNC_RUNNING_LOCK, DB_LOCK, _IntakeBatch() as batch, db_conn() as conn:
+                        if get_workspace_root() != ws_root:
+                            raise WorkspaceUnavailable("资料库已切换，未复制。")
+                        conn.execute("BEGIN IMMEDIATE")
+                        current = conn.execute(
+                            "SELECT rel_path,filename,tags_json FROM documents WHERE id=?", (src_id,)
+                        ).fetchone()
+                        task = conn.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+                        if current is None or current["rel_path"] != src_row["rel_path"] or current["filename"] != src_row["filename"]:
+                            raise ReadmeConflict("源文件记录已变化，请刷新后重新选择。")
+                        if _intake_snapshot_key(src_abs) != expected:
+                            raise ReadmeConflict("源文件有新保存，未复制旧稿。请重新发起复制。")
+                        if task is None or not task["folder_rel_path"]:
+                            raise ReadmeConflict("目标事项或目录已变化，请刷新后重试。")
+                        task_folder = ws_root / task["folder_rel_path"]
+                        dest_dir = task_folder / sub_folder if sub_folder else task_folder
+                        if (task_folder == ws_root or not _is_safe_subpath(task_folder, ws_root)
+                                or task_folder.resolve() != task_folder or not task_folder.is_dir()
+                                or dest_dir.is_symlink() or dest_dir.resolve() != dest_dir
+                                or not _is_safe_subpath(dest_dir, task_folder)):
+                            raise ReadmeConflict("目标目录已移走或是链接，未复制。")
+                        batch.directory(dest_dir)
+                        if sub_folder:
+                            placeholder = dest_dir / ".gitkeep"
+                            if not placeholder.exists() and not placeholder.is_symlink():
+                                batch.create(placeholder, b"")
+                        name = task_attachment_name(current["filename"])
+                        number = 1
+                        prior = None
+                        while True:
+                            dest = _safe_destination(dest_dir, name, number if number > 1 else None)
+                            rel = dest.relative_to(ws_root).as_posix()
+                            record = conn.execute(
+                                "SELECT id,task_id,doc_role,extracted_text,content_hash,file_type FROM documents WHERE rel_path=?",
+                                (rel,),
+                            ).fetchone()
+                            if not dest.exists() and not dest.is_symlink() and record is None:
+                                break
+                            if (record is not None and record["task_id"] == task_id and record["doc_role"] == target_role
+                                    and not dest.is_symlink() and dest.is_file()):
+                                dest_stat = dest.lstat()
+                                if not _is_link_or_reparse(dest_stat) and dest_stat.st_size == snapshot_size:
+                                    prior_key = (dest_stat.st_dev, *_stat_key(dest_stat))
+                                    if _file_content_sig(dest) == digest and _intake_snapshot_key(dest) == prior_key:
+                                        prior = record
+                                        break
+                            number += 1
+                        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                        if prior is None:
+                            _install_frozen_copy(batch, frozen, dest, digest)
+                            st = dest.stat()
+                            cur = conn.execute(
+                                "INSERT INTO documents(task_id,category,filename,rel_path,doc_role,sub_folder,"
+                                "file_type,file_size,mtime,extracted_text,tags_json,is_starred,is_pinned,created_at,updated_at,content_hash) "
+                                "VALUES (?,?,?,?,?,?,?,?,?,?,?,0,0,?,?,?)",
+                                (task_id, task["category"], dest.name, rel, target_role, sub_folder,
+                                 file_type, st.st_size, st.st_mtime, extracted_text, current["tags_json"] or "[]", now, now, digest),
+                            )
+                            new_id = cur.lastrowid
+                            _sync_fts_doc(conn, new_id)
+                            write_task_readme_file(conn, task_id, batch)
+                        else:
+                            new_id = prior["id"]
+                            if (prior["extracted_text"], prior["file_type"], prior["content_hash"]) != (extracted_text, file_type, digest):
+                                conn.execute(
+                                    "UPDATE documents SET extracted_text=?,file_type=?,content_hash=?,file_size=?,mtime=?,updated_at=? WHERE id=?",
+                                    (extracted_text, file_type, digest, dest_stat.st_size, dest_stat.st_mtime, now, new_id),
+                                )
+                                _sync_fts_doc(conn, new_id)
+                            if _intake_snapshot_key(dest) != prior_key:
+                                raise ReadmeConflict("目标副本刚被修改，没有覆盖原件。请刷新后重试。")
+                        saved = conn.execute(f"SELECT {DOC_LIGHT_COLS} FROM documents WHERE id=?", (new_id,)).fetchone()
+                        result = {"ok": True, "already_present": prior is not None,
+                                  "document": serialize_doc_light(saved, ws_root=ws_root),
+                                  "task": serialize_task(conn, task, include_refs=False, ws_root=ws_root)}
+                        batch.commit(conn)
+                self._send_json(result)
+            except OSError as exc:
+                raise IntakeWriteError("未复制文件。请检查源文件是否刚被移动、暂存空间或目标目录权限。") from exc
             return
 
         m_tfiles = re.match(r"^/api/tasks/(\d+)/files$", path)
@@ -7328,7 +9815,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                                 item_sf,
                                 ftype,
                                 st.st_size,
-                                round(st.st_mtime, 2),
+                                st.st_mtime,
                                 ext_txt,
                                 now_str,
                                 now_str,
@@ -7393,7 +9880,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                                 doc_role,
                                 ftype,
                                 st.st_size,
-                                round(st.st_mtime, 2),
+                                st.st_mtime,
                                 ext_txt,
                                 json.dumps(tags, ensure_ascii=False),
                                 1 if body.get("is_starred") else 0,
@@ -7447,8 +9934,8 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
             ws_root = get_workspace_root(cfg)
             now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             updated = 0
-            with DB_LOCK:
-                with db_conn() as conn:
+            with _SYNC_RUNNING_LOCK, DB_LOCK:
+                with _IntakeBatch() as batch, db_conn() as conn:
                     conn.execute("BEGIN IMMEDIATE")
                     _check_batch_targets(conn, task_ids, body.get("expected_tasks"))
                     for tid in task_ids:
@@ -7460,27 +9947,27 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                         if action == "reopen":
                             new_cat, new_rel = _move_task_folder_to_category(
                                 conn, ws_root, tid, t["category"], new_status="in_progress",
-                                prefix_archived=bool(cfg.get("prefix_archived_folder")),
+                                prefix_archived=bool(cfg.get("prefix_archived_folder")), batch=batch,
                             )
                             conn.execute(
                                 "UPDATE tasks SET status='in_progress', completed_at='', folder_rel_path=?, updated_at=? WHERE id=?",
                                 (new_rel, now_str, tid),
                             )
                             sync_schedules_on_task_status_change(conn, tid, t["status"], "in_progress")
-                            write_task_readme_file(conn, tid)
+                            write_task_readme_file(conn, tid, batch)
                             updated += 1
                         elif action == "move_category":
                             target_cat = sanitize_filename(str(body.get("category") or "").strip())
                             if target_cat and target_cat not in RESERVED_TOP_DIRS:
                                 new_cat, new_rel = _move_task_folder_to_category(
                                     conn, ws_root, tid, target_cat,
-                                    prefix_archived=bool(cfg.get("prefix_archived_folder")),
+                                    prefix_archived=bool(cfg.get("prefix_archived_folder")), batch=batch,
                                 )
                                 conn.execute(
                                     "UPDATE tasks SET category=?, folder_rel_path=?, updated_at=? WHERE id=?",
                                     (new_cat, new_rel, now_str, tid),
                                 )
-                                write_task_readme_file(conn, tid)
+                                write_task_readme_file(conn, tid, batch)
                                 updated += 1
                         elif action == "pin":
                             conn.execute("UPDATE tasks SET is_pinned = 1, updated_at = ? WHERE id = ?", (now_str, tid))
@@ -7492,14 +9979,11 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                             prio = str(body.get("priority") or "").strip()
                             if prio in ("普通", "重要", "紧急"):
                                 conn.execute("UPDATE tasks SET priority = ?, updated_at = ? WHERE id = ?", (prio, now_str, tid))
-                                write_task_readme_file(conn, tid)
+                                write_task_readme_file(conn, tid, batch)
                                 updated += 1
                         elif action == "delete":
-                            del_disk = bool(body.get("delete_disk", False))
-                            folder_abs = ws_root / t["folder_rel_path"] if t["folder_rel_path"] else None
-                            if del_disk and folder_abs and folder_abs.exists() and _is_safe_subpath(folder_abs, ws_root):
-                                shutil.rmtree(folder_abs, ignore_errors=True)
-                                for d_r in conn.execute("SELECT id FROM documents WHERE task_id = ?", (tid,)).fetchall():
+                            if body.get("delete_disk") is True:
+                                for d_r in _isolate_owned_directory(batch, conn, ws_root, t, "task_id"):
                                     _delete_fts_doc(conn, d_r["id"])
                                 conn.execute("DELETE FROM documents WHERE task_id = ?", (tid,))
                             else:
@@ -7508,8 +9992,8 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                             cleanup_schedules_on_task_delete(conn, tid)
                             conn.execute("DELETE FROM tasks WHERE id = ?", (tid,))
                             updated += 1
-                    conn.commit()
-            self._send_json({"ok": True, "updated_count": updated})
+                    batch.commit(conn)
+            self._send_json({"ok": True, "updated_count": updated, **batch.recovery_result()})
             return
 
         if path == "/api/docs/batch":
@@ -7525,18 +10009,26 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
             affected_task_ids = set()
             affected_archive_ids = set()
             affected_record_ids = set()
-            with DB_LOCK:
-                with db_conn() as conn:
+            skipped_library: List[str] = []
+            with _SYNC_RUNNING_LOCK, DB_LOCK:
+                with _IntakeBatch() as batch, db_conn() as conn:
+                    if get_workspace_root() != ws_root:
+                        raise WorkspaceUnavailable("资料库已变更，未开始批量操作。")
+                    conn.execute("BEGIN IMMEDIATE")
                     for did in doc_ids:
                         row = conn.execute("SELECT * FROM documents WHERE id = ?", (did,)).fetchone()
                         if not row:
                             continue
                         if action == "move_category":
+                            if row["archive_id"] is not None or row["record_id"] is not None:
+                                skipped_library.append(str(row["filename"] or did))
+                                continue
                             target_cat = sanitize_filename(body.get("category") or row["category"])
                             if target_cat != row["category"]:
                                 if row["task_id"] is not None:
                                     new_cat_val, new_rel_folder = _move_task_folder_to_category(
-                                        conn, ws_root, int(row["task_id"]), target_cat, prefix_archived=bool(cfg.get("prefix_archived_folder"))
+                                        conn, ws_root, int(row["task_id"]), target_cat,
+                                        prefix_archived=bool(cfg.get("prefix_archived_folder")), batch=batch,
                                     )
                                     conn.execute(
                                         "UPDATE tasks SET category = ?, folder_rel_path = ?, updated_at = ? WHERE id = ?",
@@ -7544,13 +10036,13 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                                     )
                                     affected_task_ids.add(int(row["task_id"]))
                                 else:
-                                    target_dir = ensure_category_dir(ws_root, target_cat, scope="task")
                                     old_abs = ws_root / row["rel_path"]
-                                    new_rel = row["rel_path"]
-                                    if old_abs.is_file():
-                                        new_abs = resolve_unique_dest_path(target_dir, row["filename"])
-                                        shutil.move(str(old_abs), str(new_abs))
-                                        new_rel = str(new_abs.relative_to(ws_root)).replace("\\", "/")
+                                    if not old_abs.is_file() or old_abs.is_symlink() or not _is_safe_subpath(old_abs, ws_root):
+                                        raise ReadmeConflict("有文件已移走或不可用，未处理整批。请刷新后重试。")
+                                    target_dir = ensure_category_dir(ws_root, target_cat, scope="task", batch=batch)
+                                    new_abs = resolve_unique_dest_path(target_dir, row["filename"])
+                                    batch.move(old_abs, new_abs)
+                                    new_rel = new_abs.relative_to(ws_root).as_posix()
                                     conn.execute(
                                         "UPDATE documents SET category = ?, rel_path = ?, filename = ?, updated_at = ? WHERE id = ?",
                                         (target_cat, new_rel, Path(new_rel).name, now_str, did),
@@ -7567,24 +10059,25 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                             target_sf = sanitize_filename(raw_sf) if raw_sf else ""
                             task_folder = ws_root / t_row["folder_rel_path"]
                             target_dir = (task_folder / target_sf) if target_sf else task_folder
-                            if not _is_safe_subpath(target_dir, task_folder):
-                                continue
-                            target_dir.mkdir(parents=True, exist_ok=True)
+                            if (task_folder.is_symlink() or not _is_safe_subpath(task_folder, ws_root)
+                                    or not task_folder.is_dir() or target_dir.is_symlink()
+                                    or not _is_safe_subpath(target_dir, task_folder)):
+                                raise ReadmeConflict("事项目录已变化，请刷新核对。")
+                            batch.directory(target_dir)
                             if target_sf:
                                 gk = target_dir / ".gitkeep"
-                                if not gk.exists():
-                                    try:
-                                        gk.write_text("", encoding="utf-8")
-                                    except Exception:
-                                        pass
+                                if not gk.exists() and not gk.is_symlink():
+                                    batch.create(gk, b"")
                             old_abs = ws_root / row["rel_path"]
+                            if not old_abs.is_file() or old_abs.is_symlink() or not _is_safe_subpath(old_abs, task_folder):
+                                raise ReadmeConflict("有文件已移走或不可用，未处理整批。")
                             new_rel = row["rel_path"]
                             new_fname = row["filename"]
-                            if old_abs.is_file() and old_abs.parent.resolve() != target_dir.resolve():
+                            if old_abs.parent.resolve() != target_dir.resolve():
                                 dest_abs = resolve_unique_dest_path(target_dir, row["filename"])
-                                shutil.move(str(old_abs), str(dest_abs))
+                                batch.move(old_abs, dest_abs)
                                 new_fname = dest_abs.name
-                                new_rel = str(dest_abs.relative_to(ws_root)).replace("\\", "/")
+                                new_rel = dest_abs.relative_to(ws_root).as_posix()
                             new_role = "draft" if target_sf else row["doc_role"]
                             conn.execute(
                                 "UPDATE documents SET filename = ?, rel_path = ?, sub_folder = ?, doc_role = ?, updated_at = ? WHERE id = ?",
@@ -7629,12 +10122,10 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                                 affected_task_ids.add(int(row["task_id"]))
                             updated_count += 1
                         elif action == "delete":
-                            if not body.get("delete_disk"):
+                            if body.get("delete_disk") is True:
+                                batch.isolate(ws_root, row["rel_path"])
+                            else:
                                 _detach_from_sync(conn, "documents", row)
-                            elif row["rel_path"]:
-                                f_abs = ws_root / row["rel_path"]
-                                if f_abs.is_file() and _is_safe_subpath(f_abs, ws_root):
-                                    f_abs.unlink(missing_ok=True)
                             conn.execute("DELETE FROM documents WHERE id = ?", (did,))
                             _delete_fts_doc(conn, did)
                             if row["task_id"]:
@@ -7647,13 +10138,21 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                             updated_count += 1
 
                     for tid_a in affected_task_ids:
-                        write_task_readme_file(conn, tid_a)
+                        write_task_readme_file(conn, tid_a, batch)
                     for aid_a in affected_archive_ids:
-                        write_archive_readme_file(conn, aid_a)
+                        write_archive_readme_file(conn, aid_a, batch)
                     for rid_a in affected_record_ids:
-                        write_record_readme_file(conn, rid_a)
-                    conn.commit()
-            self._send_json({"ok": True, "updated_count": updated_count})
+                        write_record_readme_file(conn, rid_a, batch)
+                    batch.commit(conn)
+            if skipped_library and updated_count == 0:
+                self._send_json({
+                    "ok": False,
+                    "error": "资料库附件不可直接搬移到业务分类，请回资料库移动整个资料包，或使用暂存/复制功能",
+                    "skipped_library": skipped_library,
+                }, status=400)
+                return
+            self._send_json({"ok": True, "updated_count": updated_count, "skipped_library": skipped_library,
+                             **batch.recovery_result()})
             return
 
         if path == "/api/docs/scan-local-dir":
@@ -7672,20 +10171,21 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                 return
 
             ws_root = get_workspace_root(cfg)
+            depot = ws_root / _DELETION_RECOVERY_DIR
+            if src_dir == depot or depot in src_dir.parents:
+                raise IntakeError("隔离区不作为工作台导入来源。请先在本机核对原件及清单。", 409)
             avail_cats = list_physical_categories(scope="task")
             now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             allowed_exts = {".docx", ".doc", ".wps", ".ofd", ".pdf", ".txt", ".md", ".xlsx", ".xls", ".csv", ".pptx", ".ppt", ".et", ".dps"}
 
             # 锁外扫描与提取文本（跳过符号链接防逃逸/死循环）
             scanned_items = []
-            for f in sorted(src_dir.rglob("*")):
-                if f.is_symlink() or not f.is_file() or f.name.startswith(".") or f.name.startswith("~$"):
-                    continue
+            for f in _walk_historical_import(src_dir, depot):
                 if f.suffix.lower() not in allowed_exts:
                     continue
                 try:
                     raw_bytes = f.read_bytes()
-                    ext_txt, ftype = extract_document_text(f)
+                    ext_txt, ftype = _extract_bytes_in_temp(f.name, raw_bytes) if raw_bytes else ("", "")
                     csig = _bytes_content_sig(raw_bytes)
                     rel_parts = list(f.relative_to(src_dir).parts[:-1])
                     sub_tags = [pt for pt in rel_parts if pt and not pt.startswith(".")]
@@ -7694,57 +10194,45 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                 except Exception as e:
                     logger.warning("scan-local-dir failed on %s: %s", f, e)
 
-            imported_count = 0
-            with DB_LOCK:
-                with db_conn() as conn:
-                    for f, raw_bytes, ext_txt, ftype, csig, sub_tags, chosen_cat in scanned_items:
-                        dest_cat_dir = ensure_category_dir(ws_root, chosen_cat, scope="task")
-                        target_f = resolve_unique_dest_path(dest_cat_dir, f.name, raw_bytes)
-                        if target_f.resolve() != f.resolve():
-                            shutil.copy2(f, target_f)
-                        st = target_f.stat()
-                        rel_file = str(target_f.relative_to(ws_root)).replace("\\", "/")
-                        role = infer_doc_role(target_f.name, ext_txt[:300], in_task_folder=False, cat_name=chosen_cat)
-
-                        conn.execute(
-                            """
-                            INSERT INTO documents (
-                                task_id, archive_id, record_id, filename, rel_path, category, doc_role, sub_folder,
-                                file_type, file_size, mtime, extracted_text,
-                                tags_json, is_starred, is_pinned, created_at, updated_at, content_hash
-                            ) VALUES (NULL, NULL, NULL, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
-                            ON CONFLICT(rel_path) DO UPDATE SET
-                                tags_json=excluded.tags_json,
-                                extracted_text=excluded.extracted_text,
-                                content_hash=excluded.content_hash,
-                                updated_at=excluded.updated_at
-                            """,
-                            (
-                                target_f.name,
-                                rel_file,
-                                chosen_cat,
-                                role,
-                                ftype,
-                                st.st_size,
-                                round(st.st_mtime, 2),
-                                ext_txt,
-                                json.dumps(sub_tags, ensure_ascii=False),
-                                1 if role == "template" else 0,
-                                now_str,
-                                now_str,
-                                csig,
-                            ),
-                        )
-                        r_doc = conn.execute("SELECT id FROM documents WHERE rel_path = ?", (rel_file,)).fetchone()
-                        if r_doc:
-                            _sync_fts_doc(conn, r_doc["id"])
-                        imported_count += 1
-                    conn.commit()
+            imported_count = matched_count = 0
+            with _SYNC_RUNNING_LOCK, DB_LOCK, _IntakeBatch() as batch, db_conn() as conn:
+                if get_workspace_root() != ws_root:
+                    raise WorkspaceUnavailable("资料库已切换，历史公文尚未导入。")
+                conn.execute("BEGIN IMMEDIATE")
+                for f, raw_bytes, ext_txt, ftype, csig, sub_tags, chosen_cat in scanned_items:
+                    directory = ensure_category_dir(ws_root, chosen_cat, scope="task", batch=batch)
+                    # Same-name same-content hits reuse the indexed original; don't copy over it.
+                    target_f = batch.save(directory, f.name, raw_bytes)
+                    rel_file = target_f.relative_to(ws_root).as_posix()
+                    old = conn.execute("SELECT id,tags_json,extracted_text,content_hash,file_type,file_size,mtime "
+                                       "FROM documents WHERE rel_path=?", (rel_file,)).fetchone()
+                    st = target_f.stat()
+                    if old is not None:
+                        updated_tags = _merge_scan_tags(old["tags_json"], sub_tags)
+                        if (old["tags_json"], old["extracted_text"], old["content_hash"], old["file_type"],
+                                old["file_size"], old["mtime"]) != (updated_tags, ext_txt, csig, ftype, st.st_size, st.st_mtime):
+                            conn.execute("UPDATE documents SET tags_json=?,extracted_text=?,content_hash=?,file_type=?,"
+                                         "file_size=?,mtime=?,updated_at=? WHERE id=?",
+                                         (updated_tags, ext_txt, csig, ftype, st.st_size, st.st_mtime, now_str, old["id"]))
+                            _sync_fts_doc(conn, old["id"])
+                        matched_count += 1
+                        continue
+                    role = infer_doc_role(target_f.name, ext_txt[:300], in_task_folder=False, cat_name=chosen_cat)
+                    cur = conn.execute(
+                        "INSERT INTO documents(filename,rel_path,category,doc_role,file_type,file_size,mtime,extracted_text,"
+                        "tags_json,is_starred,created_at,updated_at,content_hash) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (target_f.name, rel_file, chosen_cat, role, ftype, st.st_size, st.st_mtime, ext_txt,
+                         _merge_scan_tags("[]", sub_tags), int(role == "template"), now_str, now_str, csig),
+                    )
+                    _sync_fts_doc(conn, cur.lastrowid)
+                    imported_count += 1
+                batch.commit(conn)
 
             sync_stats = sync_filesystem(force=True)
             self._send_json({
                 "ok": True,
                 "imported_count": imported_count,
+                "matched_count": matched_count,
                 "sync_stats": sync_stats,
                 "target_category": target_cat,
             })
@@ -7911,14 +10399,15 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
             if not can_edit2:
                 self._send_json({"error": "需要开启【主理人编辑模式】"}, status=403)
                 return
-            delete_disk = bool(body.get("delete_disk", True))
+            delete_disk = body.get("delete_disk", True) is True
             stats = purge_demo_data(delete_disk=delete_disk)
+            recovery = {key: stats.pop(key) for key in ("recovery_id", "recovery_rel", "recovery_count") if key in stats}
             cfg2 = load_config()
             cfg2["seed_demo_done"] = True
             cfg2["demo_data_enabled"] = False
             save_config(cfg2)
             sync_filesystem(force=True)
-            self._send_json({"ok": True, "purged": stats})
+            self._send_json({"ok": True, "purged": stats, **recovery})
             return
 
         # v3.3.5: AI 接口一键连通性测试
@@ -8049,6 +10538,27 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": "请输入有效的新分类目录名"}, status=400)
                 return
 
+            if scope == "library_unified":
+                moves = []
+                for sc, root_dn in (("archive", ARCHIVE_ROOT_DIRNAME), ("record", RECORD_ROOT_DIRNAME)):
+                    od = ws_root / root_dn / old_name
+                    nd = ws_root / root_dn / new_name
+                    if od.exists():
+                        moves.append((sc, od, nd))
+                if not moves:
+                    self._send_json({"error": "原资料分类目录不存在"}, status=404)
+                    return
+                with _multi_category_move_transaction(ws_root, moves) as (conn, maps_by_scope):
+                    for sc, mappings in maps_by_scope.items():
+                        _rename_library_category_rows(conn, ws_root, sc, old_name, new_name, now_str, mappings)
+                self._send_json({
+                    "ok": True,
+                    "scope": scope,
+                    "archive_categories": list_physical_categories(scope="archive"),
+                    "record_categories": list_physical_categories(scope="record"),
+                })
+                return
+
             if scope == "archive":
                 base_dir = ws_root / ARCHIVE_ROOT_DIRNAME
             elif scope == "record":
@@ -8066,24 +10576,8 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                 return
 
             with _category_move_transaction(ws_root, old_dir, new_dir) as (conn, moved_mappings):
-                if scope == "archive":
-                    for ar in conn.execute("SELECT id, folder_rel_path FROM archives WHERE category = ?", (old_name,)).fetchall():
-                        nrel = _checked_category_path(ws_root, ar["folder_rel_path"] or "", moved_mappings)
-                        conn.execute("UPDATE archives SET category = ?, folder_rel_path = ?, updated_at = ? WHERE id = ?", (new_name, nrel, now_str, ar["id"]))
-                    for dr in conn.execute("SELECT id, filename, rel_path FROM documents WHERE archive_id IS NOT NULL AND category = ?", (old_name,)).fetchall():
-                        nrel = _checked_category_path(ws_root, dr["rel_path"] or "", moved_mappings)
-                        nfname = Path(nrel).name if nrel else dr["filename"]
-                        conn.execute("UPDATE documents SET category = ?, rel_path = ?, filename = ?, updated_at = ? WHERE id = ?", (new_name, nrel, nfname, now_str, dr["id"]))
-                        _sync_fts_doc(conn, dr["id"])
-                elif scope == "record":
-                    for rr in conn.execute("SELECT id, folder_rel_path FROM important_records WHERE category = ?", (old_name,)).fetchall():
-                        nrel = _checked_category_path(ws_root, rr["folder_rel_path"] or "", moved_mappings)
-                        conn.execute("UPDATE important_records SET category = ?, folder_rel_path = ?, updated_at = ? WHERE id = ?", (new_name, nrel, now_str, rr["id"]))
-                    for dr in conn.execute("SELECT id, filename, rel_path FROM documents WHERE record_id IS NOT NULL AND category = ?", (old_name,)).fetchall():
-                        nrel = _checked_category_path(ws_root, dr["rel_path"] or "", moved_mappings)
-                        nfname = Path(nrel).name if nrel else dr["filename"]
-                        conn.execute("UPDATE documents SET category = ?, rel_path = ?, filename = ?, updated_at = ? WHERE id = ?", (new_name, nrel, nfname, now_str, dr["id"]))
-                        _sync_fts_doc(conn, dr["id"])
+                if scope in ("archive", "record"):
+                    _rename_library_category_rows(conn, ws_root, scope, old_name, new_name, now_str, moved_mappings)
                 else:
                     for tr in conn.execute("SELECT id, folder_rel_path FROM tasks WHERE category = ?", (old_name,)).fetchall():
                         nrel = _checked_category_path(ws_root, tr["folder_rel_path"] or "", moved_mappings)
@@ -8111,8 +10605,10 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
             if old_sf == new_sf:
                 self._send_json({"error": "新旧子文件夹名称相同"}, status=400)
                 return
-            with DB_LOCK:
-                with db_conn() as conn:
+            with _SYNC_RUNNING_LOCK, DB_LOCK:
+                with _IntakeBatch() as batch, db_conn() as conn:
+                    if get_workspace_root() != ws_root:
+                        raise WorkspaceUnavailable("资料库刚变更，未修改事项。")
                     t_row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
                     if not t_row:
                         self._send_json({"error": "事项不存在"}, status=404)
@@ -8120,7 +10616,9 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                     task_folder = ws_root / t_row["folder_rel_path"]
                     old_dir = task_folder / old_sf
                     new_dir = task_folder / new_sf
-                    if not _is_safe_subpath(old_dir, task_folder) or not _is_safe_subpath(new_dir, task_folder):
+                    if (task_folder.is_symlink() or not _is_safe_subpath(task_folder, ws_root)
+                            or task_folder.resolve() == ws_root or old_dir.is_symlink() or new_dir.is_symlink()
+                            or not _is_safe_subpath(old_dir, task_folder) or not _is_safe_subpath(new_dir, task_folder)):
                         self._send_json({"error": "非法子文件夹路径"}, status=400)
                         return
                     if not old_dir.exists() or not old_dir.is_dir():
@@ -8129,19 +10627,21 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                     if new_dir.exists():
                         self._send_json({"error": f"目标子文件夹【{new_sf}】已存在"}, status=409)
                         return
-                    shutil.move(str(old_dir), str(new_dir))
+                    batch.move(old_dir, new_dir)
                     old_prefix = f"{t_row['folder_rel_path'].rstrip('/')}/{old_sf}/"
                     new_prefix = f"{t_row['folder_rel_path'].rstrip('/')}/{new_sf}/"
-                    for dr in conn.execute("SELECT id, rel_path FROM documents WHERE task_id = ? AND sub_folder = ?", (task_id, old_sf)).fetchall():
+                    for dr in conn.execute("SELECT id, rel_path FROM documents WHERE task_id = ?", (task_id,)).fetchall():
                         orp = dr["rel_path"] or ""
-                        nrp = (new_prefix + orp[len(old_prefix):]) if orp.startswith(old_prefix) else orp
+                        if not orp.startswith(old_prefix):
+                            continue
+                        nrp = new_prefix + orp[len(old_prefix):]
                         conn.execute(
                             "UPDATE documents SET rel_path = ?, sub_folder = ?, updated_at = ? WHERE id = ?",
                             (nrp, new_sf, now_str, dr["id"]),
                         )
                         _sync_fts_doc(conn, dr["id"])
-                    write_task_readme_file(conn, task_id)
-                    conn.commit()
+                    write_task_readme_file(conn, task_id, batch)
+                    batch.commit(conn)
                     u_row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
                     res_task = serialize_task(conn, u_row, include_refs=False, ws_root=ws_root)
             self._send_json({"ok": True, "old_name": old_sf, "new_name": new_sf, "task": res_task})
@@ -8319,8 +10819,10 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                 except ValueError as exc:
                     self._send_json({"error": str(exc)}, status=400)
                     return
-            with DB_LOCK:
-                with db_conn() as conn:
+            with _SYNC_RUNNING_LOCK, DB_LOCK:
+                with _IntakeBatch() as batch, db_conn() as conn:
+                    if get_workspace_root() != ws_root:
+                        raise WorkspaceUnavailable("资料库刚变更，未修改事项。")
                     row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
                     if not row:
                         self._send_json({"error": "事项不存在"}, status=404)
@@ -8459,7 +10961,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                         new_cat,
                         new_title=new_title,
                         new_status=new_status,
-                        prefix_archived=bool(cfg.get("prefix_archived_folder")),
+                        prefix_archived=bool(cfg.get("prefix_archived_folder")), batch=batch,
                     )
 
                     conn.execute(
@@ -8512,12 +11014,12 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                         conn.execute("INSERT INTO task_write_receipts VALUES (?,?,?)",
                                      (op, task_id, reports.signature(body)))
                     if set(body) - {"is_pinned", "is_collapsed"}:
-                        if write_task_readme_file(conn, task_id) is False:
+                        if write_task_readme_file(conn, task_id, batch) is False:
                             raise ReadmeConflict("本地说明在保存时发生变化，已保留原件。请先同步再重试。")
                     sync_schedules_on_task_status_change(conn, task_id, t["status"], new_status)
                     if body.get("deadline", t["deadline"]) != t["deadline"] or deadline_time != t["deadline_time"]:
                         _update_auto_deadline(conn, task_id, body.get("deadline", t["deadline"]), deadline_time, now_str)
-                    conn.commit()
+                    batch.commit(conn)
                     updated_row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
                     res_task = serialize_task(conn, updated_row, include_refs=False, ws_root=ws_root)
             self._send_json({"ok": True, "task": res_task})
@@ -8526,8 +11028,10 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
         m_doc = re.match(r"^/api/docs/(\d+)$", path)
         if m_doc:
             doc_id = int(m_doc.group(1))
-            with DB_LOCK:
-                with db_conn() as conn:
+            with _SYNC_RUNNING_LOCK, DB_LOCK:
+                with _IntakeBatch() as batch, db_conn() as conn:
+                    if get_workspace_root() != ws_root:
+                        raise WorkspaceUnavailable("资料库刚变更，未保存文件。")
                     row = conn.execute("SELECT * FROM documents WHERE id = ?", (doc_id,)).fetchone()
                     if not row:
                         self._send_json({"error": "文件不存在"}, status=404)
@@ -8535,6 +11039,8 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
 
                     d = dict(row)
                     old_abs = ws_root / d["rel_path"]
+                    if not _is_safe_subpath(old_abs, ws_root) or old_abs.is_symlink():
+                        raise ReadmeConflict("文件位置已变化，请同步后重试。")
                     new_filename = d["filename"]
                     if body.get("filename"):
                         if body.get("expected_filename", d["filename"]) != d["filename"] or not old_abs.is_file():
@@ -8542,7 +11048,26 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                             return
                         clean = task_attachment_name if d["task_id"] is not None else sanitize_filename
                         new_filename = clean(body["filename"])
-                    new_cat = sanitize_filename(body.get("category") or d["category"])
+                    requested_category = body.get("category")
+                    new_cat = sanitize_filename(requested_category or d["category"])
+                    if d["archive_id"] is not None or d["record_id"] is not None:
+                        table, owner_id = (
+                            ("archives", d["archive_id"]) if d["archive_id"] is not None
+                            else ("important_records", d["record_id"])
+                        )
+                        parent = conn.execute(
+                            f"SELECT category, folder_rel_path FROM {table} WHERE id = ?", (owner_id,)
+                        ).fetchone()
+                        if parent is None:
+                            raise ReadmeConflict("未找到文件所属的资料包，请同步后修改。")
+                        if requested_category and new_cat not in (d["category"], parent["category"]):
+                            raise IntakeError("附件分类随所属资料包，请在资料库移动整个资料包。", 409)
+                        new_cat = parent["category"]
+                        if not old_abs.is_file():
+                            recovered = _reconcile_owned_doc_rel_path(conn, ws_root, d, parent["folder_rel_path"])
+                            d["rel_path"] = recovered
+                            old_abs = ws_root / recovered
+
                     new_role = body.get("doc_role") or d["doc_role"]
                     new_tags = body.get("tags") if body.get("tags") is not None else json.loads(d["tags_json"] or "[]")
                     new_starred = 1 if body.get("is_starred", bool(d["is_starred"])) else 0
@@ -8555,7 +11080,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
 
                     if d["task_id"] is not None and new_cat != d["category"]:
                         moved_cat, moved_rel_folder = _move_task_folder_to_category(
-                            conn, ws_root, int(d["task_id"]), new_cat, prefix_archived=bool(cfg.get("prefix_archived_folder"))
+                            conn, ws_root, int(d["task_id"]), new_cat, prefix_archived=bool(cfg.get("prefix_archived_folder")), batch=batch
                         )
                         conn.execute(
                             "UPDATE tasks SET category = ?, folder_rel_path = ?, updated_at = ? WHERE id = ?",
@@ -8572,40 +11097,39 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                         if t_row_sf and t_row_sf["folder_rel_path"]:
                             task_folder = ws_root / t_row_sf["folder_rel_path"]
                             target_dir = (task_folder / new_sub_folder) if new_sub_folder else task_folder
-                            if not _is_safe_subpath(target_dir, task_folder):
-                                self._send_json({"error": "非法子文件夹名称"}, status=400)
-                                return
-                            target_dir.mkdir(parents=True, exist_ok=True)
+                            if (target_dir.is_symlink() or not _is_safe_subpath(target_dir, task_folder)
+                                    or not _is_safe_subpath(task_folder, ws_root)):
+                                raise IntakeError("非法子文件夹名称", 400)
+                            if not old_abs.is_file():
+                                raise ReadmeConflict("原件已移走，请同步后再移动。")
+                            batch.directory(target_dir)
                             if new_sub_folder:
                                 gk = target_dir / ".gitkeep"
-                                if not gk.exists():
-                                    try:
-                                        gk.write_text("", encoding="utf-8")
-                                    except Exception:
-                                        pass
+                                if not gk.exists() and not gk.is_symlink():
+                                    batch.create(gk, b"")
                             if old_abs.exists():
                                 target_abs = target_dir / new_filename
                                 if old_abs.resolve() != target_abs.resolve():
                                     target_abs = resolve_unique_dest_path(target_dir, new_filename)
-                                    shutil.move(str(old_abs), str(target_abs))
+                                    batch.move(old_abs, target_abs)
                                     new_filename = target_abs.name
                                     new_rel_path = str(target_abs.relative_to(ws_root)).replace("\\", "/")
                             if new_sub_folder and "doc_role" not in body:
                                 new_role = "draft"
                     elif old_abs.exists():
                         if d["task_id"] is None and d["archive_id"] is None and d["record_id"] is None and (new_cat != d["category"] or new_filename != d["filename"]):
-                            target_dir = ensure_category_dir(ws_root, new_cat, scope="task")
+                            target_dir = ensure_category_dir(ws_root, new_cat, scope="task", batch=batch)
                             new_abs = target_dir / new_filename
                             if old_abs.resolve() != new_abs.resolve():
                                 new_abs = resolve_unique_dest_path(target_dir, new_filename)
-                                shutil.move(str(old_abs), str(new_abs))
+                                batch.move(old_abs, new_abs)
                                 new_filename = new_abs.name
                                 new_rel_path = str(new_abs.relative_to(ws_root)).replace("\\", "/")
                         elif new_filename != d["filename"]:
                             new_abs = old_abs.parent / new_filename
                             if old_abs.resolve() != new_abs.resolve():
                                 new_abs = resolve_unique_dest_path(old_abs.parent, new_filename)
-                                shutil.move(str(old_abs), str(new_abs))
+                                batch.move(old_abs, new_abs)
                                 new_filename = new_abs.name
                                 new_rel_path = str(new_abs.relative_to(ws_root)).replace("\\", "/")
 
@@ -8643,11 +11167,11 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                     _sync_fts_doc(conn, doc_id)
                     updated_task = None
                     if d["task_id"]:
-                        write_task_readme_file(conn, d["task_id"])
+                        write_task_readme_file(conn, d["task_id"], batch)
                         t_row = conn.execute("SELECT * FROM tasks WHERE id = ?", (d["task_id"],)).fetchone()
                         if t_row:
                             updated_task = serialize_task(conn, t_row, include_refs=False, ws_root=ws_root)
-                    conn.commit()
+                    batch.commit(conn)
                     u_row = conn.execute(f"SELECT {DOC_LIGHT_COLS} FROM documents WHERE id = ?", (doc_id,)).fetchone()
                     res_doc = serialize_doc_light(u_row, ws_root=ws_root)
             self._send_json({"ok": True, "document": res_doc, "task": updated_task})
@@ -8709,6 +11233,37 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": "分类名不能为空"}, status=400)
                 return
 
+            if scope == "library_unified":
+                with _SYNC_RUNNING_LOCK, DB_LOCK, _IntakeBatch() as batch, db_conn() as conn:
+                    if get_workspace_root() != ws_root:
+                        raise WorkspaceUnavailable("资料库刚变更，未删除分类。")
+                    conn.execute("BEGIN IMMEDIATE")
+                    a_cnt = conn.execute("SELECT COUNT(*) FROM archives WHERE category=?", (cat_name,)).fetchone()[0]
+                    r_cnt = conn.execute("SELECT COUNT(*) FROM important_records WHERE category=?", (cat_name,)).fetchone()[0]
+                    if a_cnt or r_cnt:
+                        raise IntakeError(f"资料分类【{cat_name}】下仍有 {a_cnt + r_cnt} 条资料，请先移入其他分类后再删除")
+                    targets = []
+                    for root_dn in (ARCHIVE_ROOT_DIRNAME, RECORD_ROOT_DIRNAME):
+                        folder = ws_root / root_dn / cat_name
+                        if folder.is_symlink() or not _is_safe_subpath(folder, ws_root):
+                            raise ReadmeConflict("分类目录状态异常，未删除任何一侧。")
+                        if folder.exists():
+                            if not folder.is_dir():
+                                raise ReadmeConflict("分类目录状态异常，未删除任何一侧。")
+                            targets.append(folder)
+                    if not targets:
+                        raise ReadmeConflict("分类目录不存在，未删除。")
+                    for folder in targets:
+                        batch.remove_empty_category(folder)
+                    batch.commit(conn)
+                self._send_json({
+                    "ok": True,
+                    "scope": scope,
+                    "archive_categories": list_physical_categories(scope="archive"),
+                    "record_categories": list_physical_categories(scope="record"),
+                })
+                return
+
             with DB_LOCK:
                 with db_conn() as conn:
                     if scope == "archive":
@@ -8755,37 +11310,39 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
             task_id = int(m_tfolders_del.group(1))
             del_body = self._read_json_body()
             raw_name = str(del_body.get("name") or (qs.get("name") or [""])[0]).strip()
-            delete_files = bool(del_body.get("delete_files", (qs.get("delete_files") or ["0"])[0] == "1"))
+            delete_files = del_body.get("delete_files", (qs.get("delete_files") or ["0"])[0] == "1") is True
             if not raw_name or raw_name.startswith("."):
                 self._send_json({"error": "子文件夹名称不能为空"}, status=400)
                 return
             sf_name = sanitize_filename(raw_name)
-            with DB_LOCK:
-                with db_conn() as conn:
+            with _SYNC_RUNNING_LOCK, DB_LOCK:
+                with _IntakeBatch() as batch, db_conn() as conn:
+                    if get_workspace_root() != ws_root:
+                        raise WorkspaceUnavailable("资料库刚变更，未处理目录。")
+                    conn.execute("BEGIN IMMEDIATE")
                     t_row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
                     if not t_row:
                         self._send_json({"error": "事项不存在"}, status=404)
                         return
                     task_folder = ws_root / t_row["folder_rel_path"]
                     sub_dir = task_folder / sf_name
-                    if not _is_safe_subpath(sub_dir, task_folder):
+                    if not _is_safe_subpath(task_folder, ws_root) or task_folder == ws_root or not _is_safe_subpath(sub_dir, task_folder):
                         self._send_json({"error": "非法子文件夹路径"}, status=400)
                         return
                     if not sub_dir.exists() or not sub_dir.is_dir():
                         self._send_json({"error": f"子文件夹【{sf_name}】不存在"}, status=404)
                         return
 
-                    sub_docs = conn.execute(
-                        "SELECT id, filename, rel_path FROM documents WHERE task_id = ? AND sub_folder = ?",
-                        (task_id, sf_name),
-                    ).fetchall()
+                    child_rel = sub_dir.relative_to(ws_root).as_posix()
+                    indexed = conn.execute("SELECT id, filename, rel_path FROM documents WHERE task_id=?", (task_id,)).fetchall()
+                    sub_docs = [row for row in indexed if row["rel_path"].startswith(child_rel + "/")]
                     doc_by_rel = {dr["rel_path"]: dr for dr in sub_docs}
 
                     if delete_files:
+                        batch.isolate(ws_root, child_rel, directory=True)
                         for dr in sub_docs:
                             conn.execute("DELETE FROM documents WHERE id = ?", (dr["id"],))
                             _delete_fts_doc(conn, dr["id"])
-                        shutil.rmtree(sub_dir, ignore_errors=True)
                     else:
                         # 安全将子目录内全部文件移回任务根目录
                         for f in sorted(sub_dir.rglob("*")):
@@ -8795,7 +11352,7 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                                 continue
                             old_rel = str(f.relative_to(ws_root)).replace("\\", "/")
                             dest_abs = resolve_unique_dest_path(task_folder, f.name)
-                            shutil.move(str(f), str(dest_abs))
+                            batch.move(f, dest_abs)
                             new_rel = str(dest_abs.relative_to(ws_root)).replace("\\", "/")
                             dr = doc_by_rel.get(old_rel)
                             if dr:
@@ -8809,13 +11366,13 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
                             "UPDATE documents SET sub_folder = '', updated_at = ? WHERE task_id = ? AND sub_folder = ?",
                             (now_str, task_id, sf_name),
                         )
-                        shutil.rmtree(sub_dir, ignore_errors=True)
+                        batch.isolate(ws_root, child_rel, directory=True)
 
-                    write_task_readme_file(conn, task_id)
-                    conn.commit()
+                    write_task_readme_file(conn, task_id, batch)
+                    batch.commit(conn)
                     u_row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
                     res_task = serialize_task(conn, u_row, include_refs=False, ws_root=ws_root)
-            self._send_json({"ok": True, "task": res_task})
+            self._send_json({"ok": True, "task": res_task, **batch.recovery_result()})
             return
 
         m_rec = re.match(r"^/api/recurring/(\d+)$", path)
@@ -8831,100 +11388,98 @@ class WorkbenchHTTPRequestHandler(BaseHTTPRequestHandler):
         m_arch = re.match(r"^/api/archives/(\d+)$", path)
         if m_arch:
             aid = int(m_arch.group(1))
-            with DB_LOCK:
-                with db_conn() as conn:
+            with _SYNC_RUNNING_LOCK, DB_LOCK:
+                with _IntakeBatch() as batch, db_conn() as conn:
+                    if get_workspace_root() != ws_root:
+                        raise WorkspaceUnavailable("资料库刚变更，未移除。")
+                    conn.execute("BEGIN IMMEDIATE")
                     row = conn.execute("SELECT * FROM archives WHERE id = ?", (aid,)).fetchone()
                     if row:
-                        folder_abs = ws_root / row["folder_rel_path"]
-                        if not delete_disk:
+                        if delete_disk:
+                            docs = _isolate_owned_directory(batch, conn, ws_root, row, "archive_id")
+                        else:
                             _detach_from_sync(conn, "archives", row)
-                        elif row["folder_rel_path"] and folder_abs.exists() and _is_safe_subpath(folder_abs, ws_root):
-                            try:
-                                shutil.rmtree(folder_abs)
-                            except OSError:
-                                self._send_json({"error": "目录未完全删除，已保留工作台记录，请检查占用或权限。"}, status=409)
-                                return
-                        doc_ids = [r["id"] for r in conn.execute("SELECT id FROM documents WHERE archive_id = ?", (aid,)).fetchall()]
-                        for did in doc_ids:
-                            _delete_fts_doc(conn, did)
+                            docs = conn.execute("SELECT id FROM documents WHERE archive_id = ?", (aid,)).fetchall()
+                        for doc in docs:
+                            _delete_fts_doc(conn, doc["id"])
                         conn.execute("DELETE FROM documents WHERE archive_id = ?", (aid,))
                         conn.execute("DELETE FROM archives WHERE id = ?", (aid,))
-                        conn.commit()
-            self._send_json({"ok": True})
+                        batch.commit(conn)
+            self._send_json({"ok": True, **batch.recovery_result()})
             return
 
         m_imp = re.match(r"^/api/records/(\d+)$", path)
         if m_imp:
             rid = int(m_imp.group(1))
-            with DB_LOCK:
-                with db_conn() as conn:
+            with _SYNC_RUNNING_LOCK, DB_LOCK:
+                with _IntakeBatch() as batch, db_conn() as conn:
+                    if get_workspace_root() != ws_root:
+                        raise WorkspaceUnavailable("资料库刚变更，未移除。")
+                    conn.execute("BEGIN IMMEDIATE")
                     row = conn.execute("SELECT * FROM important_records WHERE id = ?", (rid,)).fetchone()
                     if row:
-                        folder_abs = ws_root / row["folder_rel_path"]
-                        if not delete_disk:
+                        if delete_disk:
+                            docs = _isolate_owned_directory(batch, conn, ws_root, row, "record_id")
+                        else:
                             _detach_from_sync(conn, "important_records", row)
-                        elif row["folder_rel_path"] and folder_abs.exists() and _is_safe_subpath(folder_abs, ws_root):
-                            try:
-                                shutil.rmtree(folder_abs)
-                            except OSError:
-                                self._send_json({"error": "目录未完全删除，已保留工作台记录，请检查占用或权限。"}, status=409)
-                                return
-                        doc_ids = [r["id"] for r in conn.execute("SELECT id FROM documents WHERE record_id = ?", (rid,)).fetchall()]
-                        for did in doc_ids:
-                            _delete_fts_doc(conn, did)
+                            docs = conn.execute("SELECT id FROM documents WHERE record_id = ?", (rid,)).fetchall()
+                        for doc in docs:
+                            _delete_fts_doc(conn, doc["id"])
                         conn.execute("DELETE FROM documents WHERE record_id = ?", (rid,))
                         conn.execute("DELETE FROM important_records WHERE id = ?", (rid,))
-                        conn.commit()
-            self._send_json({"ok": True})
+                        batch.commit(conn)
+            self._send_json({"ok": True, **batch.recovery_result()})
             return
 
         m_task = re.match(r"^/api/tasks/(\d+)$", path)
         if m_task:
             task_id = int(m_task.group(1))
-            with DB_LOCK:
-                with db_conn() as conn:
+            with _SYNC_RUNNING_LOCK, DB_LOCK:
+                with _IntakeBatch() as batch, db_conn() as conn:
+                    if get_workspace_root() != ws_root:
+                        raise WorkspaceUnavailable("资料库刚变更，未移除。")
+                    conn.execute("BEGIN IMMEDIATE")
                     row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
                     if row:
-                        folder_abs = ws_root / row["folder_rel_path"] if row["folder_rel_path"] else None
-                        if delete_disk and folder_abs and folder_abs.exists() and _is_safe_subpath(folder_abs, ws_root):
-                            shutil.rmtree(folder_abs, ignore_errors=True)
-                            doc_ids = [r["id"] for r in conn.execute("SELECT id FROM documents WHERE task_id = ?", (task_id,)).fetchall()]
-                            for did in doc_ids:
-                                _delete_fts_doc(conn, did)
+                        if delete_disk:
+                            docs = _isolate_owned_directory(batch, conn, ws_root, row, "task_id")
+                            for doc in docs:
+                                _delete_fts_doc(conn, doc["id"])
                             conn.execute("DELETE FROM documents WHERE task_id = ?", (task_id,))
                         else:
                             # 仅移除事项时，保留本地说明及所有原件。
                             conn.execute("UPDATE documents SET task_id = NULL, sub_folder = '' WHERE task_id = ?", (task_id,))
                         cleanup_schedules_on_task_delete(conn, task_id)
                         conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
-                        conn.commit()
-            self._send_json({"ok": True})
+                        batch.commit(conn)
+            self._send_json({"ok": True, **batch.recovery_result()})
             return
 
         m_doc = re.match(r"^/api/docs/(\d+)$", path)
         if m_doc:
             doc_id = int(m_doc.group(1))
-            with DB_LOCK:
-                with db_conn() as conn:
+            with _SYNC_RUNNING_LOCK, DB_LOCK:
+                with _IntakeBatch() as batch, db_conn() as conn:
+                    if get_workspace_root() != ws_root:
+                        raise WorkspaceUnavailable("资料库刚变更，未移除。")
+                    conn.execute("BEGIN IMMEDIATE")
                     row = conn.execute("SELECT * FROM documents WHERE id = ?", (doc_id,)).fetchone()
                     if row:
-                        if not delete_disk:
+                        if delete_disk:
+                            batch.isolate(ws_root, row["rel_path"])
+                        else:
                             _detach_from_sync(conn, "documents", row)
-                        elif row["rel_path"]:
-                            f_abs = ws_root / row["rel_path"]
-                            if f_abs.exists() and f_abs.is_file() and _is_safe_subpath(f_abs, ws_root):
-                                f_abs.unlink(missing_ok=True)
                         conn.execute("DELETE FROM documents WHERE id = ?", (doc_id,))
                         _delete_fts_doc(conn, doc_id)
                         if row["task_id"]:
-                            write_task_readme_file(conn, row["task_id"])
+                            write_task_readme_file(conn, row["task_id"], batch)
                         if row["archive_id"]:
-                            write_archive_readme_file(conn, row["archive_id"])
+                            write_archive_readme_file(conn, row["archive_id"], batch)
                         if row["record_id"]:
                             _reselect_record_primary_doc(conn, int(row["record_id"]), doc_id)
-                            write_record_readme_file(conn, row["record_id"])
-                        conn.commit()
-            self._send_json({"ok": True})
+                            write_record_readme_file(conn, row["record_id"], batch)
+                        batch.commit(conn)
+            self._send_json({"ok": True, **batch.recovery_result()})
             return
 
         m_sch_del = re.match(r"^/api/schedules/(\d+)$", path)
@@ -8977,7 +11532,7 @@ def _demo_signatures() -> Dict[str, List[str]]:
     }
 
 
-def purge_demo_data(delete_disk: bool = True) -> Dict[str, int]:
+def purge_demo_data(delete_disk: bool = True) -> Dict[str, Any]:
     """清除由示例种子函数生成的示例数据（数据库行 + 对应磁盘文件夹）。
 
     识别依据是标题/文号的精确匹配，不做模糊删除，避免误伤用户真实数据。
@@ -8988,8 +11543,11 @@ def purge_demo_data(delete_disk: bool = True) -> Dict[str, int]:
     cfg = load_config()
     ws_root = get_workspace_root(cfg)
 
-    with DB_LOCK:
-        with db_conn() as conn:
+    with _SYNC_RUNNING_LOCK, DB_LOCK:
+        with _IntakeBatch() as batch, db_conn() as conn:
+            if get_workspace_root() != ws_root:
+                raise WorkspaceUnavailable("资料库已变更，未清除示例资料。")
+            conn.execute("BEGIN IMMEDIATE")
             # 1) 周期规则（纯数据库行，无磁盘文件）
             for title in sig["recurring_titles"]:
                 cur = conn.execute("DELETE FROM recurring_rules WHERE title_template = ?", (title,))
@@ -8999,14 +11557,12 @@ def purge_demo_data(delete_disk: bool = True) -> Dict[str, int]:
             for title in sig["record_titles"]:
                 for row in conn.execute("SELECT * FROM important_records WHERE title = ?", (title,)).fetchall():
                     rid = row["id"]
-                    folder_abs = ws_root / row["folder_rel_path"] if row["folder_rel_path"] else None
-                    if folder_abs and folder_abs.exists() and _is_safe_subpath(folder_abs, ws_root):
-                        if delete_disk:
-                            shutil.rmtree(folder_abs, ignore_errors=True)
-                        else:
-                            rm_f = folder_abs / "00_重要事项内容.md"
-                            if rm_f.is_file():
-                                rm_f.unlink(missing_ok=True)
+                    if delete_disk:
+                        _isolate_owned_directory(batch, conn, ws_root, row, "record_id")
+                    elif row["folder_rel_path"]:
+                        note = ws_root / row["folder_rel_path"] / "00_重要事项内容.md"
+                        if note.is_file() and _is_safe_subpath(note, ws_root):
+                            batch.isolate(ws_root, note.relative_to(ws_root).as_posix())
                     for d in conn.execute("SELECT id FROM documents WHERE record_id = ?", (rid,)).fetchall():
                         _delete_fts_doc(conn, d["id"])
                     conn.execute("DELETE FROM documents WHERE record_id = ?", (rid,))
@@ -9017,14 +11573,12 @@ def purge_demo_data(delete_disk: bool = True) -> Dict[str, int]:
             for title in sig["archive_titles"]:
                 for row in conn.execute("SELECT * FROM archives WHERE title = ?", (title,)).fetchall():
                     aid = row["id"]
-                    folder_abs = ws_root / row["folder_rel_path"] if row["folder_rel_path"] else None
-                    if folder_abs and folder_abs.exists() and _is_safe_subpath(folder_abs, ws_root):
-                        if delete_disk:
-                            shutil.rmtree(folder_abs, ignore_errors=True)
-                        else:
-                            rm_f = folder_abs / "00_存档说明与纪要.md"
-                            if rm_f.is_file():
-                                rm_f.unlink(missing_ok=True)
+                    if delete_disk:
+                        _isolate_owned_directory(batch, conn, ws_root, row, "archive_id")
+                    elif row["folder_rel_path"]:
+                        note = ws_root / row["folder_rel_path"] / "00_存档说明与纪要.md"
+                        if note.is_file() and _is_safe_subpath(note, ws_root):
+                            batch.isolate(ws_root, note.relative_to(ws_root).as_posix())
                     for d in conn.execute("SELECT id FROM documents WHERE archive_id = ?", (aid,)).fetchall():
                         _delete_fts_doc(conn, d["id"])
                     conn.execute("DELETE FROM documents WHERE archive_id = ?", (aid,))
@@ -9035,14 +11589,12 @@ def purge_demo_data(delete_disk: bool = True) -> Dict[str, int]:
             for num in sig["task_doc_numbers"]:
                 for row in conn.execute("SELECT * FROM tasks WHERE doc_number = ?", (num,)).fetchall():
                     tid = row["id"]
-                    folder_abs = ws_root / row["folder_rel_path"] if row["folder_rel_path"] else None
-                    if folder_abs and folder_abs.exists() and _is_safe_subpath(folder_abs, ws_root):
-                        if delete_disk:
-                            shutil.rmtree(folder_abs, ignore_errors=True)
-                        else:
-                            rm_f = folder_abs / "00_事项要求与进展.md"
-                            if rm_f.is_file():
-                                rm_f.unlink(missing_ok=True)
+                    if delete_disk:
+                        _isolate_owned_directory(batch, conn, ws_root, row, "task_id")
+                    elif row["folder_rel_path"]:
+                        note = ws_root / row["folder_rel_path"] / "00_事项要求与进展.md"
+                        if note.is_file() and _is_safe_subpath(note, ws_root):
+                            batch.isolate(ws_root, note.relative_to(ws_root).as_posix())
                     for d in conn.execute("SELECT id FROM documents WHERE task_id = ?", (tid,)).fetchall():
                         _delete_fts_doc(conn, d["id"])
                     conn.execute("DELETE FROM documents WHERE task_id = ?", (tid,))
@@ -9057,7 +11609,7 @@ def purge_demo_data(delete_disk: bool = True) -> Dict[str, int]:
                 _delete_fts_doc(conn, d["id"])
                 conn.execute("DELETE FROM documents WHERE id = ?", (d["id"],))
 
-            conn.commit()
+            batch.commit(conn)
 
     # 清掉空分类目录，保持文件系统整洁
     for root_name in ("重要事项记录", "资料存档"):
@@ -9072,7 +11624,7 @@ def purge_demo_data(delete_disk: bool = True) -> Dict[str, int]:
                 except OSError:
                     pass
 
-    return stats
+    return {**stats, **batch.recovery_result()}
 
 
 def run_server(port: Optional[int] = None) -> None:
@@ -9082,6 +11634,7 @@ def run_server(port: Optional[int] = None) -> None:
     with gw_runtime.bound_service(DATA_DIR, address, listen_port, WorkbenchHTTPRequestHandler) as httpd:
         cfg = load_config()
         init_db()
+        _recover_external_previews_on_startup()
         if gw_runtime.stop_requested(httpd, DATA_DIR):
             return
         available = workspace_is_available()

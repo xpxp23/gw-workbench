@@ -87,7 +87,7 @@ body .app-main .container .form-control{max-width:100%}
 body .app-main .container section{min-width:0}
 body .app-main .container .cat-sidebar{top:calc(var(--top) + 14px)}
 body .app-main .container :is(.cat-sidebar,.record-reader-canvas,.records-nav-panel,.sch-toolbar,.archive-intake-box,.sch-card,.arch-tile){border-radius:10px;box-shadow:none}
-body .app-main .container :is(.btn,.form-control,.filter-pill,.scope-btn,.sch-seg button){font-size:13.5px;min-height:32px}
+body .app-main .container :is(.btn,.form-control,.filter-pill,.scope-btn,.sch-seg button){font-size:13.5px;min-height:34px}
 body .app-main .container .btn-xs{min-height:28px;font-size:12.5px}
 body .app-main .container .cat-item{font-size:14px}
 body.large-text .container :is(.btn,.form-control,.filter-pill,.scope-btn,.sch-seg button,.cat-item,.sch-card,.arch-tile,.record-tree-item strong,.record-tree-item,.preview-rendered-box,.sch-card-title,.arch-tile-title,.lib-file-name,td,.sch-notes,.task-card,.min-list-head,.min-toggle,.sch-day-date,.arch-detail-title),

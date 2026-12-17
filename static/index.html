@@ -3118,6 +3118,7 @@
   <link rel="stylesheet" href="/desk.css">
   <link rel="stylesheet" href="/workspace.css">
   <link rel="stylesheet" href="/shelf.css">
+  <link rel="stylesheet" href="/staging.css">
 </head>
 <body>
   <svg id="gwIconSprite" xmlns="http://www.w3.org/2000/svg" style="display:none;">
@@ -3429,6 +3430,7 @@
               <button data-s="kind" data-v="" aria-pressed="true">全部类型</button>
               <button data-s="kind" data-v="image" aria-pressed="false">照片</button>
               <button data-s="kind" data-v="audio" aria-pressed="false">录音</button>
+              <button data-s="kind" data-v="video" aria-pressed="false">视频</button>
               <button data-s="kind" data-v="doc" aria-pressed="false">文档</button>
               <button data-s="kind" data-v="text" aria-pressed="false">纯文字</button>
             </div>
@@ -4026,21 +4028,22 @@
   <div class="modal-backdrop" id="docEditModalBackdrop">
     <div class="modal">
       <div class="modal-header">
-        <span>整理归纳公文与材料</span>
+        <span id="editDocTitle">整理归纳公文与材料</span>
         <button class="btn btn-sm" onclick="tryCloseModalByBackdrop('docEditModalBackdrop')" title="关闭" aria-label="关闭"><svg class="ico ico-sm"><use href="#ico-x"/></svg></button>
       </div>
       <input type="hidden" id="editDocId" />
+      <p id="editDocShelfHint" class="form-note" hidden>这是资料库中的附件。仅编辑标签；如需改分类，请到资料库修改整条资料。</p>
       <div class="form-grid">
-        <div class="form-group full">
+        <div class="form-group full" id="editDocFilenameGroup">
           <label>文件名称（修改后将同步重命名本地硬盘文件）</label>
           <input type="text" id="editDocFilename" class="form-control" />
         </div>
-        <div class="form-group">
-          <label>所属物理分类目录</label>
+        <div class="form-group" id="editDocCategoryGroup">
+          <label for="editDocCategory">所属物理分类目录</label>
           <select id="editDocCategory" class="form-control"></select>
         </div>
-        <div class="form-group">
-          <label>文件性质</label>
+        <div class="form-group" id="editDocRoleGroup">
+          <label for="editDocRole">文件性质</label>
           <select id="editDocRole" class="form-control">
             <option value="draft">我写的材料</option>
             <option value="template">⭐ 常用范文/模板</option>
@@ -4051,25 +4054,25 @@
           </select>
         </div>
         <div class="form-group full">
-          <label>自定义归纳标签（用空格或逗号分隔）</label>
+          <label for="editDocTags">自定义归纳标签（用空格或逗号分隔）</label>
           <input type="text" id="editDocTags" class="form-control" placeholder="如：防汛 应急预案 汇报稿" />
         </div>
-        <div class="form-group">
+        <div class="form-group" id="editDocStarredGroup">
           <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
             <input type="checkbox" id="editDocStarred" /> ⭐ 设为常用参考范文（置顶推荐）
           </label>
         </div>
-        <div class="form-group">
+        <div class="form-group" id="editDocPinnedGroup">
           <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
             <input type="checkbox" id="editDocPinned" /> 设为局域网置顶共享
           </label>
         </div>
       </div>
       <div style="display:flex;justify-content:space-between;margin-top:12px;">
-        <button class="btn btn-danger-ghost btn-sm" onclick="deleteCurrentDoc()">移除记录</button>
+        <button id="editDocDelete" class="btn btn-danger-ghost btn-sm" onclick="deleteCurrentDoc()">移除记录</button>
         <div style="display:flex;gap:8px;">
           <button class="btn" onclick="tryCloseModalByBackdrop('docEditModalBackdrop')">取消</button>
-          <button class="btn btn-primary" onclick="saveDocEditModal()">保存归纳设置</button>
+          <button id="editDocSave" class="btn btn-primary" onclick="saveDocEditModal()">保存归纳设置</button>
         </div>
       </div>
     </div>
@@ -4321,7 +4324,7 @@
                     style="margin-left:auto;color:var(--danger);border-color:#fecaca;">清除全部示例数据</button>
           </div>
           <div style="font-size:11.5px;color:var(--text-muted);margin-top:6px;line-height:1.6;">
-            示例数据仅在全新部署时生成一次。删除后不会再自动出现；点此按钮可把历史上残留的示例一并清除（含本地文件夹）。
+            示例数据仅在全新部署时生成一次。删除后不会再自动出现；点此按钮可把历史上残留的示例一并清除，并可选择把本地文件夹移入可恢复区。
           </div>
         </div>
       </div>
@@ -4496,7 +4499,7 @@
       <div class="form-group" id="customDialogCheckWrap" style="display:none;">
         <label style="display:flex;align-items:center;gap:7px;cursor:pointer;font-size:13px;color:var(--danger);">
           <input type="checkbox" id="customDialogCheckbox" />
-          <span id="customDialogCheckLabel">同时删除本地硬盘上的对应物理文件/文件夹</span>
+          <span id="customDialogCheckLabel">同时将本地原件移入可恢复区</span>
         </label>
       </div>
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">
@@ -4560,6 +4563,7 @@
       is_localhost: false,
       lan_url: '',
       workspace_root: '',
+      workspace_id: '',
       default_org_name: '县应急管理局',
       lan_notice: '',
       xkl_gw_cli: '',
@@ -5364,15 +5368,39 @@
         (doc.doc_role === 'incoming' ? task.incoming_files : task.drafted_files).push(doc);
       }
       data.documents = Array.from(docs.values()).sort((a, b) => Number(b.is_starred) - Number(a.is_starred) || b.id - a.id);
+      const archiveSeen = new Map();
+      const recordSeen = new Map();
+      archives.forEach(a => {
+        a.files = Array.isArray(a.files) ? a.files : [];
+        const seen = new Set(a.files.map(x => x.id));
+        archiveSeen.set(a.id, seen);
+        for (const g of ['images', 'audios', 'videos', 'other_docs']) {
+          a[g] = Array.isArray(a[g]) ? a[g] : [];
+        }
+      });
+      records.forEach(r => {
+        r.files = Array.isArray(r.files) ? r.files : [];
+        recordSeen.set(r.id, new Set(r.files.map(x => x.id)));
+      });
       for (const doc of data.documents) {
         const a = archives.get(doc.archive_id);
         if (a) {
-          a.files.push(doc);
-          const group = {image: 'images', audio: 'audios', video: 'videos'}[doc.media_kind] || 'other_docs';
-          a[group].push(doc);
+          const seen = archiveSeen.get(a.id);
+          if (!seen.has(doc.id)) {
+            seen.add(doc.id);
+            a.files.push(doc);
+            const group = {image: 'images', audio: 'audios', video: 'videos'}[doc.media_kind] || 'other_docs';
+            a[group].push(doc);
+          }
         }
         const r = records.get(doc.record_id);
-        if (r) r.files.push(doc);
+        if (r) {
+          const seen = recordSeen.get(r.id);
+          if (!seen.has(doc.id)) {
+            seen.add(doc.id);
+            r.files.push(doc);
+          }
+        }
       }
       delete data.task_file_index;
       return data;
@@ -5408,7 +5436,10 @@
           if (fresh.some(t => !details.has(t.id))) throw new Error('事项已变化，请刷新列表');
           // 仅回填这次快照中的原对象，不能覆盖已刷新、已编辑的较新对象。
           for (const t of fresh) {
-            if (t._indexOnly) Object.assign(t, details.get(t.id), {_indexOnly: false});
+            if (!t._indexOnly) continue;
+            const detail = details.get(t.id);
+            if (detail.status !== t.status || detail.category !== t.category) window.Desk?.invalidateTaskNav();
+            Object.assign(t, detail, {_indexOnly: false});
           }
         }).finally(() => fresh.forEach(t => _taskPageRequests.delete(t)));
         fresh.forEach(t => _taskPageRequests.set(t, job));
@@ -5416,9 +5447,9 @@
       await Promise.all(new Set(pending.map(t => _taskPageRequests.get(t))));
     }
 
-    function renderActiveTabOnly() {
+    function renderActiveTabOnly(taskOptions = {}) {
       const tab = STATE.activeMainTab || 'workbench';
-      if (tab === 'workbench' && DIRTY_TABS.workbench) { const view = renderTasks(); renderWorkbenchScheduleBar(); DIRTY_TABS.workbench = false; return view; }
+      if (tab === 'workbench' && DIRTY_TABS.workbench) { const view = renderTasks(taskOptions); renderWorkbenchScheduleBar(); DIRTY_TABS.workbench = false; return view; }
       else if (tab === 'schedule' && DIRTY_TABS.schedule) { DIRTY_TABS.schedule = false; return renderScheduleModule(_schWindowOffset); }
       else if (tab === 'archives' && DIRTY_TABS.archives) { DIRTY_TABS.archives = false; return Shelf.refresh(); }
       else if (tab === 'library' && DIRTY_TABS.library) { DIRTY_TABS.library = false; return renderLibrary(); }
@@ -5426,7 +5457,8 @@
       else if (tab === 'memories' && DIRTY_TABS.memories) { loadAndRenderMemories(); DIRTY_TABS.memories = false; }
     }
 
-    async function loadBootstrap() {
+    async function loadBootstrap(taskOptions = {}) {
+      const priorWorkspace = STATE.workspace_id || STATE.workspace_root;
       const seq = ++_bootstrapSeq;
       try {
         const data = unpackWorkbenchIndex(await apiFetch('/api/bootstrap?compact=1'));
@@ -5443,13 +5475,19 @@
           return;
         }
         recovery.style.display = 'none';
-        // 如果其他操作触发刷新而办理抽屉仍打开，不能把其细项替换成空索引。
+        // 刷新不能用空索引替换正在办理的事项，包括跨日刷新保留的编辑器。
+        const editingIds = new Set();
         if (STATE.drawerMode === 'task' && STATE.taskDetailId && document.getElementById('previewDrawer')?.style.display === 'flex') {
-          const active = data.tasks.find(t => t.id === STATE.taskDetailId);
-          if (active && active._indexOnly) await fillTaskPage([active]);
-          if (seq !== _bootstrapSeq) return;
+          editingIds.add(STATE.taskDetailId);
         }
+        if (taskOptions.keepEditorId && priorWorkspace === (data.workspace_id || data.workspace_root)) {
+          editingIds.add(taskOptions.keepEditorId);
+        }
+        const editingRows = data.tasks.filter(t => t._indexOnly && editingIds.has(t.id));
+        if (editingRows.length) await fillTaskPage(editingRows);
+        if (seq !== _bootstrapSeq) return;
         STATE = { ...STATE, ...data };
+        window.StagingTray?.onWorkspaceChange?.(String(STATE.workspace_id || ''));
         if (!STATE.can_edit && STATE.activeMainTab==='memories') switchMainTab('library');
         Shelf.indexChanged();
         if(STATE.minQuickKw)Desk.findTasks();
@@ -5468,7 +5506,7 @@
           return await Desk.start();
         }
         Desk.sync();
-        await renderActiveTabOnly();
+        await renderActiveTabOnly(priorWorkspace === (STATE.workspace_id || STATE.workspace_root) ? taskOptions : {});
       } catch (err) {
         console.warn(err);
         if (err && err.message && err.message !== '需要密码登录') {
@@ -5486,6 +5524,8 @@
     function updateSingleTaskInStateAndDOM(updatedTask, refreshCalendar = true) {
       if (!updatedTask || !updatedTask.id) return;
       const idx = STATE.tasks.findIndex(x => x.id === updatedTask.id);
+      const previous = STATE.tasks[idx];
+      if (!previous || previous.status !== updatedTask.status || previous.category !== updatedTask.category) Desk.invalidateTaskNav();
       if (idx !== -1) {
         STATE.tasks[idx] = updatedTask;
       } else {
@@ -6066,7 +6106,7 @@
       if (t.status === 'archived' || !t.deadline_info) return '';
       const today = localDateStr();
       const days = t.deadline ? Math.round((Date.parse(t.deadline) - Date.parse(today)) / 86400000) : t.deadline_info.days_left;
-      if (days === 0 && t.deadline_time && t.deadline_time < new Date().toTimeString().slice(0,5)) return 'overdue';
+      if (days === 0 && t.deadline_time && t.deadline_time <= new Date().toTimeString().slice(0,5)) return 'overdue';
       if (!Number.isFinite(days)) return '';
       return days < 0 ? 'overdue' : days === 0 ? 'today' : days <= 3 ? 'soon' : '';
     }
@@ -6301,11 +6341,16 @@
       showToast(`文件夹已重命名为【${res.new_name || newName}】`);
     }
 
+    function removalOutcome(result, fallback) {
+      const id = result && typeof result.recovery_id === 'string' ? result.recovery_id : '';
+      return id ? '已从工作台移除；原件已移入可恢复区。回执：' + id : fallback;
+    }
+
     async function deleteTaskFolderPrompt(taskId, folderName) {
       const dlg = await showCustomDialog({
         title: '解散材料文件夹',
         message: `确定移除文件夹【${folderName}】吗？默认采用安全解散模式，文件夹内的所有材料将安全移回「我写的材料」根目录，不会删除文件。`,
-        checkLabel: '同时彻底删除该文件夹内的全部文件（谨慎勾选）',
+        checkLabel: '同时把此文件夹及内容移入可恢复区',
         checkDefault: false,
         danger: true
       });
@@ -6316,7 +6361,7 @@
       });
       if (res.task) updateSingleTaskInStateAndDOM(res.task);
       else await refreshSingleTask(taskId);
-      showToast(dlg.checked ? `已删除文件夹【${folderName}】及其内部文件` : `已安全解散【${folderName}】，内部文件已移回根目录`);
+      showToast(removalOutcome(res, dlg.checked ? '已从工作台移除该文件夹' : `已安全解散【${folderName}】，内部文件已移回根目录`));
     }
 
     async function moveDocToFolder(docId, taskId, subFolder, targetRole = 'draft') {
@@ -6329,12 +6374,38 @@
       showToast(subFolder ? `已移入文件夹【${subFolder}】` : '已移回材料根目录');
     }
 
+    function startNativeFileDrag(ev, docId) {
+      if (ev.button !== 0 || !window.GW_DESKTOP_BRIDGE || !window.GW_DESKTOP_BRIDGE.nativeFileDrag) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      window.GW_DESKTOP_BRIDGE.startDragDocs([Number(docId)]);
+    }
+
+    function _attachDownloadUrlFallback(ev, docId) {
+      const d = (STATE.documents || []).find(x => x.id === docId)
+        || (STATE.libPageDocs || []).find(x => x.id === docId)
+        || (STATE.tasks || []).flatMap(t => [...(t.incoming_files || []), ...(t.drafted_files || [])]).find(x => x.id === docId);
+      if (!d || !d.filename) return;
+      const safeName = String(d.filename).replace(/[:/\\]+/g, '_');
+      const dlUrl = new URL('/api/docs/' + docId + '/download', location.origin).href;
+      try { ev.dataTransfer.setData('DownloadURL', 'application/octet-stream:' + safeName + ':' + dlUrl); } catch {}
+    }
+
+    function onLibraryRowDragStart(ev, docId) {
+      ev.dataTransfer.setData('application/x-gw-doc-id', String(docId));
+      ev.dataTransfer.setData('text/plain', String(docId));
+      _attachDownloadUrlFallback(ev, docId);
+      ev.dataTransfer.effectAllowed = 'copyMove';
+    }
+
     function onTaskFileDragStart(ev, docId, taskId, role) {
       ev.stopPropagation();
       ev.dataTransfer.setData('text/gw-doc-id', String(docId));
+      ev.dataTransfer.setData('application/x-gw-doc-id', String(docId));
       ev.dataTransfer.setData('text/gw-doc-task', String(taskId));
       ev.dataTransfer.setData('text/gw-doc-role', String(role));
-      ev.dataTransfer.effectAllowed = 'move';
+      _attachDownloadUrlFallback(ev, docId);
+      ev.dataTransfer.effectAllowed = 'copyMove';
     }
 
     function onDropZoneOver(ev, el) {
@@ -6774,7 +6845,7 @@
       applyBrowseModeChrome();
       renderKpiStrip();
       applyTaskToolbarState();
-      let list = filteredTaskList();
+      let list = Desk.orderTaskList(filteredTaskList());
       const container = document.getElementById('tasksContainer');
       const size = STATE.task_page_size || 40;
       const key = JSON.stringify([STATE.taskStatusFilter, document.getElementById('wbCatFilter').value,
@@ -7834,7 +7905,7 @@
       const dialog = showCustomDialog({
         title: '核对批量操作范围',
         message: `${label} · 可见 ${here.length} 项 / 隐藏 ${hidden} 项`,
-        checkLabel: deleting ? '同时删除本机硬盘对应事项文件夹（不可恢复）' : null,
+        checkLabel: deleting ? '同时把对应事项文件夹移入可恢复区' : null,
         danger: deleting
       });
       const message = document.getElementById('customDialogMessage');
@@ -7900,7 +7971,8 @@
         const changed = res.updated_count != null ? res.updated_count : res.deleted_count;
         if (!Number.isInteger(changed) || changed < 0) throw new Error('未收到有效处理数量，请刷新核对。');
         const message = `${label}：完成 ${changed} 项` +
-          (res.skipped_count ? `，跳过已办结 ${res.skipped_count} 项` : '');
+          (res.skipped_count ? `，跳过已办结 ${res.skipped_count} 项` : '') +
+          (res.recovery_id ? '；原件已移入可恢复区。回执：' + res.recovery_id : '');
         clearTaskSelection();
         if (res.undo_token) {
           rememberArchiveReceipt({token: res.undo_token, expires: res.undo_expires, message});
@@ -8038,16 +8110,16 @@
       const dlg = await showCustomDialog({
         title: '移除文件确认',
         message: `从工作台移除《${name}》？默认保留本地原件。`,
-        checkLabel: '同时从本机硬盘永久删除原文件',
+        checkLabel: '同时把原文件移入可恢复区',
         checkDefault: false,
         danger: true
       });
       if (!dlg || !dlg.confirmed) return;
-      await apiFetch(`/api/docs/${docId}?delete_disk=${dlg.checked ? '1' : '0'}`, { method: 'DELETE' });
+      const res = await apiFetch(`/api/docs/${docId}?delete_disk=${dlg.checked ? '1' : '0'}`, { method: 'DELETE' });
       if (STATE.drawerDoc && STATE.drawerDoc.id === docId && canLeaveEditor()) closePreviewDrawerForce();
       forgetRemovedAttachments([docId]);
       await loadBootstrap();
-      showToast(dlg.checked ? '已删除原文件和记录' : '已从工作台移除，保留本地原件');
+      showToast(removalOutcome(res, dlg.checked ? '已移除该文件记录' : '已从工作台移除，保留本地原件'));
     }
 
     function deleteCurrentDrawerDoc() {
@@ -8419,25 +8491,32 @@
         inputDefault: oldName
       });
       if (!dlg || !dlg.confirmed || !dlg.value || !dlg.value.trim() || dlg.value.trim() === oldName) return;
-      await apiFetch('/api/categories', {
-        method: 'PUT',
-        body: JSON.stringify({ scope, old_name: oldName, new_name: dlg.value.trim() })
-      });
       const renamed = dlg.value.trim();
-      if (scope === 'task') {
-        if (STATE.libCategoryFilter === oldName) STATE.libCategoryFilter = renamed;
-        const wbSel = document.getElementById('wbCatFilter');
-        if (wbSel && wbSel.value === oldName) wbSel.value = renamed;
-      } else {
-        const shelfSel = document.getElementById('shelfCategory');
-        if (shelfSel && shelfSel.value === oldName) shelfSel.value = renamed;
+      try {
+        await apiFetch('/api/categories', {
+          method: 'PUT',
+          body: JSON.stringify({ scope, old_name: oldName, new_name: renamed })
+        });
+        if (scope === 'task') {
+          if (STATE.libCategoryFilter === oldName) STATE.libCategoryFilter = renamed;
+          const wbSel = document.getElementById('wbCatFilter');
+          if (wbSel && wbSel.value === oldName) wbSel.value = renamed;
+        } else {
+          const shelfSel = document.getElementById('shelfCategory');
+          if (shelfSel && shelfSel.value === oldName) shelfSel.value = renamed;
+        }
+        showToast(`已将分类【${oldName}】更新为【${renamed}】！`);
+      } finally {
+        await loadBootstrap();
       }
-      await loadBootstrap();
-      showToast(`已将分类【${oldName}】更新为【${dlg.value.trim()}】！`);
     }
 
     function categoryDeleteButton(scope, name) {
-      if ((STATE.default_categories?.[scope] || []).includes(name)) return '';
+      if (scope === 'library_unified') {
+        if ((STATE.default_categories?.archive || []).includes(name) || (STATE.default_categories?.record || []).includes(name)) return '';
+      } else if ((STATE.default_categories?.[scope] || []).includes(name)) {
+        return '';
+      }
       return `<button class="btn btn-xs" style="padding:1px 5px;" onclick="deleteScopeCategoryPrompt('${scope}', '${escapeJsAttr(name)}')" title="仅删除空分类" aria-label="仅删除空分类">${ico('trash')}</button>`;
     }
 
@@ -8458,24 +8537,27 @@
           const shelfSel = document.getElementById('shelfCategory');
           if (shelfSel && shelfSel.value === catName) shelfSel.value = '';
         }
-        await loadBootstrap();
         showToast(`已删除空分类目录【${catName}】`);
       } catch (err) {
         showToast('' + err.message);
+      } finally {
+        await loadBootstrap();
       }
     }
 
     // ==================== 本机 WPS 直开与国标 GB/T 9704 公文排版联动 ====================
     async function openLocalPath(type, docId, customRelPath = '') {
-      let relPath = customRelPath;
-      if (!relPath && docId) {
-        const d = (STATE.documents || []).find(x => x.id === docId);
-        if (d) relPath = d.rel_path;
-      }
+      const id = Number(docId);
+      const d = Number(STATE.drawerDoc?.id) === id ? STATE.drawerDoc :
+        (STATE.libPageDocs || []).find(row => Number(row.id) === id) ||
+        (STATE.documents || []).find(row => Number(row.id) === id);
+      const relPath = customRelPath || d?.rel_path || '';
+      const byId = type === 'file' && Number.isSafeInteger(id) && id > 0;
+      if (!byId && !relPath && (type === 'file' || id)) return showToast('无法确定该文件或目录，请刷新后重试。');
       try {
         const res = await apiFetch('/api/local/open', {
           method: 'POST',
-          body: JSON.stringify({ type, rel_path: relPath })
+          body: JSON.stringify(byId ? { type, doc_id: id } : { type, rel_path: relPath })
         });
         if (res.launched) {
           showToast('已请求在本机打开。若没有响应，请检查默认应用。');
@@ -8620,7 +8702,7 @@
         template: '<span class="badge badge-warning">⭐ 常用范文/模板</span>',
         incoming: '<span class="badge badge-normal">上级来文原件</span>',
         archive: '<span class="badge badge-teal">资料库文件</span>',
-        record: '<span class="badge badge-normal">资料库文件</span>',
+        record: '<span class="badge badge-teal">资料库文件</span>',
         historical: '<span class="badge badge-routine">历史公文归档</span>'
       };
 
@@ -8633,14 +8715,15 @@
       }
 
       tbody.innerHTML = pageSlice.map(d => `
-        <tr draggable="${STATE.can_edit ? 'true' : 'false'}"
-            ondragstart="event.dataTransfer.setData('text/plain', '${d.id}')">
+        <tr draggable="true" data-doc-id="${d.id}"
+            ondragstart="onLibraryRowDragStart(event, ${d.id})">
           <td>
             <input type="checkbox" data-doc-id="${d.id}" aria-label="选择 ${escapeHtml(d.filename)}"
                    onchange="toggleLibDocSelect(${d.id}, this.checked)" />
           </td>
           <td>
             <div class="lib-file-line">
+              ${window.GW_DESKTOP_BRIDGE?.nativeFileDrag ? `<button type="button" class="native-drag-grip" draggable="false" onmousedown="startNativeFileDrag(event, ${d.id})" title="按住直接拖到 WPS / 微信 / 桌面">⠿</button>` : ''}
               ${d.is_starred ? '<span title="常用参考范文">⭐</span>' : ''}
               ${d.is_pinned ? `<span title="局域网置顶共享">${ico('pin', 'ico-xs')}</span>` : ''}
               <button type="button" class="file-name-link lib-clip" title="预览：${escapeHtml(d.filename)}"
@@ -8658,6 +8741,7 @@
           <td class="lib-time" title="${escapeHtml(d.updated_at)}">${escapeHtml((d.updated_at || '').slice(0, 10))}</td>
           <td class="lib-action">
             <div class="lib-actions">
+              <button type="button" class="btn-stage-mini ${window.StagingTray?.has(d.id)?'is-staged':''}" data-stage-id="${d.id}" onclick="StagingTray.toggle(${d.id})" title="加入/移出临时暂存处">${window.StagingTray?.has(d.id)?'✓ 已暂存':'+暂存'}</button>
               <a class="btn btn-xs" href="/api/docs/${d.id}/download" aria-label="下载 ${escapeHtml(d.filename)}">下载</a>
               ${STATE.can_edit || STATE.is_localhost ? `
                 <details class="lib-more">
@@ -8668,7 +8752,7 @@
                     ${STATE.can_edit ? `
                       <button class="btn" onclick="renameDocByIdPrompt(${d.id})">重命名</button>
                       <button class="btn" onclick="quickFormatDocToGw(${d.id})">导出国标 .docx</button>
-                      <button class="btn" onclick="openDocEditModal(${d.id})">分类与标签</button>
+                      <button class="btn" onclick="openDocEditModal(${d.id})">${isShelfAttachment(d) ? '编辑标签' : '分类与标签'}</button>
                       <button class="btn" onclick="convertDocToTask(${d.id})" title="提取公文信息并生成待办">转为待办</button>
                     ` : ''}
                   </div>
@@ -8729,6 +8813,10 @@
       if (!docId || !targetCat || !STATE.can_edit) return;
       const doc = getFilteredLibraryDocs().find(item => item.id === docId);
       if (!doc || doc.category === targetCat) return;
+      if (doc.archive_id || doc.record_id) {
+        showToast('该文件属于资料库附件，不可直接拖入业务分类搬移原件；请拖入「暂存处」或在「资料库」整包改类');
+        return;
+      }
       if (doc.task_id) {
         const move = await showCustomDialog({
           title: '移动整个待办文件夹？',
@@ -8865,19 +8953,19 @@
       const dlg = await showCustomDialog({
         title: '批量移除文件确认',
         message: `确定要移除选中的 ${librarySelectionLabel()} 吗？`,
-        checkLabel: '同时从本机物理文件夹中永久删除原文件',
+        checkLabel: '同时把原文件移入可恢复区',
         checkDefault: false,
         danger: true
       });
       if (!dlg || !dlg.confirmed) return;
-      await apiFetch('/api/docs/batch', {
+      const res = await apiFetch('/api/docs/batch', {
         method: 'POST',
         body: JSON.stringify({ doc_ids: ids, action: 'delete', delete_disk: dlg.checked })
       });
       clearLibSelection();
       forgetRemovedAttachments(ids);
       await loadBootstrap();
-      showToast(dlg.checked ? '已移除所选记录及原文件' : '已从工作台移除，保留本地原件');
+      showToast(removalOutcome(res, dlg.checked ? '已移除所选记录' : '已从工作台移除，保留本地原件'));
     }
 
     function openUploadLibraryModal() {
@@ -8952,15 +9040,29 @@
         });
         document.getElementById('scanDirModalBackdrop').style.display = 'none';
         await loadBootstrap();
-        showToast(`成功扫描导入 ${res.imported_count} 份历史公文并保留原目录标签！`);
+        const scanSummary = ['新增 ' + (Number(res.imported_count) || 0) + ' 份'];
+        if (Number(res.matched_count) > 0) scanSummary.push('已有 ' + Number(res.matched_count) + ' 份，保留原标签');
+        showToast('历史公文扫描完成：' + scanSummary.join('；') + '。');
       } catch (err) {
         showToast('' + err.message);
       }
     }
 
+    function isShelfAttachment(doc) {
+      return !!(doc && (doc.archive_id || doc.record_id || doc.doc_role === 'archive' || doc.doc_role === 'record'));
+    }
+
     function openDocEditModal(docId) {
       const d = (STATE.libPageDocs || []).find(x => x.id === docId) || (STATE.documents || []).find(x => x.id === docId);
       if (!d) return;
+      const tagsOnly = isShelfAttachment(d);
+      const modal = document.getElementById('docEditModalBackdrop');
+      modal.dataset.tagsOnly = String(tagsOnly);
+      const fullFields = ['editDocFilenameGroup','editDocCategoryGroup','editDocRoleGroup','editDocStarredGroup','editDocPinnedGroup','editDocDelete'];
+      fullFields.forEach(id => { document.getElementById(id).hidden = tagsOnly; });
+      document.getElementById('editDocShelfHint').hidden = !tagsOnly;
+      document.getElementById('editDocTitle').textContent = tagsOnly ? '编辑资料附件标签' : '整理归纳公文与材料';
+      document.getElementById('editDocSave').textContent = tagsOnly ? '保存标签' : '保存归纳设置';
       document.getElementById('editDocId').value = d.id;
       document.getElementById('editDocFilename').value = d.task_id ? cleanAttachmentName(d.filename) : d.filename;
       document.getElementById('editDocCategory').value = d.category;
@@ -8968,28 +9070,29 @@
       document.getElementById('editDocTags').value = (d.tags || []).join(' ');
       document.getElementById('editDocStarred').checked = !!d.is_starred;
       document.getElementById('editDocPinned').checked = !!d.is_pinned;
-      document.getElementById('docEditModalBackdrop').style.display = 'flex';
+      modal.style.display = 'flex';
       markModalClean('docEditModalBackdrop');
+      if (tagsOnly) document.getElementById('editDocTags').focus();
     }
 
     async function saveDocEditModal() {
       const docId = document.getElementById('editDocId').value;
       const tagsStr = document.getElementById('editDocTags').value.trim();
       const tags = tagsStr ? tagsStr.split(/[\s,，、]+/).filter(Boolean) : [];
-      await apiFetch(`/api/docs/${docId}`, {
-        method: 'PUT',
-        body: JSON.stringify({
-          filename: document.getElementById('editDocFilename').value.trim(),
-          category: document.getElementById('editDocCategory').value,
-          doc_role: document.getElementById('editDocRole').value,
-          tags,
-          is_starred: document.getElementById('editDocStarred').checked,
-          is_pinned: document.getElementById('editDocPinned').checked
-        })
-      });
-      document.getElementById('docEditModalBackdrop').style.display = 'none';
+      const modal = document.getElementById('docEditModalBackdrop');
+      const tagsOnly = modal.dataset.tagsOnly === 'true';
+      const payload = tagsOnly ? { tags } : {
+        filename: document.getElementById('editDocFilename').value.trim(),
+        category: document.getElementById('editDocCategory').value,
+        doc_role: document.getElementById('editDocRole').value,
+        tags,
+        is_starred: document.getElementById('editDocStarred').checked,
+        is_pinned: document.getElementById('editDocPinned').checked
+      };
+      await apiFetch(`/api/docs/${docId}`, { method: 'PUT', body: JSON.stringify(payload) });
+      modal.style.display = 'none';
       await loadBootstrap();
-      showToast('文件分类、标签及本地物理位置已同步更新！');
+      showToast(tagsOnly ? '已保存附件标签，原件位置不变。' : '已保存文件设置。');
     }
 
     async function deleteCurrentDoc() {
@@ -8997,17 +9100,17 @@
       const dlg = await showCustomDialog({
         title: '移除文件确认',
         message: '确定要移除该文件记录吗？',
-        checkLabel: '同时从本机硬盘永久删除原文件',
+        checkLabel: '同时把原文件移入可恢复区',
         checkDefault: false,
         danger: true
       });
       if (!dlg || !dlg.confirmed) return;
-      await apiFetch(`/api/docs/${docId}?delete_disk=${dlg.checked ? '1' : '0'}`, { method: 'DELETE' });
+      const res = await apiFetch(`/api/docs/${docId}?delete_disk=${dlg.checked ? '1' : '0'}`, { method: 'DELETE' });
       document.getElementById('docEditModalBackdrop').style.display = 'none';
       STATE.libSelectedIds.delete(Number(docId));
       forgetRemovedAttachments([docId]);
       await loadBootstrap();
-      showToast(dlg.checked ? '已删除原文件和记录' : '已从工作台移除，保留本地原件');
+      showToast(removalOutcome(res, dlg.checked ? '已移除该文件记录' : '已从工作台移除，保留本地原件'));
     }
 
     async function convertDocToTask(docId) {
@@ -10680,15 +10783,15 @@
       const dlg = await showCustomDialog({
         title: '删除工作事项确认',
         message: `确认删除《${STATE.tasks.find(t=>t.id===Number(id))?.title || '该事项'}》？默认保留本地文件。`,
-        checkLabel: '同时删除本机硬盘上的对应事项物理文件夹及内部文件',
+        checkLabel: '同时把该事项文件夹及内容移入可恢复区',
         checkDefault: false,
         danger: true
       });
       if (!dlg || !dlg.confirmed) return;
-      await apiFetch(`/api/tasks/${id}?delete_disk=${dlg.checked ? '1' : '0'}`, { method: 'DELETE' });
+      const res = await apiFetch(`/api/tasks/${id}?delete_disk=${dlg.checked ? '1' : '0'}`, { method: 'DELETE' });
       if (!taskId) closeTaskModal();
       await loadBootstrap();
-      showToast('已删除该工作事项');
+      showToast(removalOutcome(res, '已从工作台移除该事项'));
     }
 
     // ==================== 阶段总结与设置 ====================
@@ -10797,9 +10900,9 @@
     async function purgeDemoData() {
       const dlg = await showCustomDialog({
         title: '清除示例数据',
-        message: '将删除由系统预置的示例周期规则、示例重要事项记录、示例归档包与示例事项，并同时删除其本地文件夹。你后来自己新建的内容不受影响。确定清除？',
-        checkLabel: '同时删除本地硬盘上的对应文件夹',
-        checkDefault: true
+        message: '将移除标记为系统示例的周期规则、资料和事项。默认保留磁盘原件；如需同时移动示例文件夹，请勾选下方选项。',
+        checkLabel: '同时把对应示例文件夹移入可恢复区',
+        checkDefault: false
       });
       if (!dlg || !dlg.confirmed) return;
       try {
@@ -10813,7 +10916,7 @@
         if (p.records) parts.push(`重要事项 ${p.records} 条`);
         if (p.archives) parts.push(`资料存档 ${p.archives} 个`);
         if (p.tasks) parts.push(`事项 ${p.tasks} 个`);
-        showToast(parts.length ? `已清除：${parts.join('、')}` : '未发现需要清除的示例数据');
+        showToast(removalOutcome(res, parts.length ? `已清除：${parts.join('、')}` : '未发现需要清除的示例数据'));
         await loadBootstrap();
         loadDemoStatus();
       } catch (err) {
@@ -11222,7 +11325,7 @@
     }
 
     document.addEventListener('click', () => closeContextMenu());
-    window.addEventListener('scroll', () => closeContextMenu(), true);
+    window.addEventListener('scroll', () => { const m = document.getElementById('gwContextMenu'); if (m && m.style.display && m.style.display !== 'none') closeContextMenu(); }, true);
 
     window.addEventListener('keydown', ev => {
       const active = document.activeElement;
@@ -11721,11 +11824,11 @@
     async function copyHumanTaskSummary(taskId) {
       const t = await requireTaskDetail(taskId);
       if (!t) return;
-      const latest = (t.progress_logs && t.progress_logs.length) ? t.progress_logs[0].text : '推进中';
+      const latest = (t.progress_logs || []).find(entry => typeof entry.text === 'string' && entry.text.trim())?.text || '暂无进展记录';
       const parts = [
         `【事项】#${t.id} ${t.title}`,
         t.doc_number ? `【文号】${t.doc_number}` : '',
-        t.deadline ? `【截止】${t.deadline}` : '',
+        t.deadline ? `【截止】${t.deadline}${t.deadline_time ? ' ' + t.deadline_time : ''}` : '',
         t.summary ? `【要求】${t.summary}` : '',
         `【进展】${latest}`
       ].filter(Boolean);
@@ -12464,6 +12567,7 @@
   <script src="/preferences.js"></script>
   <script src="/shelf.js"></script>
   <script src="/quick-store.js"></script>
+  <script src="/staging.js"></script>
   <script src="/desk.js"></script>
 </body>
 </html>

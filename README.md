@@ -1,6 +1,8 @@
-# 公文工作台 · GW-Workbench 4.1.0
+# 公文工作台 · GW-Workbench 4.3.3
 
-[使用和升级指南](docs/desk-4.0.0.md) · [本地 Agent](AGENT_GUIDE.md) · [快速启动](#一快速启动) · [麒麟与 Windows 运维](docs/operations.md) · [备份与恢复](docs/backup-restore.md)
+[4.3.3 更新与现场验收](docs/release-4.3.3.zh-CN.md) | [4.3.2 更新与现场验收](docs/release-4.3.2.zh-CN.md) | [4.3.1 更新说明](docs/release-4.3.1.zh-CN.md) | [4.3.0 隔离恢复说明](docs/4.3.0-safety-build.zh-CN.md)
+
+[4.3.0 release / upgrade](docs/release-4.3.0.zh-CN.md) | [使用和升级指南](docs/desk-4.0.0.md) · [本地 Agent](AGENT_GUIDE.md) · [快速启动](#一快速启动) · [麒麟与 Windows 运维](docs/operations.md) · [备份与恢复](docs/backup-restore.md)
 
 在办事项用于跟进工作，资料库用于存放和复用文字、照片、录音和文档。两者可以相互关联。手动操作与本地 Agent 都可以在未配置模型 API 的情况下使用。
 

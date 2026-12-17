@@ -44,9 +44,11 @@ function open(items,options={}){
   pending();
   const titleFirst=!!items?.length||!initial?.quick;
   // 统一弹窗焦点管理在打开时记住原按钮，关闭后可接着用键盘。
+  const wasOpen=box.style.display==='flex';
   $('quickTitle').toggleAttribute('autofocus',titleFirst);
   $('quickText').toggleAttribute('autofocus',!titleFirst);
   box.style.display='flex';
+  if(wasOpen)requestAnimationFrame(()=>(titleFirst?$('quickTitle'):$('quickText'))?.focus());
 }
 function hasDraft(){
   const cat=$('quickCat').value;
@@ -79,7 +81,7 @@ box.ondragleave=()=>form.classList.remove('hovering');
 box.ondrop=e=>{
   e.preventDefault();form.classList.remove('hovering');
   if(e.dataTransfer.files.length)open(e.dataTransfer.files);
-  else if(!busy)$('quickText').value+=e.dataTransfer.getData('text/plain');
+  else if(!busy&&!e.dataTransfer.types.includes('application/x-gw-doc-id')&&!e.dataTransfer.types.includes('text/gw-doc-id'))$('quickText').value+=e.dataTransfer.getData('text/plain');
 };
 box.onpaste=e=>{
   if(!e.clipboardData?.files.length)return;

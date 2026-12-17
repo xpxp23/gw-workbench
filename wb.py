@@ -505,6 +505,8 @@ def _do_progress(task_id: int, text: str = "", status: str = "", check_id: str =
                     task_id,
                 ),
             )
+            if new_st != row["status"]:
+                schedule_store.sync_schedules_on_task_status_change(conn, task_id, row["status"], new_st)
             write_task_readme_file(conn, task_id)
             conn.commit()
             u_row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
@@ -962,6 +964,19 @@ def _do_get_record(id_or_title: str) -> Dict[str, Any]:
                 return {"ok": False, "error": res["error"]}
             res.setdefault("ok", True)
             return res
+    elif val:
+        listing = api_call("GET", f"/api/records?q={urllib.parse.quote(val)}")
+        if listing is not None and not listing.get("error"):
+            items = listing.get("important_records") or []
+            matched = next((r for r in items if str(r.get("title") or "") == val), None) or (items[0] if items else None)
+            if not matched:
+                return {"ok": False, "error": f"未找到重要事项记录: {val}"}
+            detail = api_call("GET", f"/api/records/{int(matched['id'])}")
+            if detail is not None:
+                if detail.get("error"):
+                    return {"ok": False, "error": detail["error"]}
+                detail.setdefault("ok", True)
+                return detail
     init_db()
     ws_root = get_workspace_root()
     with db_conn() as conn:

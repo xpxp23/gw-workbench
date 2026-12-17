@@ -203,7 +203,7 @@ class ReleaseTests(unittest.TestCase):
         self.invoke("bash", "start.sh", "--desktop")
         target, = (self.home / "我的桌面").glob("*.desktop")
         entry = target.read_text(encoding="utf-8")
-        self.assertIn(" --open", entry)
+        self.assertIn(" --app", entry)
         self.assertNotIn("bash -c", entry)
         self.assertTrue(os.access(target, os.X_OK))
         if shutil.which("desktop-file-validate"):

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 银河麒麟 / Linux：前台直接运行；--bg、--status、--stop、--desktop 见 --help。
+# 银河麒麟 / Linux：前台直接运行；--bg、--status、--stop、--desktop、--app 见 --help。
 set -eu
 cd -- "$(dirname -- "$0")"
 if ! command -v python3 >/dev/null 2>&1 ||

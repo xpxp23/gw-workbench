@@ -227,8 +227,245 @@ def _stop() -> int:
     return 2
 
 
-def _open(port: int):
+class _TrayLaunch:
+    def __init__(self, timeout):
+        self.identifier = uuid.uuid4().hex
+        self.deadline = time.monotonic() + timeout
+        self.receipt = threading.Event()
+        self.complete = threading.Event()
+        self.proc = None
+        self.toolkit = ""
+        self.result = None
+        self.stderr_tail = bytearray()
+        self.stderr_lock = threading.Lock()
+
+    def drain_stderr(self, stream):
+        if stream is None:
+            return
+        try:
+            with stream:
+                read = getattr(stream, "read1", stream.read)
+                while True:
+                    chunk = read(4096)
+                    if not chunk:
+                        break
+                    with self.stderr_lock:
+                        self.stderr_tail.extend(chunk)
+                        del self.stderr_tail[:-8192]
+        except (OSError, ValueError):
+            pass
+
+    def diagnostic(self):
+        with self.stderr_lock:
+            return bytes(self.stderr_tail).decode("utf-8", errors="replace").strip()[-600:]
+
+
+def _stop_optional_child(proc):
+    if proc is None or proc.poll() is not None:
+        return
+    try:
+        proc.terminate()
+        proc.wait(timeout=0.75)
+    except subprocess.TimeoutExpired:
+        try:
+            proc.kill()
+            proc.wait(timeout=0.75)
+        except (OSError, subprocess.TimeoutExpired):
+            threading.Thread(target=proc.wait, daemon=True, name="gw-child-reaper").start()
+    except OSError:
+        pass
+
+
+class TrayLauncher:
+    """One locally spawned, live native helper per staging session/workspace."""
+    def __init__(self, timeout=9.0, settle=0.15):
+        self.timeout = timeout
+        self.settle = settle
+        self._lock = threading.Lock()
+        self._slots = {}
+
+    @staticmethod
+    def _failure(status, error):
+        return status, {"ok": False, "ready": False, "error": error}
+
+    def acknowledge(self, key, launch_id, pid, toolkit):
+        if not isinstance(launch_id, str) or type(pid) is not int or pid <= 0 or toolkit not in ("gtk3", "pyqt5"):
+            return 400
+        with self._lock:
+            slot = self._slots.get(key)
+            if slot is None or slot.identifier != launch_id or slot.proc is None:
+                return 409
+            if slot.proc.pid != pid or slot.proc.poll() is not None:
+                return 409
+            if slot.complete.is_set():
+                return 200 if slot.result and slot.result[0] == 200 else 409
+            if time.monotonic() > slot.deadline:
+                return 409
+            slot.toolkit = toolkit
+            slot.receipt.set()
+            return 200
+
+    def launch(self, key, command, is_active=lambda: True):
+        if not is_active():
+            return self._failure(410, "原暂存会话已关闭，请重新打开暂存处")
+        with self._lock:
+            slot = self._slots.get(key)
+            if slot and slot.complete.is_set():
+                if slot.proc and slot.proc.poll() is None:
+                    if slot.result and slot.result[0] == 200:
+                        return 200, dict(slot.result[1], already_running=True)
+                    return self._failure(503, "上一次原生窗口还在退出，请稍后重试")
+                del self._slots[key]
+                slot = None
+            owner = slot is None
+            if owner:
+                slot = self._slots[key] = _TrayLaunch(self.timeout)
+
+        if not owner:
+            if not slot.complete.wait(timeout=self.timeout + 2.15):
+                return self._failure(504, "原生窗口尚未确认就绪；可继续使用网页暂存")
+            if slot.result[0] == 200 and (not is_active() or slot.proc.poll() is not None):
+                return self._failure(503, "原生窗口已退出或其暂存会话已关闭，请重试")
+            return slot.result
+
+        result = self._failure(500, "未能启动本机原生窗口，请使用网页暂存")
+        try:
+            # Hold only our launcher lock while attaching the Popen handle. A very
+            # early child callback cannot check a half-initialized PID.
+            with self._lock:
+                slot.proc = subprocess.Popen(
+                    [*command, "--launch-id", slot.identifier],
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE, start_new_session=True,
+                )
+            proc = slot.proc
+            drainer = threading.Thread(target=slot.drain_stderr, args=(proc.stderr,), daemon=True, name="tray-stderr-drain")
+            drainer.start()
+            deadline = slot.deadline
+            ready_at = None
+            while True:
+                rc = proc.poll()
+                if rc is not None:
+                    drainer.join(timeout=0.2)
+                    detail = slot.diagnostic()
+                    message = f"原生窗口在确认启动前退出（退出码 {rc}）"
+                    result = self._failure(500, message + ("：" + detail if detail else "，可重试或继续使用网页暂存"))
+                    break
+                if not is_active():
+                    result = self._failure(410, "原暂存会话已关闭，已取消打开原生窗口")
+                    break
+                now = time.monotonic()
+                if slot.receipt.is_set():
+                    if ready_at is None:
+                        ready_at = now
+                    if now >= ready_at + self.settle and proc.poll() is None:
+                        result = 200, {"ok": True, "ready": True, "toolkit": slot.toolkit}
+                        break
+                    time.sleep(min(0.05, self.settle))
+                elif now >= deadline:
+                    result = self._failure(504, "原生窗口未在限时内就绪，已取消本次启动；可重试或继续使用网页暂存")
+                    break
+                else:
+                    slot.receipt.wait(timeout=min(0.10, deadline - now))
+        except OSError as exc:
+            result = self._failure(500, "启动原生窗口失败：" + str(exc))
+        finally:
+            if result[0] != 200:
+                _stop_optional_child(slot.proc)
+            with self._lock:
+                slot.result = result
+                if result[0] != 200 and (slot.proc is None or slot.proc.poll() is not None) and self._slots.get(key) is slot:
+                    del self._slots[key]
+                slot.complete.set()
+            if slot.proc is not None and (result[0] == 200 or slot.proc.poll() is None):
+                threading.Thread(target=self._reap, args=(key, slot), daemon=True, name="tray-reaper").start()
+        return result
+
+    def _reap(self, key, slot):
+        try:
+            slot.proc.wait()
+        finally:
+            with self._lock:
+                if self._slots.get(key) is slot:
+                    del self._slots[key]
+
+
+def _open_desktop_log(data_dir: Path, max_bytes: int = 1024 * 1024):
+    """One retained generation. The detached shell keeps its own inherited FD."""
+    try:
+        with _lock(data_dir / "desktop-shell-log.lock"):
+            log = data_dir / "desktop_shell.log"
+            try:
+                if log.stat().st_size >= max_bytes:
+                    log.replace(log.with_name("desktop_shell.log.1"))
+            except OSError:
+                pass
+            return log.open("ab")
+    except (OSError, InstanceBusy):
+        return None
+
+
+def _wait_desktop_ready(proc, ready_file: Path, timeout: float = 18.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while True:
+        if proc.poll() is not None:
+            return False
+        try:
+            receipt = json.loads(ready_file.read_text(encoding="utf-8"))
+            if receipt.get("ready") is True and receipt.get("pid") == proc.pid:
+                if timeout > 0:
+                    time.sleep(0.12)
+                return proc.poll() is None
+        except (FileNotFoundError, PermissionError, ValueError, AttributeError):
+            pass
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.075)
+
+
+def _open_desktop(port: int) -> bool:
+    shell_py = BASE_DIR / "gw_desktop.py"
+    if not shell_py.is_file():
+        return False
+    timeout = 18.0
+    try:
+        raw_t = os.environ.get("GW_DESKTOP_TIMEOUT", "").strip()
+        if raw_t:
+            timeout = max(3.0, min(60.0, float(raw_t)))
+    except ValueError:
+        pass
+    log_handle = _open_desktop_log(DATA_DIR)
+    with tempfile.TemporaryDirectory(prefix="gw-desktop-ready-") as directory:
+        ready = Path(directory) / "ready.json"
+        try:
+            proc = subprocess.Popen(
+                [sys.executable, str(shell_py), "--port", str(port), "--ready-file", str(ready)],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=log_handle if log_handle is not None else subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        except OSError:
+            return False
+        finally:
+            if log_handle is not None:
+                try:
+                    log_handle.close()
+                except OSError:
+                    pass
+        if _wait_desktop_ready(proc, ready, timeout=timeout):
+            threading.Thread(target=proc.wait, daemon=True, name="gw-desktop-reaper").start()
+            return True
+        _stop_optional_child(proc)
+        return False
+
+
+def _open(port: int, prefer_app: bool = False):
     url = f"http://127.0.0.1:{port}"
+    if prefer_app and sys.platform != "win32":
+        print("正在打开麒麟桌面窗口；若未就绪，会自动切换到浏览器。", flush=True)
+        if _open_desktop(port):
+            return
+        print("桌面窗口未报告就绪，已改用浏览器。诊断记录：data/desktop_shell.log", file=sys.stderr)
     try:
         if webbrowser.open(url):
             return
@@ -248,7 +485,7 @@ def _wait(port: int, child=None, open_page=False, owner_pid=None) -> int:
                 and (child is None or info["pid"] == child.pid) and _ready(info)):
             print(f"工作台已就绪 (PID: {info['pid']})，本机地址：http://127.0.0.1:{info['port']}")
             if open_page:
-                _open(info["port"])
+                _open(info["port"], prefer_app=os.environ.get("GW_PREFER_APP") == "1")
             return 0
         if time.monotonic() - last >= 5:
             print(f"正在初始化工作台（端口 {port}），等待索引和服务就绪…", flush=True)
@@ -306,7 +543,7 @@ def _desktop(port: int) -> None:
     launcher = _desktop_arg(str(BASE_DIR / "start.sh"))
     shortcut.write_text(
         "[Desktop Entry]\nType=Application\nName=公文与材料智能工作台\n"
-        f"Exec=/usr/bin/env GW_PORT={port} bash {launcher} --open\n"
+        f"Exec=/usr/bin/env GW_PORT={port} bash {launcher} --app\n"
         "Icon=folder-documents\nTerminal=false\nCategories=Office;\n",
         encoding="utf-8")
     shortcut.chmod(0o755)
@@ -318,7 +555,7 @@ def main() -> int:
     modes = parser.add_mutually_exclusive_group()
     for opt, desc in [("bg", "后台启动，等待本实例就绪"), ("stop", "等待工作台安全停止"),
                       ("status", "查看本实例状态"), ("desktop", "生成麒麟桌面快捷方式"),
-                      ("open", "后台启动并自动打开浏览器"), ("windows", "Windows 前台启动并打开浏览器")]:
+                      ("open", "后台启动并自动打开浏览器"), ("app", "后台启动并用麒麟桌面窗口打开（支持文件行原生拖放）"), ("windows", "Windows 前台启动并打开浏览器")]:
         modes.add_argument("--" + opt, action="store_true", help=desc)
     args = parser.parse_args()
     if args.stop:
@@ -340,8 +577,10 @@ def main() -> int:
     if args.desktop:
         _desktop(port)
         return 0
-    if args.bg or args.open or args.windows:
-        return _launch(port, args.open or args.windows, args.windows)
+    if args.bg or args.open or args.app or args.windows:
+        if args.app:
+            os.environ["GW_PREFER_APP"] = "1"
+        return _launch(port, args.open or args.app or args.windows, args.windows)
     import server
     server.run_server(port)
     return 0

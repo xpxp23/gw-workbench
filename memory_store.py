@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import uuid
 import re
 import sqlite3
 from datetime import datetime
@@ -97,13 +99,11 @@ def get_memory_revision(conn: sqlite3.Connection) -> int:
 
 
 def bump_memory_revision(conn: sqlite3.Connection) -> int:
-    cur = get_memory_revision(conn) + 1
     conn.execute(
-        "INSERT INTO memory_meta(k, v) VALUES ('revision', ?) "
-        "ON CONFLICT(k) DO UPDATE SET v = excluded.v",
-        (str(cur),),
+        "INSERT INTO memory_meta(k, v) VALUES ('revision', '2') "
+        "ON CONFLICT(k) DO UPDATE SET v = CAST(CAST(v AS INTEGER) + 1 AS TEXT)"
     )
-    return cur
+    return get_memory_revision(conn)
 
 
 def _safe_json_loads(raw: Any, default: Any) -> Any:
@@ -231,9 +231,16 @@ def sync_memories_to_markdown(conn: sqlite3.Connection, ws_root: Optional[Path])
             lines.append("")
 
         target = ws_root / MIRROR_FILENAME
-        tmp = ws_root / f".{MIRROR_FILENAME}.tmp"
-        tmp.write_text("\n".join(lines), encoding="utf-8")
-        tmp.replace(target)
+        tmp = ws_root / f".{MIRROR_FILENAME}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
+        try:
+            tmp.write_text("\n".join(lines), encoding="utf-8")
+            tmp.replace(target)
+        except Exception:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
         return target
     except Exception:
         return None
@@ -369,6 +376,13 @@ def upsert_memory(
     if existing is not None:
         # 保留原 mem_key（除非显式改名且不冲突）
         final_key = mem_key if payload.get("mem_key") or payload.get("key") else existing["mem_key"]
+        if final_key != existing["mem_key"]:
+            conflict = conn.execute(
+                "SELECT id FROM agent_memories WHERE mem_key = ? AND id != ?",
+                (final_key, existing["id"]),
+            ).fetchone()
+            if conflict is not None:
+                final_key = existing["mem_key"]
         conn.execute(
             """
             UPDATE agent_memories
@@ -421,7 +435,8 @@ def upsert_memory(
         mem_id = cur.lastrowid
         action = "created"
 
-    reviewed_at = now if source == "user_ui" and review_status == "approved" else ""
+    prev_reviewed = str(existing["reviewed_at"] or "") if existing is not None and "reviewed_at" in existing.keys() else ""
+    reviewed_at = now if source == "user_ui" and review_status == "approved" else (prev_reviewed if review_status == "approved" else "")
     conn.execute("UPDATE agent_memories SET reviewed_at=? WHERE id=?", (reviewed_at, mem_id))
     rev = bump_memory_revision(conn)
     row = conn.execute("SELECT * FROM agent_memories WHERE id = ?", (mem_id,)).fetchone()

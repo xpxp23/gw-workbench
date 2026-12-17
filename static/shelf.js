@@ -6,8 +6,8 @@ const root=$('tabArchives'), list=$('shelfList'), reader=$('shelfReader'), query
 const narrow=matchMedia('(max-width: 820px)');
 const pageSize=80, kinds={image:'照片',audio:'录音',video:'视频',doc:'文档',text:'纯文字'};
 const UNCATEGORIZED='__uncategorized__', viewStoreKey='gw_shelf_view_41';
-let scope='all', limit=pageSize, index=null, visible=[], current=null, target='', workspace='';
-let readSeq=0, searchSeq=0, searchTimer, hits={}, words=[], looking=false, needingScroll=false;
+let scope='all', limit=pageSize, index=null, folderIndex=null, visible=[], current=null, target='', workspace='';
+let readSeq=0, searchSeq=0, searchTimer, searchController, hits={}, words=[], looking=false, searchProblem=false, needingScroll=false;
 let busy=false, restorePosition=null, historyKeys=[], catManagerTab='archive';
 let viewPrefs=(()=>{try{const v=JSON.parse(localStorage.getItem(viewStoreKey)||'{}');return {dense:!!v.dense,grid:!!v.grid};}catch(_){return {dense:false,grid:false};}})();
 function saveViewPrefs(){try{localStorage.setItem(viewStoreKey,JSON.stringify(viewPrefs));}catch(_){}}
@@ -30,14 +30,14 @@ function items(){
 }
 function historyKey(){return 'gw_shelf_recent_'+taskNoteKey(0);}
 function indexChanged(){
-  index=null;
+  index=null;folderIndex=null;
   if(workspace!==taskNoteKey(0)){
     workspace=taskNoteKey(0);current=null;target='';historyKeys=[];
     try{
       const stored=JSON.parse(localStorage.getItem(historyKey())||'[]');
       if(Array.isArray(stored))historyKeys=stored.slice(0,40);
     }catch(_){}
-    readSeq++;searchSeq++;hits={};words=[];query.value='';scope='all';readMode(false);
+    readSeq++;cancelSearch();hits={};words=[];looking=searchProblem=false;query.value='';scope='all';readMode(false);
     reader.replaceChildren();list.replaceChildren();
   }
   if($('shelfFoldersBackdrop').style.display==='flex')folderRows();
@@ -55,20 +55,37 @@ function options(el,pairs,first,value=el.value){
 function taskOptions(el,id){
   options(el,STATE.tasks.map(t=>[(t.status==='archived'?'已办结 · ':'')+t.title+'  #'+t.id,t.id]),'不关联事项',id);
 }
-function folders(){
-  const existing=new Set(items().map(a=>a.folder).filter(Boolean));
+function categoryIndex(){
+  if(folderIndex)return folderIndex;
+  const byCategory=new Map(), existing=new Set();
+  let uncategorized=0;
+  for(const item of items()){
+    byCategory.set(item.category,(byCategory.get(item.category)||0)+1);
+    if(item.folder)existing.add(item.folder);
+    else uncategorized++;
+  }
   // 不把旧版空的示例目录重新当作分类推荐，目录管理仍可看到磁盘原貌。
   const presets=new Set(STATE.legacy_shelf_categories||[]);
-  for(const name of [...STATE.archive_categories,...STATE.record_categories]){
+  for(const name of [...(STATE.archive_categories||[]),...(STATE.record_categories||[])]){
     if(normalFolder(name)&&!presets.has(name))existing.add(name);
   }
   const names=[...existing].sort((a,b)=>a.localeCompare(b,'zh-CN'));
-  $('shelfFolders').replaceChildren(...names.map(name=>new Option(name,name)));
+  return folderIndex={names,byCategory,uncategorized};
+}
+function folders(){
+  const {names}=categoryIndex();
+  const list=$('shelfFolders'), key=JSON.stringify(names);
+  if(list.dataset.folderKey!==key){
+    list.replaceChildren(...names.map(name=>new Option(name,name)));
+    list.dataset.folderKey=key;
+  }
   return names;
 }
 function syncCategorySelect(){
-  const opts=folders().map(c=>[cleanCatName(c),c]);
-  if(items().some(a=>!a.folder))opts.push(['未分类',UNCATEGORIZED]);
+  const names=folders(), labelCounts=new Map([['未分类',categoryIndex().uncategorized?1:0]]);
+  for(const name of names){const label=cleanCatName(name);labelCounts.set(label,(labelCounts.get(label)||0)+1);}
+  const opts=names.map(name=>[labelCounts.get(cleanCatName(name))>1?name:cleanCatName(name),name]);
+  if(categoryIndex().uncategorized)opts.push(['未分类',UNCATEGORIZED]);
   options($('shelfCategory'),opts,'所有分类');
 }
 function folderRows(){
@@ -96,18 +113,16 @@ function folderRows(){
     if(!rows.childElementCount)rows.textContent='暂无业务分类，点击下方按钮新建。';
     return;
   }
-  if(desc)desc.textContent='用于「资料库」。资料保存时分类可留空，也可随时归类；这里按本地目录管理，只能删除空目录。';
+  if(desc)desc.textContent='统一管理「资料库」分类。资料保存时分类可留空，也可随时归类；仅空分类可删除，重命名或合并会自动同步本地目录。';
   if(createBtn){createBtn.textContent='＋ 新建资料分类';createBtn.onclick=()=>createScopeCategoryPrompt('archive').catch(err=>showToast(err.message));}
-  for(const [kind,label,dirs] of [['archive','资料存档',STATE.archive_categories||[]],['record','重要事项记录',STATE.record_categories||[]]]){
-    if(!dirs.length)continue;
-    const heading=document.createElement('h3');heading.textContent=label+' /';rows.append(heading);
-    for(const name of dirs){
-      const count=items().filter(a=>a.record===(kind==='record')&&a.category===name).length;
-      const row=document.createElement('div');row.className='shelf-line';
-      row.innerHTML=`<span>${esc(name)} <small>${count} 条</small></span><button class="btn btn-xs">改名或合并</button>${categoryDeleteButton(kind,name)}`;
-      row.querySelector('button').onclick=()=>renameScopeCategoryPrompt(kind,name).catch(err=>showToast(err.message));
-      rows.append(row);
-    }
+  const archSet=new Set(STATE.archive_categories||[]), recSet=new Set(STATE.record_categories||[]);
+  const allDirs=Array.from(new Set([...archSet,...recSet])).sort((a,b)=>a.localeCompare(b,'zh-CN'));
+  for(const name of allDirs){
+    const count=categoryIndex().byCategory.get(name)||0;
+    const row=document.createElement('div');row.className='shelf-line';
+    row.innerHTML=`<span>${esc(name)} <small>${count} 条</small></span><button class="btn btn-xs">改名或合并</button>${categoryDeleteButton('library_unified',name)}`;
+    row.querySelector('button').onclick=()=>renameScopeCategoryPrompt('library_unified',name).catch(err=>showToast(err.message));
+    rows.append(row);
   }
   if(!rows.childElementCount)rows.textContent='还没有资料分类。点击下方「新建资料分类」，或在存资料时直接输入名称即可创建。';
 }
@@ -153,7 +168,7 @@ function setOptions(on){
   $('shelfFilters').setAttribute('aria-expanded',String(on));
 }
 function reset(newScope='all'){
-  scope=newScope;query.value='';words=[];hits={};searchSeq++;clearTimeout(searchTimer);looking=false;
+  scope=newScope;query.value='';words=[];hits={};cancelSearch();looking=searchProblem=false;
   STATE.quickOnly=false;restorePosition=null;
   for(const id of ['shelfMonth','shelfCategory','shelfKind'])$(id).value='';
   limit=pageSize;list.scrollTop=0;setOptions(false);
@@ -210,7 +225,7 @@ function controls(){
   const cat=$('shelfCategory').value, kind=$('shelfKind').value;
   root.querySelector('h1').textContent=cat?(cat===UNCATEGORIZED?'未分类':cleanCatName(cat)):WorkspacePrefs.label('archives');
   $('shelfNew').textContent='＋ 存资料';
-  $('shelfCount').textContent=looking?'查找中…':visible.length+' 条';
+  $('shelfCount').textContent=looking?'正在补查正文和附件…':searchProblem?visible.length+' 条快速匹配 · 正文暂不可查':visible.length+' 条';
   for(const b of $('shelfScopes').children)b.setAttribute('aria-pressed',String(b.dataset.v===scope));
   if($('shelfKindBar')){
     for(const b of $('shelfKindBar').children)b.setAttribute('aria-pressed',String(b.dataset.v===kind));
@@ -226,19 +241,32 @@ function controls(){
   STATE.quickOnly=false;
   Desk.drawNav();
 }
+function cancelSearch(){
+  clearTimeout(searchTimer);
+  searchSeq++;
+  searchController?.abort();
+  searchController=null;
+}
 function filter(search=false,reload=false){
   if(search){
-    const seq=++searchSeq, q=query.value.trim();
-    clearTimeout(searchTimer);
-    words=q.toLowerCase().split(/\s+/).filter(Boolean);hits={};looking=!!q;
+    cancelSearch();
+    const seq=searchSeq, q=query.value.trim();
+    words=q.toLowerCase().split(/\s+/).filter(Boolean);hits={};looking=!!q;searchProblem=false;
     if(q){
       searchTimer=setTimeout(async()=>{
+        const ctrl=typeof AbortController==='function'?new AbortController():null;
+        searchController=ctrl;
+        const timeout=ctrl?setTimeout(()=>ctrl.abort(),12000):null;
         try{
-          const result=await apiFetch('/api/lookup?scope=shelf&q='+encodeURIComponent(q));
+          const result=await apiFetch('/api/lookup?scope=shelf&q='+encodeURIComponent(q),ctrl?{signal:ctrl.signal}:{timeoutMs:12000});
           if(seq!==searchSeq)return;
           hits=result.hits||{};
-        }catch(err){
-          if(seq===searchSeq)showToast('仅查到列表中的内容。'+err.message);
+        }catch(_){
+          if(seq!==searchSeq)return;
+          searchProblem=true;
+        }finally{
+          if(timeout)clearTimeout(timeout);
+          if(searchController===ctrl)searchController=null;
         }
         if(seq===searchSeq){
           looking=false;
@@ -266,7 +294,7 @@ function filter(search=false,reload=false){
     reader.innerHTML=blank();return;
   }
   if(reload||target!==current?.key)return read(target,{scroll:saved?.read});
-  if(reader.dataset.query!==query.value)paint(current,saved?.read??0);
+  if(reader.dataset.query!==query.value||reader.dataset.match!==String(hits[target]?.file_id||''))paint(current,saved?.read??reader.scrollTop);
   else if(saved)reader.scrollTop=saved.read;
 }
 function blank(){
@@ -275,6 +303,7 @@ function blank(){
   return '<div class="shelf-empty">换个关键词，或清除筛选后再试。</div>';
 }
 function highlight(str){return words.length?highlightKeywordsHtml(str,words):esc(str);}
+function hitFilename(item,hit){return item.files.find(d=>Number(d.id)===Number(hit?.file_id))?.filename||'附件 #'+hit.file_id;}
 function drawList(){
   const scroll=list.scrollTop;
   const currentFocus=list.contains(document.activeElement)&&document.activeElement?.dataset.s==='select';
@@ -283,6 +312,7 @@ function drawList(){
   for(const a of visible.slice(0,limit)){
     const hit=hits[a.key], n=a.files.length;
     const snippet=hit&&hit.rank>0?hit.excerpt:'';
+    const matchLabel=hit?.file_id?hitFilename(a,hit)+' · ':'';
     const types=[...a.types].map(k=>kinds[k]).join(' · ');
     const thumb=a.files.find(d=>kindOf(d)==='image');
     const folderBadge=a.folder?`<span class="shelf-badge">${esc(cleanCatName(a.folder))}</span>`:'';
@@ -293,7 +323,7 @@ function drawList(){
         ${thumb?`<span class="shelf-card-thumb"><img loading="lazy" decoding="async" src="/api/media/${thumb.id}" alt=""></span>`:''}
         <span class="shelf-card-body">
           <span class="shelf-item-title">${a.is_pinned?ico('pin'):''}${highlight(a.title)}</span>
-          ${snippet?`<span class="shelf-hit">${hit.file_id?'附件 · ':''}${highlight(snippet)}</span>`:excerpt?`<span class="shelf-card-excerpt">${highlight(excerpt)}</span>`:''}
+          ${snippet?`<span class="shelf-hit">${highlight(matchLabel+snippet)}</span>`:excerpt?`<span class="shelf-card-excerpt">${highlight(excerpt)}</span>`:''}
           ${folderBadge||tagChips?`<span class="shelf-item-pills">${folderBadge}${tagChips}</span>`:''}
           <span class="shelf-item-meta"><time>${esc(a.date)}</time><span>${n?types:'文字'}</span>${n?`<small>${ico('file')} ${n}</small>`:''}</span>
         </span></button>`;
@@ -309,7 +339,7 @@ function drawList(){
       html+=`<button class="shelf-item${thumb?' has-thumb':''}" data-s="select" data-v="${a.key}" aria-current="${a.key===target}" title="${esc(a.title)}">
         <span class="shelf-row-main">
           <span class="shelf-item-title">${a.is_pinned?ico('pin'):''}${highlight(a.title)}</span>
-          ${snippet?`<span class="shelf-hit">${hit.file_id?'附件 · ':''}${highlight(snippet)}</span>`:''}
+          ${snippet?`<span class="shelf-hit">${highlight(matchLabel+snippet)}</span>`:''}
           ${folderBadge||tagChips?`<span class="shelf-item-pills">${folderBadge}${tagChips}</span>`:''}
           <span class="shelf-item-meta"><time>${esc(a.date)}</time><span>${n?types:'文字'}</span>
             ${n?`<small>${ico('file')} ${n}</small>`:''}</span>
@@ -319,8 +349,8 @@ function drawList(){
     }
   }
   if(visible.length>limit)html+=action('more','再显示 '+Math.min(visible.length-limit,pageSize)+' 条','','shelf-more');
-  if(!html)html=`<div class="shelf-none">${looking?'正在查找正文和附件…':scope==='recent'?'暂无浏览记录':scope==='pin'?'点资料右上方的「常用」即可固定在这里':'没有找到资料'}
-    ${items().length&&!looking?action('reset','查看全部'):''}</div>`;
+  if(!html)html=`<div class="shelf-none" role="status">${looking?'正在查找正文和附件…':searchProblem?'没有找到快速匹配；正文和附件暂不可查':scope==='recent'?'暂无浏览记录':scope==='pin'?'点资料右上方的「常用」即可固定在这里':'没有找到资料'}
+    ${searchProblem?action('retrySearch','重试正文查找'):items().length&&!looking?action('reset','查看全部'):''}</div>`;
   list.innerHTML=html;
   list.scrollTop=scroll;
   if(currentFocus)scrollToActive(true);
@@ -428,18 +458,26 @@ function fileRow(d){
   const kind=kindOf(d), media=kind==='audio'||kind==='video', name=esc(d.filename);
   const ext=esc((d.filename.split('.').pop()||'').slice(0,5).toUpperCase());
   const open=/\.(docx?|wps|xlsx?|et|pptx?|dps)$/i.test(d.filename)?'WPS 打开':'系统打开';
-  return `<div class="shelf-file" data-file="${d.id}">
-    <div class="shelf-line"><button data-s="preview" data-v="${d.id}" class="shelf-file-name" title="预览 ${name}">
+  const nativeHandle=window.GW_DESKTOP_BRIDGE?.nativeFileDrag?`<button type="button" class="native-drag-grip" draggable="false" onmousedown="startNativeFileDrag(event,${d.id})" title="按住直接拖到 WPS / 微信 / 桌面">⠿</button>`:'';
+  return `<div class="shelf-file" data-file="${d.id}" draggable="true">
+    <div class="shelf-line">${nativeHandle}<button data-s="preview" data-v="${d.id}" class="shelf-file-name" title="预览 ${name}">
       <span class="shelf-ext" data-type="${kind}">${ext}</span><span>${name}</span></button>
       <small>${formatFileSizeShort(d.file_size)}</small>
+      ${stageButton(d)}
       ${STATE.is_localhost&&!media?action('launch',open,d.id,'shelf-launch'):''}${fileTools(d)}</div>
     ${media?`<${kind} controls preload="none" src="/api/media/${d.id}" aria-label="${name}"></${kind}>`:''}
   </div>`;
 }
+function stageButton(d){
+  const staged=!!window.StagingTray?.has(d.id);
+  return `<button type="button" class="btn-stage-mini ${staged?'is-staged':''}" data-s="stage" data-v="${d.id}" data-stage-id="${d.id}" aria-label="${esc(d.filename)}：暂存" aria-pressed="${staged}" title="切换此文件的暂存状态">${staged?'✓ 已暂存':'+暂存'}</button>`;
+}
 function photo(d){
-  return `<div class="shelf-photo" data-file="${d.id}">
-    <button data-s="photo" data-v="${d.id}" title="${esc(d.filename)}">
-      <img loading="lazy" decoding="async" src="/api/media/${d.id}" alt="${esc(d.filename)}"></button>
+  const nativeHandle=window.GW_DESKTOP_BRIDGE?.nativeFileDrag?`<button type="button" class="native-drag-grip" draggable="false" onmousedown="startNativeFileDrag(event,${d.id})" title="按住直接拖到 WPS / 微信 / 桌面" aria-label="拖出 ${esc(d.filename)}">⠿</button>`:'';
+  return `<div class="shelf-photo" data-file="${d.id}" draggable="true">
+    <button type="button" class="shelf-photo-preview" data-s="photo" data-v="${d.id}" title="${esc(d.filename)}">
+      <img loading="lazy" decoding="async" draggable="false" src="/api/media/${d.id}" alt="${esc(d.filename)}"></button>
+    <div class="shelf-photo-controls">${stageButton(d)}${nativeHandle}</div>
     ${fileTools(d)}</div>`;
 }
 function paint(a,y=0){
@@ -471,7 +509,7 @@ function paint(a,y=0){
       ${edit?action('quickCat',a.folder?'改分类':'＋ 归类','','shelf-cat-edit'):''}
       ${a.tags.map(tag=>action('tag','# '+esc(tag),tag)).join('')}</div>`:''}
     ${linked}
-    ${hit?.file_id?action('preview','命中附件 · '+esc(a.files.find(d=>d.id===hit.file_id)?.filename||hit.excerpt),hit.file_id,'shelf-match'):''}
+    ${hit?.file_id?action('preview','打开命中附件 · '+esc(hitFilename(a,hit)),hit.file_id,'shelf-match'):''}
     ${a.text?`<div class="shelf-line shelf-section"><h3>正文</h3>${action('copy',ico('copy')+' 复制正文')}</div>
       <div class="shelf-text" ${edit?'title="双击编辑正文"':''}>${note}</div>`:edit?action('write','＋ 写正文或补充说明','','shelf-add-note'):''}
     <div class="shelf-files" data-key="${a.key}">
@@ -506,11 +544,12 @@ async function modify(a,payload){
 }
 async function remove(item){
   const dlg=await showCustomDialog({title:'移除资料',message:'从工作台移除《'+item.title+'》及其 '+item.files.length+' 份附件？默认保留本地正文和原件。',
-    checkLabel:'同时从本机硬盘永久删除这条资料的整个目录',danger:true});
+    checkLabel:'同时把此资料目录及内容移入可恢复区',danger:true});
   if(!dlg?.confirmed)return;
-  await apiFetch(path(item.key)+'?delete_disk='+(dlg.checked?'1':'0'),{method:'DELETE'});
+  const res=await apiFetch(path(item.key)+'?delete_disk='+(dlg.checked?'1':'0'),{method:'DELETE'});
   await loadBootstrap();
-  reportBundleRemoval(item.record?'records':'archives',item.id,dlg.checked);
+  if(dlg.checked)showToast(removalOutcome(res,'已从工作台移除此资料'));
+  else reportBundleRemoval(item.record?'records':'archives',item.id,false);
 }
 async function append(key,files){
   if(!STATE.can_edit||!files?.length)return;
@@ -574,7 +613,7 @@ function edit(){
       <label>关联事项<select class="form-control" id="shelfTask"></select></label>
       <label>分类（可留空）<input class="form-control" list="shelfFolders" id="shelfCat" value="${esc(a.folder)}"></label>
       <label>标签<input class="form-control" id="shelfTags" placeholder="空格分隔" value="${esc(a.tags.join(' '))}"></label>
-      ${!a.record?`<label ${STATE.important_records.length?"":"hidden"}>关联重要记录<select class="form-control" id="shelfLink"></select></label>`:''}
+      ${!a.record?`<label ${a.linked_record_id?"":"hidden"}>历史关联资料<select class="form-control" id="shelfLink"></select></label>`:''}
     </div></div>`;
   $('shelfText').value=a.text;
   taskOptions($('shelfTask'),a.linked_task_id);
@@ -712,6 +751,7 @@ async function handle(b){
       return;
     }
     case 'reset':reset();return filter();
+    case 'retrySearch':return updateSearch();
     case 'clear':$('shelf'+v).value='';return filter();
     case 'scope':scope=v;list.scrollTop=0;limit=pageSize;return filter();
     case 'category':reset();syncCategorySelect();$('shelfCategory').value=v;if(viewPrefs.grid)readMode(false);return filter();
@@ -756,6 +796,7 @@ async function handle(b){
     case 'rename':return renameDocByIdPrompt(+v);
     case 'removeFile':return deleteDocQuick(+v);
     case 'preview':return openDocPreview(+v);
+    case 'stage':return window.StagingTray?.toggle(+v);
   }
 }
 root.addEventListener('click',e=>{
@@ -807,6 +848,14 @@ root.addEventListener('keydown',e=>{
     e.preventDefault();renameDocByIdPrompt(+e.target.closest('[data-file]').dataset.file);
   }
 });
+root.addEventListener('dragstart',e=>{
+  const f=e.target.closest('.shelf-file[data-file],.shelf-photo[data-file]');
+  if(!f)return;
+  const id=+f.dataset.file;
+  e.dataTransfer.setData('application/x-gw-doc-id',String(id));
+  if(typeof _attachDownloadUrlFallback==='function')_attachDownloadUrlFallback(e,id);
+  e.dataTransfer.effectAllowed='copy';
+});
 function clearDrop(){
   root.classList.remove('drop-new','drop-append');
 }
@@ -832,7 +881,7 @@ document.addEventListener('paste',e=>{
   }
   e.preventDefault();append(current.key,Array.from(e.clipboardData.files));
 });
-return {items,indexChanged,navigate,selectCategory,currentCategory,openCategoryManager,refresh,open,restore,snapshot,taskOptions,folders,dirtyBadge,leaveEditor,save,filesRemoved,
+return {items,indexChanged,navigate,selectCategory,currentCategory,openCategoryManager,refresh,open,restore,snapshot,taskOptions,folders,categoryIndex,dirtyBadge,leaveEditor,save,filesRemoved,
   editing:()=>!!editor,selected:()=>current,
   created(a){
     if(!isActive()||editor)return;

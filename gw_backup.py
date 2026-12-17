@@ -14,6 +14,7 @@ from pathlib import Path
 FORMAT = 1
 MANIFEST = "gw-backup-manifest.json"
 DB = "workbench.db"
+PRINT_DB = "print_jobs.sqlite3"
 CONFIG = "config.json"
 MARKER = ".gw-workspace-id"
 HISTORY = "text-history"
@@ -23,6 +24,23 @@ def _open_readonly(db):
     if db.is_symlink() or not db.is_file():
         raise ValueError("找不到普通 SQLite 数据库文件")
     return sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)
+
+
+def _snapshot_sqlite(origin, destination):
+    # 只在实例锁内执行。SQLite 自己合并已提交 WAL，不直接复制活数据库文件。
+    with closing(_open_readonly(origin)) as original, closing(sqlite3.connect(str(destination))) as copy:
+        original.backup(copy, pages=128)
+        copy.execute("PRAGMA journal_mode=DELETE")
+    os.chmod(destination, 0o600)
+
+
+def _check_print_db(db):
+    with closing(_open_readonly(db)) as conn:
+        if conn.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+            raise ValueError("打印回执库未通过 SQLite 完整性检查")
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if not {"batches", "jobs"} <= tables:
+            raise ValueError("打印回执库缺少批次或作业记录表")
 
 
 def _check_db(db, workspace):
@@ -35,6 +53,18 @@ def _check_db(db, workspace):
         ident = (conn.execute("SELECT workspace_id FROM workspace_identity WHERE singleton=1").fetchone()
                  if "workspace_identity" in tables else None)
         workspace = workspace.resolve()
+        # 迁移到新位置时，工作台也会检查没有附件的业务目录。
+        # 旧库可能尚未引入归档表或 folder_rel_path 列，不能据此拒绝整库备份。
+        for table in ("tasks", "archives", "important_records"):
+            if table not in tables:
+                continue
+            columns = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+            if "folder_rel_path" not in columns:
+                continue
+            for (rel,) in conn.execute(f"SELECT folder_rel_path FROM {table} WHERE folder_rel_path <> ''"):
+                folder = (workspace / rel).resolve()
+                if workspace not in folder.parents or not folder.is_dir():
+                    raise ValueError("工作区缺少已登记的事项或资料目录，请核对挂载及目录完整性。")
         # 旧库还没有 UUID，目录存在也可能只是空挂载。对所有版本核对所引用文件。
         for (rel,) in conn.execute("SELECT rel_path FROM documents WHERE rel_path <> ''"):
             file = (workspace / rel).resolve()
@@ -116,6 +146,10 @@ def _same_tree(actual, expected):
     if not isinstance(expected, dict) or not isinstance(expected.get("files"), dict):
         return False
     files = expected["files"]
+    # 恢复必须使用清单记录的原始时间，而不是可能被备份介质舍入的副本时间。
+    # 因此校验所需字段，但不把副本 mtime 与原值做相等比较。
+    if any(not isinstance(item, dict) or type(item.get("mtime_ns")) is not int for item in files.values()):
+        raise ValueError("备份缺少有效的资料修改时间，无法还原。")
     return (actual["directories"] == expected.get("directories") and actual["files"].keys() == files.keys()
             and all(_same_file(item, files[name]) for name, item in actual["files"].items()))
 
@@ -172,10 +206,13 @@ def create(base, target):
             copied_config = _digest(config_path, dst_data / CONFIG)
             if copied_config != config_meta:
                 raise ValueError("配置在备份时改变")
-            with closing(_open_readonly(data / DB)) as original, closing(sqlite3.connect(str(dst_data / DB))) as copy:
-                original.backup(copy, pages=128)
-                copy.execute("PRAGMA journal_mode=DELETE")
-            os.chmod(dst_data / DB, 0o600)
+            _snapshot_sqlite(data / DB, dst_data / DB)
+            sqlite_data = {DB: _digest(dst_data / DB)}
+            receipt = data / PRINT_DB
+            if receipt.exists() or receipt.is_symlink():
+                _snapshot_sqlite(receipt, dst_data / PRINT_DB)
+                _check_print_db(dst_data / PRINT_DB)
+                sqlite_data[PRINT_DB] = _digest(dst_data / PRINT_DB)
             tree = _workspace_index(ws, target / "workspace_files")
             if _workspace_index(ws) != tree or _digest(config_path) != config_meta:
                 raise ValueError("应用文件在备份期间改变，请关闭外部编辑器后重试")
@@ -185,7 +222,7 @@ def create(base, target):
                 if _workspace_index(data / HISTORY) != history:
                     raise ValueError("修订历史在备份期间改变")
             _check_db(dst_data / DB, target / "workspace_files")
-            manifest = {"format": FORMAT, "data": {CONFIG: copied_config, DB: _digest(dst_data / DB)},
+            manifest = {"format": FORMAT, "data": {CONFIG: copied_config, **sqlite_data},
                         "workspace": tree, "text_history": history}
             with os.fdopen(os.open(target / MANIFEST, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as f:
                 json.dump(manifest, f, ensure_ascii=False, sort_keys=True, indent=2)
@@ -203,18 +240,21 @@ def verify(backup):
         raise ValueError("备份没有完成或清单无效")
     spec = json.loads(readme.read_text(encoding="utf-8"))
     if (not isinstance(spec, dict) or spec.get("format") != FORMAT
-            or not isinstance(spec.get("data"), dict) or set(spec["data"]) != {DB, CONFIG}
+            or not isinstance(spec.get("data"), dict)
+            or not {DB, CONFIG} <= set(spec["data"]) <= {DB, CONFIG, PRINT_DB}
             or not isinstance(spec.get("workspace"), dict)):
         raise ValueError("不支持的备份格式")
     data = backup / "data"
     history = spec.get("text_history")
-    expected_data = {DB, CONFIG} | ({HISTORY} if history is not None else set())
+    expected_data = set(spec["data"]) | ({HISTORY} if history is not None else set())
     if data.is_symlink() or not data.is_dir() or {p.name for p in data.iterdir()} != expected_data:
         raise ValueError("备份中运行数据目录与清单不一致")
     if history is not None and not _same_tree(_workspace_index(data / HISTORY), history):
         raise ValueError("备份中的修订历史与清单不一致")
-    if any(not _same_file(_digest(data / name), spec["data"][name]) for name in (DB, CONFIG)):
-        raise ValueError("配置或数据库校验不一致")
+    if any(not _same_file(_digest(data / name), entry) for name, entry in spec["data"].items()):
+        raise ValueError("配置或数据库（含打印回执）校验不一致")
+    if PRINT_DB in spec["data"]:
+        _check_print_db(data / PRINT_DB)
     if not _same_tree(_workspace_index(backup / "workspace_files"), spec.get("workspace")):
         raise ValueError("工作区文件或目录与清单不一致")
     _check_db(data / DB, backup / "workspace_files")
@@ -229,9 +269,11 @@ def restore(backup, destination):
         dst_data = destination / "data"
         dst_data.mkdir(mode=0o700)
         source_data = backup / "data"
-        for name in (DB, CONFIG):
-            if not _same_file(_digest(source_data / name, dst_data / name), spec["data"][name]):
+        for name, entry in spec["data"].items():
+            if not _same_file(_digest(source_data / name, dst_data / name), entry):
                 raise ValueError("备份源在复制过程中改变")
+        if PRINT_DB in spec["data"]:
+            _check_print_db(dst_data / PRINT_DB)
         history = spec.get("text_history")
         if history is not None:
             restored_history = dst_data / HISTORY
@@ -276,6 +318,8 @@ def main(argv=None):
         else:
             spec = restore(args.backup, args.destination)
         print("校验通过：" + str(len(spec["workspace"]["files"])) + " 个资料文件。")
+        if args.command == "restore" and PRINT_DB in spec["data"]:
+            print("打印回执仅供历史核对，不能代表当前打印队列或实际出纸。请核查队列后再决定是否打印。")
         return 0
     except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
         print("备份/恢复未完成：" + str(exc), file=sys.stderr)

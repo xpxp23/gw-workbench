@@ -834,7 +834,7 @@ class WorkspaceTest(unittest.TestCase):
 
     def test_v42_deleted_default_categories_never_resurrect_and_fallback_works(self):
         boot = self.request("GET", "/api/bootstrap")
-        self.assertEqual(boot["version"], "4.2.0")
+        self.assertEqual(boot["version"], (Path(__file__).resolve().parents[1] / "VERSION").read_text(encoding="utf-8").strip())
         self.assertNotIn("90_历史资料", boot["categories"])
         self.assertEqual(boot["default_categories"]["task"], [])
         for cat in list(app.list_physical_categories("task")):
